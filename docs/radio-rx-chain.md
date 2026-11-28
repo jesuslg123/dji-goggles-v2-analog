@@ -1,0 +1,178 @@
+# Radio de las Goggles V2: cadena de recepción
+
+Notas de ingeniería inversa sobre cómo se procesa la señal de radio en las DJI Goggles V2 (gl170), desde la antena hasta el vídeo en pantalla. Este documento se va ampliando a medida que avanza el análisis.
+
+## Niveles de certeza
+
+Cada afirmación lleva una etiqueta:
+
+| Etiqueta | Significado |
+|---|---|
+| **[C] Confirmado** | Está literalmente en el binario (cadena, tabla, cabecera) o se ha medido en hardware. Se cita fichero y offset. |
+| **[I] Inferido** | Deducido de nombres de funciones, mensajes de error o terminología, sin desensamblar el código. Muy probable, pero no verificado. |
+| **[S] Supuesto** | Hipótesis basada en conocimiento general (LTE, CEVA, otros chips DJI). Puede ser incorrecta. |
+
+Ningún punto de este documento procede todavía de desensamblado. Cuando se desensamble una función, la etiqueta pasará a [C] y se anotará la dirección.
+
+## Fuentes
+
+| Fichero | Origen | Notas |
+|---|---|---|
+| `cp.img` | `~/Downloads/gl170_v01.07.0000/decrypted/pkg/cp.img` (firmware V01.07.0000, build 10.05.20.64, fecha de cabecera 2023‑03‑21) | Descifrado con `dji_imah_fwsig.py`, clave TBIE‑2020‑02, firma no verificable (`-f`). Solo lectura: va firmado y no se puede modificar. |
+| `cp_RTOSa.bin` | Módulo de `cp.img`, modo DIY (wm150_gls, Vista/Air Unit) | sha256 `81b1ef3bc182b098…` |
+| `cp_X164a.bin` | Ídem, DSP CEVA X1643 | sha256 `48433319754cbd9a…` |
+| `cp_X450a.bin` | Ídem, DSP CEVA XC4500 #0 | sha256 `3ff5b01e3c94a04d…` |
+| `cp_X451a.bin` | Ídem, DSP CEVA XC4500 #1 | sha256 `c92fe09c3ca330eb…` |
+| `lib/modules/pigeon_modem.ko` | Este repositorio (build 10.00.16.84) | Driver del lado Linux. Es de un build anterior al del `cp.img`. |
+
+Los offsets son posiciones dentro de cada `.bin` extraído (no direcciones de memoria). Las direcciones de carga están en las cabeceras `.ini` de cada módulo (por ejemplo, los RTOS enlazan en `0x10020000`).
+
+Solo se ha mirado el conjunto de imágenes del modo DIY (sufijo `a`). Los modos O3, Avata y FPV usan otras imágenes (sufijos sin letra, `c`, `d`) que no se han revisado para esto.
+
+## 1. Arquitectura: qué núcleo hace qué
+
+**[C]** `cp_LIST.bin` asigna una imagen a cada núcleo, por modo (wm170_gls, wm150_gls, upgrade_rcss, wm169_gls, wm169_air_unit_gls):
+
+| Núcleo | Imagen (`cp_LIST.bin`) | Módulo DIY | Dirección de carga |
+|---|---|---|---|
+| ARM Cortex‑R7 | `pigeon_rta7.bin` (0xac) | `RTOSa` | `0x10420000` (enlaza en `0x10020000`) |
+| ARM Cortex‑M0 | `pigeon_m0.bin` (0x2c8) | `M0IMa` | `0x10000000` |
+| CEVA X1643 | `x1643.bin` (0x4e4) | `X164a` | `0x13000000` |
+| CEVA XC4500 #0 | `xc4500_0.bin` (0x700) | `X450a` | `0x14000000` |
+| CEVA XC4500 #1 | `xc4500_1.bin` (0x91c) | `X451a` | `0x15000000` |
+| — | `share_info.bin` (0xb38) | `SHRIa` | — |
+| — | — | `RFNVa`, `PHYSa` | `0x0B000000`, `0xBBD8000` |
+
+- **[I]** Que "rta7" sea Cortex‑R7 y que x1643/xc4500 sean los DSP CEVA‑X1643 y CEVA‑XC4500 se deduce de los nombres.
+- **[I]** `RFNV` = NVRAM de calibración RF. Se apoya en la cadena `RF_NVRAM LOAD ERR` del X1643 (0xacf68).
+- **[S]** `PHYS` = parámetros de capa física. Solo se basa en el nombre y en una cabecera pequeña sin interpretar.
+- **[I]** El X1643 tiene compilación `Jul  3 2020` (0xae160).
+
+**[I] Base LTE.** Toda la terminología es de LTE: subtrama, SFN, PDCCH, PDSCH, PUCCH, TB/CB, HARQ, cell search, RRC/RRM. Las rutas de fuentes son `../PigeonPs/custom/hlc/…`, `../PigeonPs/custom/mac/…`.
+**[S]** El PHY parece derivado de una pila LTE comercial (estilo LeadCore) adaptada por DJI.
+
+## 2. Recorrido de la señal (recepción, aire → gafas)
+
+```
+antena ×2 → RF (LNA/PA, PLL) → ADC → Rx DFE (HW) → [XC4500 #0] sync + FFT + estimación de canal
+         → [XC4500 #1] ecualización MIMO + demapeo QAM → [HW BRP] decodificación de canal + HARQ
+         → [R7] MAC → AES → H.264 → vdec HW → LCDC/MIPI → pantallas
+                     └→ mensajes ICC / memoria compartida → Linux (pigeon_modem.ko)
+```
+
+El X1643 no está en el camino de los datos. Coordina y temporiza todo lo anterior (RF, AGC, DFE, HARQ).
+
+### 2.1 Antena y RF
+
+- **[C]** El X1643 contiene el driver RF. Mensajes de error: `PLL LOCK FAIL` (0xabdec), `synt freq set value err` (0xad05c), `RC CAL FAIL` (0xac550), `input nf err` (0xabdfc), `2G freq offset is not support` (0xabe0c), `chain_num err` (0xabe4c).
+- **[C]** Habla con el hardware por I2C y SPI: `I2C0 ret:%d` (0xac73c, también I2C3/4/5), `INVALID SPI ID` (0xac7fc).
+- **[C]** Política del amplificador de potencia por banda: `UAVSS: 2G PABYPASS` (0xad5b0), `UAVSS: 5G NO_PABYPASS` (0xad5c4).
+  - **[I]** En 2,4 GHz se salta el PA; en 5,8 GHz se usa.
+- **[I]** Dos cadenas de recepción. Se basa en `chain_num`, `rx ant error` y en que el R7 registra `DRssi0` y `Drssi1` (0x267f4, 0x267fc).
+- **[C] (en hardware, ver memoria del proyecto)** La frecuencia se pasa como `nf` = MHz − 3186. El registro de radio `DlFreq 2398` coincidió con 5584 MHz medido con el cronómetro de vueltas.
+  - **[I]** Que el X1643 reciba ese mismo `nf` se basa en `input nf err` y `nf is error`.
+- **[S]** Qué transceptor RF es (integrado en el SoC o externo) está sin identificar.
+
+### 2.2 ADC y frontal digital (Rx DFE)
+
+- **[C]** El X1643 configura un bloque "Rx DFE": `DdRxDfeInitAddWinCoef: rxdfe path index error!` (0xab91c), `rx dfe bitmap err`.
+- **[I]** El DFE es hardware y aplica ventana/filtrado por cada camino de antena. Se deduce de "path index" y de que el DSP solo escribe coeficientes.
+- **[S]** El DFE incluye diezmado, corrección DC/IQ y conversión de frecuencia, como en un frontal LTE típico. No hay cadenas que lo confirmen.
+- **[C]** Hay mensajes `DAC ABB MAPPING ERROR` (lado TX, ABB = analog baseband).
+
+### 2.3 AGC
+
+- **[C]** El AGC está en el X1643: `agc can't get fine` (0xac5cc), `agc index out of range.` (0xad018), `DEBUG MGAP AGC` (0xae068).
+- **[I]** Es un lazo por software con una tabla de ganancias indexada y una fase gruesa y otra fina ("can't get fine").
+- **[I]** Usa huecos de medida (MGAP) para medir. No es compatible con LBT a la vez: `Cannot support LBT and MGAP in the same time!` (0xae4b0).
+- **[S]** La tabla de ganancias está en `RFNV` o en los datos del X1643. Sin localizar.
+
+### 2.4 Temporización (trama y TPU)
+
+- **[C]** El X1643 gestiona un temporizador de trama y una unidad de "timing points": `DjiFrameTimerCreate` (0xad210), `TP INSTR OVERFLOW` (0xad170), `spi cmd num overflow`, `TP gap time overflow`, conversiones `dd_local2abs` y `dd_net2local`.
+- **[I]** Los comandos SPI al RF (cambios de ganancia o frecuencia) se programan para ejecutarse en instantes concretos de cada subtrama, como en un módem LTE.
+- **[I]** La subtrama dura 1 ms. Los presupuestos de tiempo de los DSP son de 1 a 1,2 ms (ver 2.5 y 2.6).
+
+### 2.5 Sincronización, FFT y estimación de canal (XC4500 #0)
+
+- **[C]** Sincronización: `slot_peak_pos error!` (0x75764), `sync: wrong ics mode` (0x75718), `Bin Try Index Error!` (0x755c8), `sync: do not support bw<=5Mhz`, `Not Support DL 5M Sync!`.
+  - **[I]** ICS = búsqueda inicial del enlace ("initial cell search"). El pico de slot es la detección del sincronismo.
+  - **[S]** "Bin try" es la búsqueda del error de frecuencia (CFO) probando varios desplazamientos.
+- **[C]** FFT: `wrong ifft size` (0x755b8), `fft m int msg invalid` (0x75a38).
+- **[C]** Estimación de canal con presupuesto de tiempo: `DL RxChEst runs longer than 1.2ms` (0x75998), `UL RxChEst runs longer than 1ms`, `invalid rs type` (0x75858).
+  - **[I]** Usa señales de referencia (RS) piloto, como LTE.
+- **[C]** Conversión a dB: `algo_cf linear to db outdata format is error!` (0x75a90).
+  - **[I]** Aquí se calculan las medidas de potencia y SNR que luego reporta el X1643 (`SIGNAL:slave=%d,time=%ld, snr=%d`, X1643 0xae0e8).
+
+### 2.6 Demodulación (XC4500 #1)
+
+- **[C]** MIMO: `DdMimoMemAllocLookup: invalid bw ind` (0x678fc), `mimo error int !`.
+  - **[I]** Combina o ecualiza las dos antenas de recepción. Puede ser MRC o MIMO real; no se sabe cuál.
+- **[C]** Modulación: `e_modulation_type error` (0x679e8), `not soupport modulation type!!!!` (0x67b6c).
+  - **[I]** Demapeo QAM a bits blandos (LLR).
+- **[C]** Tareas: `AlgoSc2RxPriTask`, `AlgoSc2RxSecTask`, `AlgoSc2TxTask`, `AlgoSc2BitRevTask` (0x67e24).
+  - **[S]** BitRev = reordenación de bits (desentrelazado) antes del decodificador.
+- **[C]** Presupuesto: `DL RxDemod runs longer than 1ms` (0x67ad8).
+- **[C]** `SRC os number error` (0x67a78), `SRC bandwith error`.
+  - **[S]** SRC = conversor de frecuencia de muestreo con factor de sobremuestreo. Sin confirmar.
+
+### 2.7 Decodificación de canal y HARQ
+
+- **[C]** `DdTxBrpOneTbComputeCbInfo: F is not zero.` (X1643 0xab718). También aparece en el X451.
+  - **[I]** Es la segmentación de un bloque de transporte (TB) en bloques de código (CB) con F bits de relleno, exactamente el procedimiento del turbo‑código de LTE (TS 36.212). Indica codificación de tipo turbo, no LDPC.
+  - **[I]** "BRP" (bit rate processing) es un acelerador hardware: `DdTxBrp: Reset Overtime!`, `1 Tb Complete Overtime!`. Las cadenas encontradas son del lado TX.
+  - **[S]** La decodificación RX también se hace en el BRP. No hay cadena equivalente "DdRxBrp" que lo confirme.
+- **[C]** HARQ en el X1643: `DL HARQ index error` (0xadea4), `UL HARQ index error`, `UAV not support harq`, `UL not support harq!`.
+  - **[I]** Hay retransmisiones HARQ en bajada y no en subida.
+
+### 2.8 Capas altas en el R7 (RTOSa)
+
+- **[C]** Ficheros fuente: `dji_hlc.c` (0x15f1f), `dji_rrc.c` (0x3e40b), `dji_rrm.c` (0x45ee7), `dji_tbs_map.c` (0x4ebcb), `dji_hlc_x1643_intf.c` (0x3c91b), `dji_apcp_shram_intf.c` (0x1591f), `media_mac_if.c` (0x6b6e7), `dji_aes.c` (0x7cfce).
+  - **[I]** HLC = control de enlace. Decide frecuencia, ancho de banda y MCS, y envía órdenes al X1643. RRC/RRM gestionan estados y recursos. `tbs_map` traduce el MCS a tamaño de bloque.
+- **[C]** Cifrado: `sdr_sec, AES256 …` (0x805a0), `algo_type == E_SECURE_AES_256 || algo_type == E_SECURE_AES_128`, claves de sesión guardadas en `data/sdr_sec_record`.
+  - **[I]** El flujo de vídeo va cifrado con AES y se descifra en el R7.
+- **[C]** Decodificador de vídeo y pantalla en el mismo RTOS: `h264hwd_decoder.c` (0xce4d0), `wl_codec_vdec` (0x113609), LCDC/MIPI DSI, `LT9611` (0x71139, salida HDMI).
+  - **[I]** El H.264 se decodifica en hardware controlado por el R7 y se envía directamente a las pantallas. Linux no participa en el camino del vídeo.
+  - **[S]** En los modos que no son DIY el reparto podría cambiar. Sin revisar.
+- **[C]** Registros visibles: `DlFreq` (0x26738), `DRssi0`, `Drssi1`.
+- **[C]** Escaneo de canales de carreras: `P_L1C_HLC_SCAN_RACING_CHN_IND: num=%d, bw=%d, mode=%d, ch_info=[…]` (0x190f44).
+  - **[I]** Devuelve por canal un valor de ocupación y potencia. Es lo más parecido a un analizador de espectro que existe, pero no da la señal.
+
+### 2.9 Lado Linux
+
+- **[C]** `pigeon_modem.ko` está compilado desde `…/driver/icc_v2/…` (0x7c32a). Hace de puente: abre canales ICC, mapea memoria de recepción y entrega paquetes (`GET_BRIDGE_RX_PKT` 0x8a77, `fail to remap rx memory` 0x8064).
+- **[I]** Por ahí pasan mensajes de control, estado y registros del CP, no muestras IQ.
+- **[I]** El R7 tiene un interfaz de memoria compartida AP/CP (`dji_apcp_shram_intf.c`). Encaja con la estructura compartida `0x0B52A000` vista en el análisis del emparejamiento (bindfix).
+
+## 3. Formato del enlace
+
+| Dato | Valor | Certeza | Evidencia |
+|---|---|---|---|
+| Anchos de bajada | 10 / 20 / 40 MHz | [C] | assert en RTOSa con `E_L1C_BANDWIDTH_10M/20M/40M` (0x1910aa) |
+| Ancho de subida | 1,4 MHz | [C] | `pMsg->t_config.u16_ul_bandwidth == E_L1C_BANDWIDTH_1P4M` (0x1842b) |
+| Bajada < 10 MHz | no admitida en sincronización | [C] | `sync: do not support bw<=5Mhz` (X450) |
+| Canales de bajada | PDCCH0, PDCCH1 (control), PDSCH (datos/vídeo) | [C] nombres / [I] función | `pdcch0 only`, `pdsch sync type error` (X450); `pdcch0payload.bin`, `pdschpayload.bin` (X164) |
+| Canales de subida | PUCCH1, PRSCH | [C] nombres / [I] función | `PUCCH1 Payload Overflow` (X164 0xae3a0), `prsch rx ant error` (X450 0x75cf4) |
+| Subtrama | 1 ms | [I] | presupuestos de 1 / 1,2 ms en X450/X451 |
+| Modulación | OFDM en bajada | [I] | FFT/IFFT, RS, estimación de canal |
+| Codificación | tipo turbo (segmentación LTE) | [I] | `F is not zero` |
+| LBT / huecos de medida | existen | [C] | `Cannot support LBT and MGAP…` |
+| Frecuencia | `nf` = MHz − 3186 | [C] (hardware) | `DlFreq 2398` = 5584 MHz |
+
+## 4. Implicaciones para los proyectos
+
+| Afirmación | Certeza |
+|---|---|
+| Las muestras IQ solo existen en el DFE y en la memoria de los DSP. | [I] |
+| No hay ninguna vía que exporte IQ ni espectro crudo a Linux. Lo más cercano es el escaneo de canales de carreras (2.8). | [I] (búsqueda de cadenas sin resultados; no se pueden descartar comandos de lectura de memoria genéricos) |
+| El `cp.img` va firmado (PRAK) y no se puede re‑firmar, así que cambiar el procesado de los DSP (por ejemplo, para demodular FM analógico) no es viable. | [C] firma no verificable con claves públicas; [I] que el arranque la compruebe |
+| Lo que sí se puede controlar desde Linux: frecuencia (mod low‑band, verificado en hardware), ancho de banda y MCS mediante mensajes, y leer RSSI/SNR/escaneo. | [C] frecuencia; [I] el resto |
+
+## 5. Pendiente
+
+- [ ] Desensamblar `dji_hlc_x1643_intf.c` (R7, ARM) para obtener el formato de los mensajes R7 → X1643 (frecuencia, ancho de banda, MCS).
+- [ ] Localizar la tabla de AGC (X1643 o `RFNV`).
+- [ ] Interpretar `PHYS` y `RFNV`.
+- [ ] Identificar el transceptor RF.
+- [ ] Confirmar si el decodificador RX también está en el BRP.
+- [ ] Repetir con las imágenes O3 (`d`) y FPV (sin letra).
