@@ -168,7 +168,54 @@ El X1643 no está en el camino de los datos. Coordina y temporiza todo lo anteri
 | El `cp.img` va firmado (PRAK) y no se puede re‑firmar, así que cambiar el procesado de los DSP (por ejemplo, para demodular FM analógico) no es viable. | [C] firma no verificable con claves públicas; [I] que el arranque la compruebe |
 | Lo que sí se puede controlar desde Linux: frecuencia (mod low‑band, verificado en hardware), ancho de banda y MCS mediante mensajes, y leer RSSI/SNR/escaneo. | [C] frecuencia; [I] el resto |
 
-## 5. Pendiente
+## 5. IQ, demodulación y recepción de analógico
+
+### 5.1 Qué parte de la cadena depende del tipo de señal
+
+| Etapa | ¿Sirve para cualquier señal? | Certeza |
+|---|---|---|
+| Antena, LNA, PLL (2.1) | Sí. Sintoniza cualquier frecuencia dentro de su rango; el mod low‑band lo demuestra (5584 MHz). | [C] frecuencia fuera de tabla; [S] rango exacto del sintetizador |
+| ADC + Rx DFE (2.2) | Sí. Entrega muestras IQ de lo que haya en el canal, sea cual sea el tipo de modulación. | [S] (comportamiento normal de un frontal; el ancho de filtro y la frecuencia de muestreo no se conocen) |
+| AGC (2.3) | Casi. Ajusta la ganancia según potencia, pero sus medidas se programan en la trama DJI. | [I] |
+| Sync / FFT / estimación de canal (2.5) | **No.** Busca el sincronismo de la señal DJI. Si no lo encuentra, no pasa nada a las etapas siguientes. | [I] |
+| Demodulación y decodificación (2.6, 2.7) | **No.** OFDM + QAM + turbo, específico del enlace DJI. | [I] |
+
+**[I]** Las muestras IQ son el último punto donde la señal es "genérica". Recibir otra modulación (por ejemplo FM analógico) exigiría código nuevo justo ahí, en lugar de la etapa de sincronización.
+
+### 5.2 Qué haría falta para analógico (FM, 5,8 GHz)
+
+Pasos de un receptor de vídeo analógico y quién los haría:
+
+| Paso | Dónde tendría que ejecutarse | Viable | Certeza |
+|---|---|---|---|
+| Sintonizar 5,3–5,9 GHz | RF actual | Sí | [C] rango probado en 5584 MHz; [S] resto |
+| Filtrar ~20 MHz de canal | DFE en modo 20/40 MHz | Probablemente | [S] el FM de vídeo ocupa ~15–20 MHz; no se ha medido el filtro del DFE |
+| Discriminador FM (IQ → vídeo compuesto) | Código nuevo en un DSP CEVA | **No**: código de DSP firmado | [C] firma PRAK no verificable con claves públicas; [I] que se compruebe al arrancar |
+| Decodificar PAL/NTSC (sincronismos, color) | Código nuevo en DSP o R7 | **No**: firmado | ídem |
+| Llevar la imagen a las pantallas | Pipeline LCDC del R7 | Solo desde el R7 (firmado) | [I] |
+
+### 5.3 Formas de sacar IQ que existen
+
+- **[C]** Estadísticas del enlace visibles en el registro del R7 (cadenas contiguas en `cp_RTOSa.bin` 0x26738–0x26814): `DlFreq`, `DlBw`, `UlMcs`, `DlMcs`, `TxPower`, `goodput`, `fSINR`, `noise0`, `noise1`, `SINR0`, `SINR1`, `RSSI0`, `RSSI1`, `RSRP0`, `RSRP1`, `DRssi0`, `Drssi1`, `fFO1`.
+  - **[I]** Son valores agregados (dB, offset de frecuencia), no muestras.
+- **[C]** Escaneo de canales de carreras (2.8): ocupación por canal.
+- **[C]** `DIAG recv DUMP_MEM_REQ %x, %d` (0x4d80): lectura de memoria por diagnóstico.
+  - **[S]** En teoría podría leer un búfer IQ de la memoria de un DSP. En la práctica serían instantáneas sueltas, sin tiempo real: inútil para vídeo y sin probar.
+- **[C]** `CPA7_dump_file`, `DSP0_dump_file`, `DSP1_dump_file` (0x24434–0x24454).
+  - **[I]** Volcados de memoria tras un fallo (assert), no un flujo de datos.
+- **[C]** `u32_tpu_snapshot_type` (X1643 0xac8bc).
+  - **[S]** Es una captura de tiempos de la TPU, no de muestras.
+
+**[I] Conclusión:** no hay ningún flujo IQ continuo hacia Linux. El IQ no está accesible en tiempo real.
+
+### 5.4 La vía que sí existe: AV‑in (ADV7280)
+
+- **[C]** El R7 tiene un driver completo del decodificador de vídeo analógico ADV7280M (`adv7280m: … init`, `set_video_standard`, `video_streamon`, `read_status`, `free_run`; 0x926e4–0x93964) y el mensaje `ANALOG_MODE_SET_REQ:` (0x352d4).
+- **[I]** Ese chip recibe vídeo compuesto por un pin físico (entrada AV) y lo convierte a digital para las pantallas. Ya hace el paso "decodificar PAL/NTSC" en hardware.
+- **[S]** La forma realista de ver analógico en las gafas es un receptor externo de 5,8 GHz (módulo tipo RX5808) conectado a esa entrada AV. No necesita tocar firmware firmado.
+- **[S]** No se sabe cómo lo hace el mod analógico de Visor para Goggles 3; su web pública no da detalles.
+
+## 6. Pendiente
 
 - [ ] Desensamblar `dji_hlc_x1643_intf.c` (R7, ARM) para obtener el formato de los mensajes R7 → X1643 (frecuencia, ancho de banda, MCS).
 - [ ] Localizar la tabla de AGC (X1643 o `RFNV`).
@@ -176,3 +223,6 @@ El X1643 no está en el camino de los datos. Coordina y temporiza todo lo anteri
 - [ ] Identificar el transceptor RF.
 - [ ] Confirmar si el decodificador RX también está en el BRP.
 - [ ] Repetir con las imágenes O3 (`d`) y FPV (sin letra).
+- [ ] Medir el ancho del filtro del DFE y la frecuencia de muestreo del ADC (¿cabe un canal FM de vídeo en modo 20/40 MHz?).
+- [ ] Ver qué memoria permite leer `DUMP_MEM_REQ` y desde dónde se puede invocar.
+- [ ] Identificar en qué pines del conector llega la entrada AV del ADV7280 en las Goggles V2.
