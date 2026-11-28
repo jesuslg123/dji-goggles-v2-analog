@@ -1,0 +1,334 @@
+#include "cvbs_decoder.h"
+
+#define RING_SIZE (1 << CVBS_RING_BITS)
+#define RING_MASK (RING_SIZE - 1)
+#define LOCK_EDGES 5      /* consecutive well-spaced hsyncs needed to lock */
+#define MAX_COAST 50      /* lines without an edge before declaring lock lost */
+
+/* ns -> samples (integer); fs_khz * ns stays below 2^31 for ns < 139 us at 15.36 MHz. */
+static int32_t ns_to_samples(int32_t fs_khz, int32_t ns)
+{
+    return (int32_t)(((int64_t)fs_khz * ns + 500000) / 1000000);
+}
+
+static int32_t ns_to_q8(int32_t fs_khz, int32_t ns)
+{
+    return (int32_t)(((int64_t)fs_khz * ns * 256 + 500000) / 1000000);
+}
+
+static int32_t iabs32(int32_t x) { return x < 0 ? -x : x; }
+
+struct std_timing {
+    int32_t line_ns, act_start_ns, act_len_ns;
+    int32_t blank_from_ns, blank_to_ns;
+    int first_active_k[2]; /* field 1, field 2 */
+    int active_lines;
+    int height;
+    int lines_per_frame;
+};
+
+/*
+ * k = 0 is the first line start strictly after the first broad pulse of a field.
+ * PAL (BT.470): field 1 broad pulses start at line 1 -> k=0 is line 2, so
+ *   line 23 (first active, top half-line) is k=21; field 2 broad starts mid-line 313
+ *   -> k=0 is line 314, first active line 336 is k=22.
+ * NTSC (SMPTE 170M): field 1 broad at line 4 -> k=0 line 5, line 21 is k=16;
+ *   field 2 broad mid-line 266 -> k=0 line 267, line 284 is k=17. Field order for NTSC
+ *   has not been checked against a real signal.
+ */
+static const struct std_timing std_tab[2] = {
+    /* PAL */ {64000, 10500, 52000, 5600, 9800, {21, 22}, 288, 576, 625},
+    /* NTSC */ {63556, 9400, 52660, 5400, 8900, {16, 17}, 240, 480, 525},
+};
+
+int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
+                      cvbs_frame_cb cb, void *user)
+{
+    const struct std_timing *s;
+    int32_t fs_khz = fs_hz / 1000;
+    int32_t act_len_q8;
+    int i;
+
+    if ((int)std < 0 || (int)std > 1 || fs_khz < 8000 || fs_khz > 32000)
+        return -1;
+    s = &std_tab[std];
+
+    {
+        uint8_t *p = (uint8_t *)d;
+        for (i = 0; i < (int)sizeof(*d); i++)
+            p[i] = 0;
+    }
+
+    d->line_nom_q8 = ns_to_q8(fs_khz, s->line_ns);
+    if ((d->line_nom_q8 >> 8) * 2 >= RING_SIZE)
+        return -1;
+    d->win_q8 = d->line_nom_q8 / 12; /* ~ +/-5.3 us */
+    d->act_start_q8 = ns_to_q8(fs_khz, s->act_start_ns);
+    act_len_q8 = ns_to_q8(fs_khz, s->act_len_ns);
+    d->step_q16 = (int32_t)(((int64_t)act_len_q8 << 8) / CVBS_OUT_WIDTH);
+    d->tip_from = ns_to_samples(fs_khz, 1000);
+    d->tip_to = ns_to_samples(fs_khz, 3700);
+    d->blank_from = ns_to_samples(fs_khz, s->blank_from_ns);
+    d->blank_to = ns_to_samples(fs_khz, s->blank_to_ns);
+    d->hsync_min = ns_to_samples(fs_khz, 3500);
+    d->hsync_max = ns_to_samples(fs_khz, 7000);
+    d->broad_min = ns_to_samples(fs_khz, 15000);
+    d->first_k[0] = s->first_active_k[0];
+    d->first_k[1] = s->first_active_k[1];
+    d->active_lines = s->active_lines;
+    /* From one vsync to the next the line index reaches lines/2 - 1 or lines/2. */
+    d->field_k_lo = s->lines_per_frame / 2 - 2;
+    d->field_k_hi = s->lines_per_frame / 2 + 2;
+    d->height = s->height;
+    d->line_len_q8 = d->line_nom_q8;
+    d->cur_k = -1;
+    d->on_frame = cb;
+    d->user = user;
+
+    d->mn = 32767;
+    d->mx = -32768;
+    return 0;
+}
+
+static int32_t ring_avg(const cvbs_decoder_t *d, uint32_t base, int32_t from, int32_t to)
+{
+    int32_t sum = 0;
+    int32_t j;
+    for (j = from; j < to; j++)
+        sum += d->ring[(base + (uint32_t)j) & RING_MASK];
+    return sum / (to - from);
+}
+
+static void update_levels(cvbs_decoder_t *d, uint32_t start)
+{
+    int32_t tip = ring_avg(d, start, d->tip_from, d->tip_to);
+    int32_t blank = ring_avg(d, start, d->blank_from, d->blank_to);
+
+    if (blank - tip < 256) /* not a plausible sync pulse (also bounds the gain below) */
+        return;
+    if (!d->levels_valid) {
+        d->tip = tip;
+        d->blank = blank;
+        d->levels_valid = 1;
+    } else {
+        d->tip += (tip - d->tip) >> 3;
+        d->blank += (blank - d->blank) >> 3;
+    }
+    d->thr = (d->tip + d->blank) >> 1;
+    d->hyst = (d->blank - d->tip) / 10;
+}
+
+static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsync)
+{
+    int first, row, x;
+    uint32_t base;
+    int32_t frac0, gain_q16, blank, span;
+    uint8_t *out;
+
+    if (is_hsync)
+        update_levels(d, start_q8 >> 8);
+    if (!d->levels_valid || d->field == 0 || k < 0)
+        return;
+
+    first = d->first_k[d->field - 1];
+    if (k < first || k >= first + d->active_lines)
+        return;
+    row = 2 * (k - first) + (d->field - 1);
+    if (row < 0 || row >= d->height)
+        return;
+
+    blank = d->blank;
+    span = d->blank - d->tip; /* 0.3 V nominal; white is 0.7 V above blank */
+    gain_q16 = (255 * 65536 * 3) / (7 * span); /* span >= 256 -> gain < 2^15 */
+
+    base = start_q8 >> 8;
+    frac0 = (int32_t)((start_q8 & 0xff) << 8) + (d->act_start_q8 << 8);
+    out = &d->frame[row * CVBS_OUT_WIDTH];
+
+    for (x = 0; x < CVBS_OUT_WIDTH; x++) {
+        int32_t pos = frac0 + x * d->step_q16; /* Q16 offset from base */
+        uint32_t idx = base + (uint32_t)(pos >> 16);
+        int32_t f = (pos & 0xffff) >> 1;        /* Q15 */
+        int32_t a = d->ring[idx & RING_MASK];
+        int32_t b = d->ring[(idx + 1) & RING_MASK];
+        int32_t v = a + (((b - a) * f) >> 15);
+        int32_t y = ((v - blank) * gain_q16) >> 16; /* |v-blank| < 2^16 -> no overflow */
+        out[x] = (uint8_t)(y < 0 ? 0 : (y > 255 ? 255 : y));
+    }
+    d->rows_written++;
+    d->lines_rendered++;
+}
+
+static void unlock(cvbs_decoder_t *d)
+{
+    d->locked = 0;
+    d->cand_cnt = 0;
+    d->field = 0;
+    d->cur_k = -1;
+    d->pending_k0 = 0;
+    d->have_broad = 0;
+    d->levels_valid = 0;
+    d->lock_losses++;
+}
+
+static void line_start(cvbs_decoder_t *d, uint32_t s_q8, int measured)
+{
+    render_line(d, d->line_q8, d->cur_k, d->cur_is_hsync);
+
+    if (measured) {
+        int32_t period = (int32_t)(s_q8 - d->line_q8);
+        if (iabs32(period - d->line_nom_q8) < d->win_q8)
+            d->line_len_q8 += (period - d->line_len_q8) >> 4;
+        d->coast_cnt = 0;
+    } else {
+        d->coast_cnt++;
+        d->coasted_lines++;
+    }
+
+    d->line_q8 = s_q8;
+    d->pred_q8 = s_q8 + (uint32_t)d->line_len_q8;
+    d->cur_is_hsync = 0;
+
+    if (d->pending_k0 && (int32_t)(s_q8 - d->vsync_q8) > d->line_nom_q8 / 4) {
+        d->cur_k = 0;
+        d->pending_k0 = 0;
+    } else if (d->cur_k >= 0) {
+        d->cur_k++;
+    }
+
+    if (d->coast_cnt > MAX_COAST)
+        unlock(d);
+}
+
+static void on_vsync(cvbs_decoder_t *d, uint32_t fall_q8)
+{
+    int32_t L = d->line_len_q8;
+    int32_t ph = (int32_t)(fall_q8 - d->line_q8);
+    int field;
+
+    while (ph >= L - L / 4)
+        ph -= L;
+    while (ph < -L / 4)
+        ph += L;
+    /* Broad pulses starting on the line grid -> field 1; mid-line -> field 2. */
+    field = (iabs32(ph) < L / 4) ? 1 : 2;
+
+    /* The field that just ended is valid if it had the right length and parity. */
+    if (d->field != 0 && d->field != field && d->cur_k >= d->field_k_lo &&
+        d->cur_k <= d->field_k_hi) {
+        d->good_fields |= 1 << (d->field - 1);
+    } else {
+        d->good_fields = 0;
+        d->bad_fields++;
+    }
+
+    if (field == 1) {
+        if (d->good_fields == 3 && d->rows_written > 0) {
+            if (d->on_frame)
+                d->on_frame(d->frame, CVBS_OUT_WIDTH, d->height, d->user);
+            d->frames++;
+        }
+        d->rows_written = 0;
+        d->good_fields = 0;
+    }
+    d->field = field;
+    d->vsync_q8 = fall_q8;
+    d->pending_k0 = 1;
+    d->cur_k = -1;
+}
+
+static void on_fall(cvbs_decoder_t *d, uint32_t fall_q8)
+{
+    if (d->locked && iabs32((int32_t)(fall_q8 - d->pred_q8)) <= d->win_q8)
+        line_start(d, fall_q8, 1);
+}
+
+static void on_rise(cvbs_decoder_t *d, uint32_t fall_q8, int32_t width)
+{
+    if (width >= d->hsync_min && width <= d->hsync_max) {
+        if (d->locked) {
+            if (fall_q8 == d->line_q8)
+                d->cur_is_hsync = 1;
+            return;
+        }
+        /* Acquisition: look for LOCK_EDGES hsyncs spaced one line apart. */
+        if (d->cand_cnt > 0 &&
+            iabs32((int32_t)(fall_q8 - d->cand_q8) - d->line_nom_q8) <= d->win_q8)
+            d->cand_cnt++;
+        else
+            d->cand_cnt = 1;
+        d->cand_q8 = fall_q8;
+        if (d->cand_cnt >= LOCK_EDGES) {
+            d->locked = 1;
+            d->coast_cnt = 0;
+            d->line_q8 = fall_q8;
+            d->line_len_q8 = d->line_nom_q8;
+            d->pred_q8 = fall_q8 + (uint32_t)d->line_len_q8;
+            d->cur_is_hsync = 1;
+            d->cur_k = -1;
+            d->field = 0;
+        }
+    } else if (width >= d->broad_min && d->locked) {
+        if (!d->have_broad || (int32_t)(fall_q8 - d->last_broad_q8) > 4 * d->line_nom_q8)
+            on_vsync(d, fall_q8);
+        d->have_broad = 1;
+        d->last_broad_q8 = fall_q8;
+    }
+}
+
+void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
+{
+    int k;
+
+    for (k = 0; k < n; k++) {
+        int32_t x = v[k];
+        uint32_t t = d->t;
+        int32_t thr, hyst;
+
+        d->ring[t & RING_MASK] = (int16_t)x;
+
+        /* Coarse level trackers: fast attack, slow release (~1 ms). */
+        if (x < d->mn)
+            d->mn += (x - d->mn) >> 3;
+        else
+            d->mn += (x - d->mn) >> 14;
+        if (x > d->mx)
+            d->mx += (x - d->mx) >> 3;
+        else
+            d->mx += (x - d->mx) >> 14;
+
+        if (d->levels_valid) {
+            thr = d->thr;
+            hyst = d->hyst;
+        } else {
+            /* Sync tip -> white spans 1.0 V; mid-sync is ~15 % above the tip. */
+            thr = d->mn + (((d->mx - d->mn) * 38) >> 8);
+            hyst = (d->mx - d->mn) >> 5;
+        }
+
+        if (!d->low) {
+            if (x < thr) {
+                int32_t pv = d->prev_v;
+                int32_t frac = (pv > x) ? ((pv - thr) << 8) / (pv - x) : 0;
+                if (frac < 0)
+                    frac = 0;
+                if (frac > 255)
+                    frac = 255;
+                d->fall_q8 = ((t - 1) << 8) + (uint32_t)frac;
+                d->low = 1;
+                on_fall(d, d->fall_q8);
+            }
+        } else if (x > thr + hyst) {
+            int32_t width = (int32_t)((t << 8) - d->fall_q8) >> 8;
+            d->low = 0;
+            on_rise(d, d->fall_q8, width);
+        }
+
+        /* Flywheel: no edge inside the window -> coast on the prediction. */
+        if (d->locked && (int32_t)((t << 8) - (d->pred_q8 + (uint32_t)d->win_q8)) > 0)
+            line_start(d, d->pred_q8, 0);
+
+        d->prev_v = (int16_t)x;
+        d->t = t + 1;
+    }
+}

@@ -215,7 +215,16 @@ Pasos de un receptor de vídeo analógico y quién los haría:
 - **[S]** La forma realista de ver analógico en las gafas es un receptor externo de 5,8 GHz (módulo tipo RX5808) conectado a esa entrada AV. No necesita tocar firmware firmado.
 - **[S]** No se sabe cómo lo hace el mod analógico de Visor para Goggles 3; su web pública no da detalles.
 
-## 6. Pendiente
+## 6. Prototipo de receptor analógico
+
+En la rama `analog-dsp`, carpeta [`analog/`](../analog/README.md): demodulador FM + decodificador de vídeo compuesto en C entero, pensado para un DSP CEVA.
+
+- **[C] (medido en el Mac)** Funciona con señal sintética: PSNR 29–38 dB, incluido C/N 15 dB.
+- **[?]** La integración con el chip está sin resolver: entrada IQ, sintonía, salida de imagen por el R7, arranque y toolchain.
+
+Detalle en `analog/README.md`.
+
+## 7. Pendiente
 
 - [ ] Desensamblar `dji_hlc_x1643_intf.c` (R7, ARM) para obtener el formato de los mensajes R7 → X1643 (frecuencia, ancho de banda, MCS).
 - [ ] Localizar la tabla de AGC (X1643 o `RFNV`).

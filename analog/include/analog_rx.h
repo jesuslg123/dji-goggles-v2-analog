@@ -1,0 +1,44 @@
+/*
+ * analog_rx: 5.8 GHz FM analog video receiver pipeline for the Pigeon CEVA DSPs.
+ *
+ *   IQ (Q15, interleaved) -> FM discriminator -> low-pass + decimate -> CVBS decoder -> luma frames
+ *
+ * Integer-only (no FPU, no libm), no dynamic allocation, so it can be built
+ * with the CEVA toolchain. Everything here is tested on the host (see test/).
+ * What is NOT known about the target hardware lives in hal/pigeon_hal.h.
+ */
+#ifndef ANALOG_RX_H
+#define ANALOG_RX_H
+
+#include <stdint.h>
+
+#include "cvbs_decoder.h"
+#include "fir_decim.h"
+#include "fm_demod.h"
+
+#define ANALOG_RX_BLOCK_MAX 4096 /* max complex samples per analog_rx_process() call */
+
+typedef struct {
+    int32_t fs_in_hz;        /* complex IQ sample rate from the DFE; default 30720000 (assumed) */
+    int decim;               /* decimation after the discriminator; default 2 */
+    int invert;              /* 1 if the transmitter's FM polarity is inverted */
+    cvbs_standard_t standard;
+    cvbs_frame_cb on_frame;  /* called once per complete interlaced frame */
+    void *user;
+} analog_rx_config_t;
+
+typedef struct {
+    fm_demod_t fm;
+    fir_decim_t fir;
+    cvbs_decoder_t cvbs;
+    int16_t scratch_demod[ANALOG_RX_BLOCK_MAX];
+    int16_t scratch_video[ANALOG_RX_BLOCK_MAX];
+} analog_rx_t;
+
+void analog_rx_default_config(analog_rx_config_t *cfg);
+int analog_rx_init(analog_rx_t *rx, const analog_rx_config_t *cfg);
+
+/* iq: n complex samples, interleaved I,Q in Q15. n <= ANALOG_RX_BLOCK_MAX. */
+void analog_rx_process(analog_rx_t *rx, const int16_t *iq, int n);
+
+#endif

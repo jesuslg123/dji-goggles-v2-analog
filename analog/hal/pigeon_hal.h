@@ -1,0 +1,70 @@
+/*
+ * Hardware abstraction for running analog_rx on a Pigeon (Goggles V2) CEVA DSP.
+ *
+ * The signal processing in src/ is hardware-independent and tested on the host.
+ * This header lists what the DSP firmware needs from the chip. Each item says
+ * what is known and how sure we are:
+ *   [C] confirmed in the firmware image (offsets refer to docs/radio-rx-chain.md)
+ *   [I] inferred from strings / names, not disassembled
+ *   [S] assumption
+ *   [?] unknown: must be found before this can run on hardware
+ *
+ * Known facts that frame the problem:
+ *   [C] DIY-mode DSP images and load addresses (cp_*.ini): X1643 0x13000000,
+ *       XC4500_0 0x14000000, XC4500_1 0x15000000; R7 RTOS 0x10420000.
+ *   [C] The stock X1643 owns the RF driver (PLL/synth, RC cal, AGC, Rx DFE config).
+ *   [C] Frequency is passed as nf = MHz - 3186 (verified on hardware: DlFreq 2398 = 5584 MHz).
+ *   [C] Cores talk through ICC ring buffers ("ICC MSG RING BUF ADDR INVALID" in every DSP image).
+ *   [C] Each XC4500 expects a config message from the CPU at start ("DSP[%d] recv cpu cfg msg").
+ *   [I] The display (LCDC/MIPI) is driven by the R7, not by any DSP.
+ *   [?] Everything below marked [?].
+ */
+#ifndef PIGEON_HAL_H
+#define PIGEON_HAL_H
+
+#include <stdint.h>
+
+/*
+ * IQ input.
+ *   [I] The Rx DFE delivers complex baseband per antenna path into DSP-visible memory.
+ *   [S] 16-bit I/Q, 30.72 Msps in 20 MHz mode (LTE numerology).
+ *   [?] Buffer address, layout (interleaved? per path?), bit width, DMA/interrupt that
+ *       signals a full block, and the real sample rate.
+ * Must block until the next block is ready and return a pointer to n interleaved
+ * Q15 I/Q pairs from one antenna path.
+ */
+int hal_iq_next_block(const int16_t **iq, int *n);
+
+/*
+ * RF tuning.
+ *   [C] The stock X1643 sets the synthesizer from nf ("synt freq set value err",
+ *       "input nf err") and loads RF calibration from RFNV ("RF_NVRAM LOAD ERR").
+ *   [?] Register interface (SPI/I2C commands, timing via the TPU), or whether the stock
+ *       X1643 can be kept running to tune and run AGC while another core demodulates.
+ */
+int hal_rf_tune(uint16_t nf);
+
+/*
+ * Gain control.
+ *   [C] AGC is a software loop in the stock X1643 with an indexed gain table.
+ *   [S] A fixed gain may be enough for a first test at short range; the CVBS decoder
+ *       tolerates any amplitude as long as the ADC does not clip.
+ *   [?] Gain table location and how to set an index.
+ */
+int hal_rf_set_gain_index(int index);
+
+/*
+ * Picture output.
+ *   [I] Only the R7 can put pixels on the panels (LCDC). A DSP can at best hand a
+ *       frame over through shared memory + an ICC message.
+ *   [?] ICC channel/message format, a shared-memory region both sides can use, and
+ *       R7-side code to display it (the R7 RTOS is signed as well).
+ */
+int hal_frame_out(const uint8_t *luma, int width, int height);
+
+/* Debug output, e.g. into the DDR log areas the stock firmware uses
+ *   [C] (SYS_DDR_LOG_X1643_DL_BASE / SYS_DDR_LOG_XC4500_0_UL_BASE in RTOSa).
+ *   [?] Their addresses and format. */
+void hal_log(const char *msg);
+
+#endif

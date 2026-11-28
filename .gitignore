@@ -7,3 +7,4 @@
 
 # Filesystem artifacts from image extraction
 lost+found/
+analog/build/

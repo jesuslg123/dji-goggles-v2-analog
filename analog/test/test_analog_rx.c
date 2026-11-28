@@ -1,0 +1,179 @@
+/* Host test bench for analog_rx. Build and run with `make test`. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "analog_rx.h"
+#include "gen_signal.h"
+
+static int failures;
+
+#define CHECK(cond, ...)                         \
+    do {                                         \
+        if (cond) {                              \
+            printf("  ok    ");                  \
+        } else {                                 \
+            printf("  FAIL  ");                  \
+            failures++;                          \
+        }                                        \
+        printf(__VA_ARGS__);                     \
+        printf("\n");                            \
+    } while (0)
+
+static void test_cordic(void)
+{
+    int worst = 0, k;
+    printf("cordic_atan2_q15\n");
+    for (k = 0; k < 3600; k++) {
+        double a = (k / 3600.0) * 2 * M_PI - M_PI;
+        int32_t x = (int32_t)lrint(cos(a) * 3e8);
+        int32_t y = (int32_t)lrint(sin(a) * 3e8);
+        int ref = (int)lrint(atan2(y, x) / M_PI * 32768.0);
+        int got = cordic_atan2_q15(y, x);
+        int err = abs((int16_t)(uint16_t)(got - ref));
+        if (err > worst)
+            worst = err;
+    }
+    CHECK(worst <= 4, "max error %d LSB (%.4f deg)", worst, worst * 180.0 / 32768.0);
+}
+
+static void test_fm_tone(void)
+{
+    fm_demod_t d;
+    static int16_t iq[2 * 1000], out[1000];
+    double fs = 30.72e6, f = 2.5e6;
+    long sum = 0;
+    int k;
+
+    printf("fm_demod constant frequency\n");
+    for (k = 0; k < 1000; k++) {
+        iq[2 * k] = (int16_t)lrint(16000 * cos(2 * M_PI * f * k / fs));
+        iq[2 * k + 1] = (int16_t)lrint(16000 * sin(2 * M_PI * f * k / fs));
+    }
+    fm_demod_init(&d, 0);
+    fm_demod_process(&d, iq, out, 1000);
+    for (k = 10; k < 1000; k++)
+        sum += out[k];
+    {
+        double meas = (double)sum / 990 * fs / 65536.0;
+        CHECK(fabs(meas - f) < 5e3, "2.5 MHz tone -> %.1f kHz", meas / 1e3);
+    }
+}
+
+static void test_fir_dc(void)
+{
+    fir_decim_t f;
+    static int16_t in[400], out[400];
+    int k, m;
+    printf("fir_decim DC gain\n");
+    for (k = 0; k < 400; k++)
+        in[k] = 10000;
+    fir_decim_init(&f, 0, 0, 2);
+    m = fir_decim_process(&f, in, 400, out);
+    CHECK(m == 200 && abs(out[m - 1] - 10000) <= 1, "%d outputs, last %d", m, out[m - 1]);
+}
+
+struct capture {
+    uint8_t frame[CVBS_OUT_WIDTH * CVBS_OUT_MAX_HEIGHT];
+    int w, h, count;
+};
+
+static void on_frame(const uint8_t *luma, int w, int h, void *user)
+{
+    struct capture *c = user;
+    memcpy(c->frame, luma, (size_t)w * h);
+    c->w = w;
+    c->h = h;
+    c->count++;
+}
+
+static double psnr_vs_reference(const struct capture *c)
+{
+    double se = 0;
+    long n = 0;
+    int x, y;
+    for (y = 0; y < c->h; y++)
+        for (x = 0; x < c->w; x++) {
+            double ref = 255.0 * gen_picture((double)x / c->w, (double)y / c->h);
+            double e = c->frame[y * c->w + x] - ref;
+            se += e * e;
+            n++;
+        }
+    return 10 * log10(255.0 * 255.0 / (se / (double)n));
+}
+
+static void write_pgm(const char *path, const struct capture *c)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return;
+    fprintf(f, "P5\n%d %d\n255\n", c->w, c->h);
+    fwrite(c->frame, 1, (size_t)c->w * c->h, f);
+    fclose(f);
+}
+
+static analog_rx_t rx;   /* large: keep off the stack */
+static struct capture cap;
+
+static void run_pipeline(const char *name, double snr_db, double offset_hz, int tx_invert,
+                         int rx_invert, double min_psnr, int expect_frames)
+{
+    analog_rx_config_t cfg;
+    gen_t g;
+    static int16_t iq[2 * 4096];
+    const long total = (long)(30.72e6 * 0.2); /* 0.2 s = 5 PAL frames */
+    long done = 0;
+    char path[128];
+
+    printf("pipeline: %s (C/N %.0f dB, offset %.0f kHz)\n", name, snr_db, offset_hz / 1e3);
+    memset(&cap, 0, sizeof(cap));
+    analog_rx_default_config(&cfg);
+    cfg.invert = rx_invert;
+    cfg.on_frame = on_frame;
+    cfg.user = &cap;
+    if (analog_rx_init(&rx, &cfg) != 0) {
+        CHECK(0, "init");
+        return;
+    }
+    gen_init(&g, 30.72e6);
+    g.snr_db = snr_db;
+    g.offset_hz = offset_hz;
+    g.invert = tx_invert;
+
+    while (done < total) {
+        int n = 4096;
+        gen_iq(&g, iq, n);
+        analog_rx_process(&rx, iq, n);
+        done += n;
+    }
+
+    printf("        frames %d, lines %u, coasted %u, lock losses %u, bad fields %u\n", cap.count,
+           rx.cvbs.lines_rendered, rx.cvbs.coasted_lines, rx.cvbs.lock_losses, rx.cvbs.bad_fields);
+    if (!expect_frames) {
+        CHECK(cap.count == 0, "no picture expected");
+        return;
+    }
+    CHECK(cap.count >= 3, "decoded %d frames", cap.count);
+    if (cap.count > 0) {
+        double p = psnr_vs_reference(&cap);
+        CHECK(p >= min_psnr, "PSNR %.1f dB (min %.0f)", p, min_psnr);
+        snprintf(path, sizeof(path), "build/%s.pgm", name);
+        write_pgm(path, &cap);
+        printf("        wrote %s\n", path);
+    }
+}
+
+int main(void)
+{
+    test_cordic();
+    test_fm_tone();
+    test_fir_dc();
+    run_pipeline("clean", 40, 300e3, 0, 0, 28, 1);
+    run_pipeline("noisy", 15, 300e3, 0, 0, 20, 1);
+    run_pipeline("offset_1mhz", 25, 1e6, 0, 0, 25, 1);
+    run_pipeline("inverted_tx", 25, 300e3, 1, 1, 25, 1);
+    run_pipeline("wrong_polarity", 25, 300e3, 1, 0, 0, 0);
+    printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
+    return failures ? 1 : 0;
+}
