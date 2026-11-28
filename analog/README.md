@@ -74,7 +74,7 @@ Lo que estas pruebas **no** demuestran:
 
 Todo está detallado en `hal/pigeon_hal.h`. Resumen:
 
-1. **[?] Entrada IQ:** dirección y formato del búfer del DFE, señal de bloque listo (DMA o interrupción), frecuencia de muestreo real.
+1. **[?] Entrada IQ:** dirección y formato del búfer del DFE, señal de bloque listo (DMA o interrupción), frecuencia de muestreo real. Búsqueda en curso con [`probe/`](probe/README.md): volcados de memoria de los DSP por `/dev/fmem` y un clasificador de búferes IQ.
 2. **[?] Sintonía RF:** cómo el X1643 de serie programa el sintetizador (comandos SPI/I2C temporizados por la TPU), o si se puede dejar el X1643 de serie sintonizando y haciendo AGC mientras otro núcleo demodula.
 3. **[?] Ganancia:** tabla de AGC y cómo fijar un índice. **[S]** Para una primera prueba a corta distancia puede bastar una ganancia fija.
 4. **[?] Salida de imagen:** solo el R7 controla las pantallas **[I]**. Hace falta un canal ICC o memoria compartida y código en el R7 para mostrar el cuadro. El R7 también va firmado.

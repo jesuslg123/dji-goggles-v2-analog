@@ -30,6 +30,11 @@
  *   [S] 16-bit I/Q, 30.72 Msps in 20 MHz mode (LTE numerology).
  *   [?] Buffer address, layout (interleaved? per path?), bit width, DMA/interrupt that
  *       signals a full block, and the real sample rate.
+ *   Being searched empirically with probe/ (iq_probe.sh dumps the DSP memories via
+ *   /dev/fmem while receiving; iq_find classifies live IQ-like buffers).
+ *   [C] Memory map from the Linux device tree (normal.img DTB2 "WM170 GLASS V2"):
+ *       modem DDR 0x08000000-0x13F00000 and 0x1B700000-0x3D000000 (no-map),
+ *       modem registers top_sys 0x60000000 (8 MB), shared SRAM top_share 0xFFFC1000.
  * Must block until the next block is ready and return a pointer to n interleaved
  * Q15 I/Q pairs from one antenna path.
  */
@@ -59,6 +64,10 @@ int hal_rf_set_gain_index(int index);
  *       frame over through shared memory + an ICC message.
  *   [?] ICC channel/message format, a shared-memory region both sides can use, and
  *       R7-side code to display it (the R7 RTOS is signed as well).
+ *   [C] The device tree declares AP<->R7 display channels: "dmi_display_tx"
+ *       (ICC ap0-ap1-8.0) and "dmi_display_rx" (ap1-ap0-8.0), type "high speed raw type2".
+ *   [S] If dmi_display_tx lets Linux push frames to the R7 display path, the DSP would
+ *       not need R7 code: DSP -> shared DDR -> Linux -> dmi_display_tx. Unverified.
  */
 int hal_frame_out(const uint8_t *luma, int width, int height);
 

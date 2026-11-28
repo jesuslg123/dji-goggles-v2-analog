@@ -164,7 +164,7 @@ El X1643 no está en el camino de los datos. Coordina y temporiza todo lo anteri
 | Afirmación | Certeza |
 |---|---|
 | Las muestras IQ solo existen en el DFE y en la memoria de los DSP. | [I] |
-| No hay ninguna vía que exporte IQ ni espectro crudo a Linux. Lo más cercano es el escaneo de canales de carreras (2.8). | [I] (búsqueda de cadenas sin resultados; no se pueden descartar comandos de lectura de memoria genéricos) |
+| No hay ninguna vía que *exporte* IQ a Linux en tiempo real. Sí se puede leer memoria física con `/dev/fmem` (sección 6.3), lo que permitiría instantáneas si se localiza el búfer. | [I] sin exportación; [C] `/dev/fmem` |
 | El `cp.img` va firmado (PRAK) y no se puede re‑firmar, así que cambiar el procesado de los DSP (por ejemplo, para demodular FM analógico) no es viable. | [C] firma no verificable con claves públicas; [I] que el arranque la compruebe |
 | Lo que sí se puede controlar desde Linux: frecuencia (mod low‑band, verificado en hardware), ancho de banda y MCS mediante mensajes, y leer RSSI/SNR/escaneo. | [C] frecuencia; [I] el resto |
 
@@ -206,7 +206,10 @@ Pasos de un receptor de vídeo analógico y quién los haría:
 - **[C]** `u32_tpu_snapshot_type` (X1643 0xac8bc).
   - **[S]** Es una captura de tiempos de la TPU, no de muestras.
 
-**[I] Conclusión:** no hay ningún flujo IQ continuo hacia Linux. El IQ no está accesible en tiempo real.
+- **[C]** Linux puede leer memoria física con `/dev/fmem`, incluidas las memorias de los DSP que vuelca `sdrs_log` (sección 6.3).
+  - **[S]** Si el búfer IQ está en una de ellas, se pueden sacar instantáneas de IQ desde Linux. Sería lento y sin tiempo real, pero basta para localizar el búfer y estudiar su formato.
+
+**[I] Conclusión:** no hay ningún flujo IQ continuo hacia Linux. Como mucho, instantáneas por `/dev/fmem`.
 
 ### 5.4 La vía que sí existe: AV‑in (ADV7280)
 
@@ -215,7 +218,43 @@ Pasos de un receptor de vídeo analógico y quién los haría:
 - **[S]** La forma realista de ver analógico en las gafas es un receptor externo de 5,8 GHz (módulo tipo RX5808) conectado a esa entrada AV. No necesita tocar firmware firmado.
 - **[S]** No se sabe cómo lo hace el mod analógico de Visor para Goggles 3; su web pública no da detalles.
 
-## 6. Prototipo de receptor analógico
+## 6. Mapa de memoria y canales AP↔CP
+
+Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TBIE‑2020‑02). Hay 6 DTB; el de nuestras gafas es `DTB2`, modelo "DJI Pigeon WM170 GLASS V2". El nodo `modem` es idéntico en el DTB7 (WM150 GLASS V5).
+
+### 6.1 Memoria
+
+| Rango | Uso | Certeza |
+|---|---|---|
+| `0x08000000`–`0x13F00000` | `modem_rsv_region@0`, `no-map`: DDR reservada al CP (imágenes, búferes) | [C] |
+| `0x1B700000`–`0x3D000000` | `modem_rsv_region@1`, `no-map` | [C] |
+| `0x60000000`, 8 MB | `modem,top_sys`: registros del subsistema módem | [C] nombre / [S] que el DFE, la TPU y el ABB estén aquí |
+| `0xFFFC1000`, 4 KB | `modem,top_share`: SRAM compartida (el estado del enlace en `0xFFFC111D` del bindfix cae aquí) | [C] |
+| `0x0B52A000`, 64 KB | `modem,nvram_uncal_share` (la estructura compartida del análisis de emparejamiento) | [C] |
+| `0x0B53A000`, 128 KB | `modem,nvram_cal_share` | [C] |
+
+### 6.2 Canales ICC (AP = Linux, ap1 = R7, dsp0–2 = X1643, XC4500 #0, #1)
+
+| Canal | ICC | Memoria compartida | Notas |
+|---|---|---|---|
+| `dmi_log_x1643` / `xc4500_0` / `xc4500_1` / `rta7` | ap0↔dsp0/1/2, ap0↔ap1 | `0x13500000`… | registros (logs) de cada núcleo [C] |
+| `dmi_msg_remote_cmd`, `local_cmd`, `amt_cmd` | ap0↔ap1 1.0/2.0/3.0 | `0x13678000`… | mensajes de control [C] |
+| `dmi_data_video` | ap1→ap0 6.0 | `0x0DBDA000`, 512 KB, paquetes de 2 KB | vídeo crudo del R7 a Linux [C] nombre |
+| `dmi_display_tx` / `dmi_display_rx` | ap0→ap1 8.0 / ap1→ap0 8.0 | — | **canal de pantalla de Linux al R7** [C] nombre / [S] que permita enviar imágenes |
+| `dmi_media_video` | ap1→ap0 11.0 | `0x35000000`, 12 MB | [C] |
+| `dmi_liveview_store` | ap1→ap0 10.0 | `0x3C000000`, 6 MB | [C] |
+
+**[S]** `dmi_display_tx` podría ser la vía para mostrar imagen sin tocar el R7: el DSP deja el cuadro en DDR compartida, Linux lo recoge y lo envía por ese canal. Sin verificar.
+
+### 6.3 Acceso a memoria física desde Linux
+
+- **[C]** El kernel incluye el driver `fmem` (cadena `fmem` en el kernel descomprimido). `bin/dump_p1_bw.sh` lee DDR con `busybox dd if=/dev/fmem`.
+- **[C]** `bin/sdrs_log` vuelca, cuando muere un DSP, estas regiones (`busybox dd if=/dev/fmem bs=1K skip=<dir/1024> count=<KB>`): `0xF8000000` 64 KB, `0xF8800000` 512 KB, `0xF9000000` 512 KB, `0xFAC52000` 88 KB, `0xFAD40000` 512 KB, `0xFFFC0000` 16 KB, `0x0B6DA000` 5 MB, `0x118FF000` 4 KB, `0x11A00000` 4100 KB, `0x11F00000` 4 MB.
+- **[S]** `0xF8…`–`0xFA…` son las memorias internas de los DSP vistas desde el AP.
+- **[S]** Leerlas con los DSP en marcha funciona (la herramienta de serie solo lo hace tras un fallo).
+- Herramienta para buscar el búfer IQ en esos volcados: `analog/probe/` (rama `analog-dsp`).
+
+## 7. Prototipo de receptor analógico
 
 En la rama `analog-dsp`, carpeta [`analog/`](../analog/README.md): demodulador FM + decodificador de vídeo compuesto en C entero, pensado para un DSP CEVA.
 
@@ -224,7 +263,7 @@ En la rama `analog-dsp`, carpeta [`analog/`](../analog/README.md): demodulador F
 
 Detalle en `analog/README.md`.
 
-## 7. Pendiente
+## 8. Pendiente
 
 - [ ] Desensamblar `dji_hlc_x1643_intf.c` (R7, ARM) para obtener el formato de los mensajes R7 → X1643 (frecuencia, ancho de banda, MCS).
 - [ ] Localizar la tabla de AGC (X1643 o `RFNV`).
@@ -234,4 +273,6 @@ Detalle en `analog/README.md`.
 - [ ] Repetir con las imágenes O3 (`d`) y FPV (sin letra).
 - [ ] Medir el ancho del filtro del DFE y la frecuencia de muestreo del ADC (¿cabe un canal FM de vídeo en modo 20/40 MHz?).
 - [ ] Ver qué memoria permite leer `DUMP_MEM_REQ` y desde dónde se puede invocar.
+- [ ] Volcar las memorias de los DSP con `analog/probe/iq_probe.sh` mientras la radio recibe y localizar el búfer IQ.
+- [ ] Comprobar si `dmi_display_tx` permite a Linux enviar imágenes a las pantallas.
 - [ ] Identificar en qué pines del conector llega la entrada AV del ADV7280 en las Goggles V2.
