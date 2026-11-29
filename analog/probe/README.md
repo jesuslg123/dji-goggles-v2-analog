@@ -76,6 +76,19 @@ La primera prueba no podía funcionar: el VTX estaba en **Raceband R7 = 5880 MHz
 
 Pendiente: repetir con el VTX apagado y luego encendido a potencia normal. Si la línea aparece y desaparece con él, es el VTX.
 
+### VTX en R3 a potencia normal (2026‑11‑29 16:54)
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| La radio seguía en 5735 MHz; el log pasa a `dschNum 1, dschErr 1` (intenta decodificar algo y falla) | [C] | logcat |
+| Solo los primeros ~22 KB del búfer siguen vivos, con ruido filtrado a RMS ~2 LSB: unos **36 dB menos** que antes (137) | [C] | perfil por bloques de 2 KB, histograma de valores |
+| El resto del búfer ha quedado **estático** (0 % de cambios en 6 volcados) y es muy impulsivo (env 92): no es FM ni IQ temporal | [C] | |
+| La radio "ve" el VTX: reacciona bajando mucho la ganancia y cambia de estado | [I] | caída de 36 dB y `dschNum` solo con el VTX fuerte |
+| El FM del VTX no queda guardado en este búfer en este estado | [C] | en ninguna parte del búfer aparece |
+| Con una señal fuerte en el canal, el procesado de serie cambia de fase y deja de usar este búfer como captura de IQ | [S] | |
+
+**Conclusión de la sonda [I]:** el búfer de `0xFAD76780` contiene IQ temporal de la antena solo en algunos estados del firmware de serie (búsqueda sin señal fuerte). Sirve para estudiar el formato (int16, filtrado, muesca DC), pero **no para capturar analógico con el firmware de serie**: con el VTX presente el firmware deja de rellenarlo. Para recibir analógico hará falta código propio en el DSP que controle la captura (el plan de `analog/`). La frecuencia de muestreo sigue **[?]**.
+
 ### Siguientes experimentos
 
 1. ~~Con enlace a la Vista~~: hecho (arriba). No confirma la entrada de antena: con enlace el búfer contiene otra cosa.

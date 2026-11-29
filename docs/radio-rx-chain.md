@@ -264,6 +264,8 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[C]** Con enlace (5735 MHz, MCS 22) el mismo búfer contiene otra cosa: espectro plano, envolvente casi constante, ráfagas cada ~4796 muestras. Ninguna región volcada tiene entonces IQ temporal filtrado.
 - **[I]** Es memoria de trabajo de un DSP que se reutiliza: IQ temporal solo mientras busca el enlace.
 - **[S]** Es el búfer de captura de la búsqueda inicial (ICS, 2.5).
+- **[C]** Con un VTX analógico fuerte a 3 MHz (R3, 5732 MHz) la radio baja la ganancia ~36 dB, intenta decodificar (`dschNum 1, dschErr 1`) y deja de rellenar casi todo el búfer. El FM no aparece en él.
+- **[I]** Con el firmware de serie este búfer no sirve para capturar analógico; solo muestra el formato del IQ.
 - Detalle y siguientes experimentos: `analog/probe/README.md`.
 
 ## 7. Prototipo de receptor analógico
