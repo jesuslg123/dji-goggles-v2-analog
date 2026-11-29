@@ -61,6 +61,10 @@ Lo que estas pruebas **no** demuestran:
 - NTSC: los tiempos están implementados pero **no hay prueba NTSC** y el orden de campos NTSC no está verificado. **[S]**
 - Rendimiento en el DSP (ver abajo).
 
+## Captura real
+
+`make build/run_capture` compila una herramienta que pasa una captura IQ real (`probe/captures/`) por el pipeline e informa del enganche horizontal. Con la única captura de VTX disponible **no engancha**: la excursión FM quedaba casi entera fuera de la banda pasante de la radio **[I]** (ver `probe/README.md`). El receptor sigue sin estar validado con señal real.
+
 ## Rendimiento
 
 - **[C] (medido)** En un Apple M4, en C escalar, el pipeline va a 29,7 ns por muestra compleja: **1,1× tiempo real** a 30,72 Msps.

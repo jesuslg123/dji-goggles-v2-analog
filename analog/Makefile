@@ -7,7 +7,7 @@ LIB_SRC = src/fm_demod.c src/fir_decim.c src/cvbs_decoder.c src/analog_rx.c
 TEST_SRC = test/test_analog_rx.c test/gen_signal.c
 
 .PHONY: all test probe-test clean
-all: build/test_analog_rx build/iq_find
+all: build/test_analog_rx build/iq_find build/run_capture
 
 build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h test/gen_signal.h
 	@mkdir -p build
@@ -27,6 +27,11 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 
 probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
+
+# Feed a real IQ capture through the pipeline
+build/run_capture: $(LIB_SRC) test/run_capture.c include/*.h src/fir_taps_default.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) test/run_capture.c -lm
 
 clean:
 	rm -rf build

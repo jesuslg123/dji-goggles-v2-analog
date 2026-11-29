@@ -74,7 +74,7 @@ La primera prueba no podía funcionar: el VTX estaba en **Raceband R7 = 5880 MHz
 | La línea es el VTX | [S] | Si lo fuera: con fs = 30,72 Msps estaría en 5735 − 4,74 = 5730,3 MHz, a 1,7 MHz de su frecuencia nominal (plausible). Con un VTX exacto en 5732 MHz, fs saldría 19,4 Msps, que no encaja con ninguna configuración tipo LTE. |
 | Posibles causas de una señal tan débil: VTX en modo pit (potencia mínima), lejos o sin antena; o la línea es un espurio y el VTX no se ve | [S] | |
 
-Pendiente: repetir con el VTX apagado y luego encendido a potencia normal. Si la línea aparece y desaparece con él, es el VTX.
+Pendiente (hecho más abajo): repetir con el VTX apagado y luego encendido a potencia normal.
 
 ### VTX en R3 a potencia normal (2026‑11‑29 16:54)
 
@@ -104,6 +104,21 @@ El dron con el VTX se quedó sin batería después de la prueba anterior, y eso 
 | **fs = 30,72 Msps** (20 MHz, numerología LTE) y el VTX emite NTSC | [I] | NTSC da 30,70 MHz (0,07 % de diferencia, dentro del error); PAL queda a 0,75 %, fuera del error |
 | El pulso de sincronismo sale como frecuencia **alta** (pico positivo) tras el discriminador: polaridad invertida respecto a lo que supone `analog_rx`, o I/Q cruzados (espectro reflejado) | [S] | perfil del discriminador; hay que confirmarlo con más líneas |
 | La radio capturó esa señal en el momento en que apareció y luego dejó de escribir esa zona | [S] | |
+
+### Captura real por el receptor `analog_rx` (2026‑11‑29)
+
+`analog/build/run_capture probe/captures/vtx_r3_frozen_s0_fad76780.iq 24576 {0|1} ntsc`
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| El decodificador **no engancha** con ninguna polaridad (0 líneas, sin niveles válidos) | [C] | `run_capture` |
+| En cada línea, solo ~9,4 µs tienen señal fuerte (amplitud ~1200) y a frecuencia fija **−0,319 fs** (≈ −9,8 MHz si fs = 30,72 Msps), justo en el borde de la banda pasante (±0,31 fs) | [C] | frecuencia instantánea y amplitud por bloques de 32 muestras |
+| El resto de la línea llega 30–50 dB más débil: ~40 durante el vídeo activo y ~3 durante unos 5 µs tras la meseta | [C] | ídem |
+| La excursión FM del VTX cae casi entera **fuera de la banda pasante** del filtro de canal de la radio; solo el borrado entra, por el borde. Por eso los sincronismos y el vídeo no se pueden recuperar de esta captura | [I] | un FM tiene amplitud constante; la caída coincide con los flancos del filtro |
+| El periodo de línea medido (1951,2 muestras) sigue siendo válido: lo marca la meseta, que sí está en banda | [I] | |
+| La portadora del VTX estaba unos 10 MHz desplazada respecto a la frecuencia central de la radio | [S] | Si la radio está en 5735 MHz y el espectro no está reflejado, el borrado estaría en ~5725 MHz, 7 MHz por debajo de R3 nominal. Con I/Q cruzados estaría en ~5745 MHz. No encaja limpiamente con ninguna de las dos; la frecuencia real de la radio en ese estado no está verificada |
+
+**Lección [I]:** para recibir analógico, la radio tiene que estar sintonizada en el centro de la excursión FM del VTX. Con el filtro de 20 MHz (banda pasante ~19 MHz), unos pocos MHz de desvío ya sacan los sincronismos de la banda.
 
 ### Siguientes experimentos
 

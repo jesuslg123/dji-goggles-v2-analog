@@ -268,7 +268,8 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[I]** Con el firmware de serie este búfer no sirve para recibir analógico en tiempo real.
 - **[C]** Pero la zona que quedó congelada contiene una captura de 69 152 muestras cuya salida FM tiene un periodo de línea de vídeo de 1951,2 muestras (34 líneas).
 - **[I]** Es el vídeo del VTX, en NTSC, y **fs = 30,72 Msps** (NTSC daría 30,70 MHz, ±0,15 %).
-- **[S]** El sincronismo sale como frecuencia alta (polaridad invertida o I/Q cruzados).
+- **[C]** Al pasarla por `analog_rx` no engancha: solo ~9,4 µs por línea tienen amplitud fuerte (borrado, en el borde de la banda pasante, −0,319 fs); el resto llega 30–50 dB atenuado.
+- **[I]** La excursión FM del VTX caía casi entera fuera de la banda pasante (~19 MHz). Para recibir analógico, la radio tiene que estar centrada en el VTX.
 - Detalle y siguientes experimentos: `analog/probe/README.md`.
 
 ## 7. Prototipo de receptor analógico
