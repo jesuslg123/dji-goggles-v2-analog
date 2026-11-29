@@ -183,7 +183,7 @@ Buscando el valor de frecuencia (`nf`) en los volcados aparecen, en la región `
 
 ### Bucle de volcados al perder el enlace (2026‑11‑29, `iqloop.sh`)
 
-La Vista estaba en el "CH3" de las gafas, que resultó ser **5695 MHz** (`DlFreq 2509`), y el VTX en **R2 (5695 MHz)**, mismo canal. Volcados de registros RF y búfer IQ cada ~3 s durante ~3 minutos, mientras se apagaba la Vista. Ojo: el `printf "%02d"` del shell de las gafas no funciona; el script numera los volcados `t100…`.
+La Vista estaba en el "CH3" de las gafas, que resultó ser **5695 MHz** (`DlFreq 2509`), y el VTX en **R2 (5695 MHz)**, mismo canal. Volcados de registros RF y búfer IQ cada ~3 s durante ~3 minutos. La Vista **siguió encendida**: el enlace se perdió por la interferencia del VTX. Ojo: el `printf "%02d"` del shell de las gafas no funciona; el script numera los volcados `t100…`.
 
 | Hecho | Certeza | Evidencia |
 |---|---|---|
@@ -191,8 +191,11 @@ La Vista estaba en el "CH3" de las gafas, que resultó ser **5695 MHz** (`DlFreq
 | t100 (enlazada): 5695 MHz, 20 MHz, ganancia −36; el búfer contiene datos procesados (espectro plano, periodo de 4800 muestras), sin FM | [C] | `rfcfg`-style decode, `iqan.py`, autocorrelación |
 | A los ≤ 3 s la radio ya no está en 5695: pasa por el modo de 1,4 MHz en 5766 y luego salta 5839/5745 durante el resto del bucle | [C] | registros RF por volcado |
 | En 5839 MHz aparece repetidamente una señal fuerte (ganancia ~31, RMS del búfer ~1100–1400) con la misma firma de datos procesados (espectro plano, periodo 4800); con ganancia 60 el búfer es ruido (RMS ~116) | [C] | |
-| Esa señal de 5839 MHz es otra transmisión DJI, probablemente la Vista buscando las gafas en la frecuencia fija de emparejamiento | [S] | firma igual a la del enlace; pendiente de confirmar que la Vista estaba apagada |
+| **La Vista no se apagó**: siguió encendida todo el bucle. La pérdida de enlace la provocó la interferencia del VTX en el mismo canal | [C] | confirmado por el usuario |
+| La señal fuerte de 5839 MHz es la Vista buscando las gafas en la frecuencia fija de búsqueda tras perder el enlace | [I] | Vista encendida + misma firma que el enlace + 5839 es una de las dos frecuencias fijas del código (sección 6.5 del documento de la radio) |
+| Las dos partes (gafas y Vista) se reencuentran en 5839/5745 tras perder el enlace | [I] | |
 | La ventana tras perder el enlace (≤ 3 s en la frecuencia anterior) es demasiado corta y no produjo ninguna captura del VTX | [C] | |
+| Queda sin probar el caso con la Vista apagada de verdad (sin otra señal DJI en 5839) | — | |
 
 **Balance [I]:** con el firmware de serie, sin enlace la radio solo escucha 5745/5839; con enlace o con una señal tipo DJI usa el búfer para datos procesados; y al perder el enlace abandona el canal en menos de 3 s. No hay estado del firmware de serie que deje IQ temporal de un canal arbitrario de forma continua.
 

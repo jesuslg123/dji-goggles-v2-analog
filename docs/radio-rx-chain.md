@@ -298,6 +298,7 @@ Herramienta: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 
 | El mensaje TLV es la configuración de canal que manda Linux al elegir canal (el camino que usó el mod low‑band) | [S] | |
 | Con un canal manual elegido y sin Vista, la radio deja de saltar 5745/5839 y se queda en ese canal | — | no comprobable: las gafas no dejan elegir canal sin la unidad de aire enlazada |
 | Al perder el enlace, la radio abandona el canal en ≤ 3 s y vuelve a saltar 5839/5745 | [C] | bucle de volcados, `analog/probe/README.md` |
+| La Vista, al perder el enlace, transmite en 5839 MHz (una de las frecuencias fijas de búsqueda) para reencontrar las gafas | [I] | señal tipo DJI fuerte en 5839 con la Vista encendida tras perder el enlace por interferencia |
 
 **Aviso [C]:** leer por `/dev/fmem` la dirección física `0x10420000` (donde se suponía cargado el código del R7) **reinicia las gafas** al instante (2026‑11‑29: uptime a 9 s, el fichero de salida ni llegó a crearse). Probablemente la zona está protegida por hardware. No leer direcciones fuera de las regiones que vuelca `sdrs_log` (sección 6.3), que sí son seguras. La RAM del R7 (`0x10C6xxxx`) queda sin poder leerse en vivo por este camino.
 
