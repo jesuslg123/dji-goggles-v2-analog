@@ -296,7 +296,8 @@ Herramienta: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 
 | Esto coincide con lo medido en hardware: los registros RF alternan 5745 y 5839 MHz mientras la radio busca | [C] | sección 6.4 |
 | En la estructura global `0x10C6E398`: **`+14` = nf (u16)** y **`+12` = código de ancho de banda (u8)**. Escritores: inicialización en `0x10039454` (`+14 = ctx+0x98`), el manejador de `0x1004f6c0` (copia la frecuencia de un mensaje a `+14` y directamente a `ctx+0x7c`) y un parser TLV en `0x100511c8` (frecuencia u16 validada con `0x10065100`, que devuelve 0xFF si no está permitida; elemento de tipo 4 = ancho de banda < 3) | [C] instrucciones / [I] significado | |
 | El mensaje TLV es la configuración de canal que manda Linux al elegir canal (el camino que usó el mod low‑band) | [S] | |
-| Con un canal manual elegido y sin Vista, la radio deja de saltar 5745/5839 y se queda en ese canal | [S] | comprobable sin riesgo leyendo los registros RF |
+| Con un canal manual elegido y sin Vista, la radio deja de saltar 5745/5839 y se queda en ese canal | — | no comprobable: las gafas no dejan elegir canal sin la unidad de aire enlazada |
+| Al perder el enlace, la radio abandona el canal en ≤ 3 s y vuelve a saltar 5839/5745 | [C] | bucle de volcados, `analog/probe/README.md` |
 
 **Aviso [C]:** leer por `/dev/fmem` la dirección física `0x10420000` (donde se suponía cargado el código del R7) **reinicia las gafas** al instante (2026‑11‑29: uptime a 9 s, el fichero de salida ni llegó a crearse). Probablemente la zona está protegida por hardware. No leer direcciones fuera de las regiones que vuelca `sdrs_log` (sección 6.3), que sí son seguras. La RAM del R7 (`0x10C6xxxx`) queda sin poder leerse en vivo por este camino.
 

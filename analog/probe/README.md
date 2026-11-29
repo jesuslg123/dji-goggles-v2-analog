@@ -181,6 +181,21 @@ Buscando el valor de frecuencia (`nf`) en los volcados aparecen, en la región `
 
 **Balance [I]:** cada vez que el VTX es fuerte, el firmware de serie cambia de estado (otra frecuencia, otro ancho de banda, ganancia mínima) y deja de rellenar el búfer. Las pruebas a ciegas con el VTX no van a dar una captura útil. El siguiente paso con sentido es entender cómo manda el R7 la configuración de frecuencia, ancho de banda y ganancia al X1643 (el R7 es ARM y se puede desensamblar), en lugar de seguir esperando que el firmware de serie capture por casualidad.
 
+### Bucle de volcados al perder el enlace (2026‑11‑29, `iqloop.sh`)
+
+La Vista estaba en el "CH3" de las gafas, que resultó ser **5695 MHz** (`DlFreq 2509`), y el VTX en **R2 (5695 MHz)**, mismo canal. Volcados de registros RF y búfer IQ cada ~3 s durante ~3 minutos, mientras se apagaba la Vista. Ojo: el `printf "%02d"` del shell de las gafas no funciona; el script numera los volcados `t100…`.
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| Con el VTX en el mismo canal, el SINR del enlace DJI cayó de 11 a −6 | [C] | logcat |
+| t100 (enlazada): 5695 MHz, 20 MHz, ganancia −36; el búfer contiene datos procesados (espectro plano, periodo de 4800 muestras), sin FM | [C] | `rfcfg`-style decode, `iqan.py`, autocorrelación |
+| A los ≤ 3 s la radio ya no está en 5695: pasa por el modo de 1,4 MHz en 5766 y luego salta 5839/5745 durante el resto del bucle | [C] | registros RF por volcado |
+| En 5839 MHz aparece repetidamente una señal fuerte (ganancia ~31, RMS del búfer ~1100–1400) con la misma firma de datos procesados (espectro plano, periodo 4800); con ganancia 60 el búfer es ruido (RMS ~116) | [C] | |
+| Esa señal de 5839 MHz es otra transmisión DJI, probablemente la Vista buscando las gafas en la frecuencia fija de emparejamiento | [S] | firma igual a la del enlace; pendiente de confirmar que la Vista estaba apagada |
+| La ventana tras perder el enlace (≤ 3 s en la frecuencia anterior) es demasiado corta y no produjo ninguna captura del VTX | [C] | |
+
+**Balance [I]:** con el firmware de serie, sin enlace la radio solo escucha 5745/5839; con enlace o con una señal tipo DJI usa el búfer para datos procesados; y al perder el enlace abandona el canal en menos de 3 s. No hay estado del firmware de serie que deje IQ temporal de un canal arbitrario de forma continua.
+
 ### Siguientes experimentos
 
 1. ~~Con enlace a la Vista~~: hecho (arriba). No confirma la entrada de antena: con enlace el búfer contiene otra cosa.
