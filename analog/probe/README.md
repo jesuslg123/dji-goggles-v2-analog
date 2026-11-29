@@ -61,6 +61,21 @@ Condiciones: la frecuencia del VTX no se anotó. Tras apagar la Vista, la radio 
 | Es tráfico por paquetes, p. ej. WiFi de 5 GHz (canal 149 = 5745 MHz) | [S] | ráfagas, envolvente irregular, más potencia por encima de 5735 |
 | El VTX estaba fuera de la ventana de la radio (≈ 5735 ± 9,5 MHz si fs = 30,72 Msps) | [S] | frecuencia del VTX desconocida |
 
+### VTX en R3 (2026‑11‑29 ~17:05)
+
+La primera prueba no podía funcionar: el VTX estaba en **Raceband R7 = 5880 MHz**, 145 MHz por encima de la radio. Segunda prueba con el VTX en **R3 = 5732 MHz nominal**, 3 MHz por debajo de 5735. Seis volcados de `0xFAD40000`.
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| La radio seguía en `DlFreq 2549` (5735 MHz), `sync 1` congelado | [C] | logcat |
+| Los 6 volcados son prácticamente ruido: RMS 130–145, igual que sin enlace y sin VTX; espectro con la forma del filtro | [C] | `iqan.py` |
+| Hay una línea estrecha y débil en **−0,1543 fs** (+3,3 dB en s1 y +5,6 dB en s4 sobre s0), ausente en los otros 4 volcados | [C] | `finepsd.py` (FFT de 1024) |
+| Un VTX a 3 MHz con potencia normal debería verse con muchos dB de margen y en todos los volcados (transmite sin parar) | [I] | |
+| La línea es el VTX | [S] | Si lo fuera: con fs = 30,72 Msps estaría en 5735 − 4,74 = 5730,3 MHz, a 1,7 MHz de su frecuencia nominal (plausible). Con un VTX exacto en 5732 MHz, fs saldría 19,4 Msps, que no encaja con ninguna configuración tipo LTE. |
+| Posibles causas de una señal tan débil: VTX en modo pit (potencia mínima), lejos o sin antena; o la línea es un espurio y el VTX no se ve | [S] | |
+
+Pendiente: repetir con el VTX apagado y luego encendido a potencia normal. Si la línea aparece y desaparece con él, es el VTX.
+
 ### Siguientes experimentos
 
 1. ~~Con enlace a la Vista~~: hecho (arriba). No confirma la entrada de antena: con enlace el búfer contiene otra cosa.
