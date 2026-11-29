@@ -120,6 +120,17 @@ El dron con el VTX se quedó sin batería después de la prueba anterior, y eso 
 
 **Lección [I]:** para recibir analógico, la radio tiene que estar sintonizada en el centro de la excursión FM del VTX. Con el filtro de 20 MHz (banda pasante ~19 MHz), unos pocos MHz de desvío ya sacan los sincronismos de la banda.
 
+### Contraste con gafas analógicas y VTX en A8 (2026‑11‑29)
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| Durante las pruebas en R3, unas gafas analógicas independientes recibían el VTX en `CH-R-3 5732M` con imagen limpia y en color. Dron: BetaFPV Air65 (OSD `AIR65 R`), a pocos metros | [C] | foto del usuario: `captures/vtx_r3_analog_goggles_photo.jpg` |
+| Con el VTX cambiado a **A8 (5725 MHz)**, la radio (aún en 5735) hizo una captura congelada nueva: solo continua (pico en DC, el resto −20 dB) y ruido, RMS ~18; **sin meseta ni periodicidad de línea** (autocorrelación 0,06) | [C] | volcados `iqprobe_a8`, `iqan.py` |
+| Bajar el VTX 7 MHz sacó la señal de la banda por completo | [I] | comparación con R3 |
+| El espectro **no está reflejado** (I/Q no cruzados): en R3 el borrado estaba en el borde inferior (−9,8 MHz) y al bajar el VTX se fue fuera por ese lado | [I] | una sola prueba; hay que confirmarlo con A7 |
+| El nivel de borrado del VTX cae ~6,8 MHz por debajo de su frecuencia nominal (5732 → ~5725,2 MHz) | [S] | si la radio está de verdad en 5735 MHz |
+| Las gafas analógicas siguen mostrando imagen en R3 con el VTX en A8 porque solo hay 7 MHz de diferencia y el FM de vídeo ocupa 15–20 MHz | [I] | |
+
 ### Siguientes experimentos
 
 1. ~~Con enlace a la Vista~~: hecho (arriba). No confirma la entrada de antena: con enlace el búfer contiene otra cosa.
