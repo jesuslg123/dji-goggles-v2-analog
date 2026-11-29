@@ -4,6 +4,40 @@ Objetivo: localizar en memoria el búfer donde el frontal digital (Rx DFE) deja 
 
 Etiquetas: **[C]** confirmado, **[I]** inferido, **[S]** supuesto, **[?]** desconocido.
 
+## Resultado (2026‑11‑29, en hardware)
+
+**Búfer IQ localizado en `0xFAD76780`.**
+
+Condiciones: Goggles V2, firmware 10.05.20.64, modo DIY (Vista), **sin enlace** (la radio buscaba la Vista: `sync 0`, `DlFreq 0`). Tres volcados de las memorias de los DSP con `iq_probe.sh`. Las gafas siguieron funcionando con normalidad: el contador de trama `ssfn` siguió avanzando, sin reinicios ni cortes.
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| Leer las memorias de los DSP con la radio en marcha funciona y no la perturba | [C] | 3 volcados de 1,7 MB + 2 de DDR; `ssfn` avanzando y uptime continuo |
+| Hay un búfer vivo con estadística de IQ desde `0xFAD76780` hasta al menos `0xFADC0000` (fin de la región volcada): 301 184 bytes, 75 296 muestras complejas | [C] | cambia el 100 % entre volcados; justo antes, datos estáticos |
+| Formato: I,Q intercalados, int16 little‑endian, resolución completa de 16 bits | [C] | los 16 valores del nibble bajo aparecen por igual; I/Q correlación 0,02 |
+| Es ruido gaussiano (sin enlace): \|z\|⁴/(\|z\|²)² = 2,02, RMS ~137 (−47 dBFS), máximo ±614 | [C] | `iq_find`, `iqan.py` |
+| Está filtrado digitalmente: banda pasante plana en el 62 % de fs, flancos abruptos, rechazo de −56 dB | [C] | espectro medio (FFT de 256 puntos) |
+| Hay una muesca en DC (−9 dB en el centro) | [C] | ídem |
+| Es la **salida del Rx DFE** (después del filtro de canal), no el ADC crudo | [I] | filtrado digital + muesca DC |
+| Receptor de conversión directa (zero‑IF) con eliminación de DC | [I] | muesca DC |
+| Un solo flujo continuo, no dos antenas intercaladas muestra a muestra | [I] | correlación lag‑1 = 0,47 (sobremuestreo); potencia igual en pares e impares |
+| La región 0xFAD40000 es memoria de datos de un DSP (probablemente un XC4500) | [S] | es la única región con IQ; no sabemos de qué núcleo es |
+| fs = 30,72 Msps (20 MHz) | [S] | 62 % de banda pasante ≈ 19 MHz si fs = 30,72 MHz, coherente con un canal de 20 MHz. Pero con 61,44 Msps y 40 MHz daría la misma proporción. **Sin medir.** |
+| El búfer termina en `0xFADC0000` | [?] | ese es solo el final de la región que vuelca `sdrs_log` |
+| Dos antenas en bloques separados | [?] | |
+| No hay IQ en las regiones de DDR de `sdrs_log` | [C] | 2 volcados de DDR sin candidatos vivos |
+
+Otras zonas vivas de tipo `gauss` y pequeñas (2–4 KB) en `0xF8800000`: **[S]** resultados intermedios de algún DSP (FFT, estimación de canal). Sin estudiar.
+
+La captura está en [`captures/`](captures/README.md).
+
+### Siguientes experimentos
+
+1. **Con enlace a la Vista:** el RMS debería subir y el espectro llenarse con la señal OFDM. Confirma que es la entrada de antena.
+2. **Con un VTX analógico encendido** en una frecuencia conocida dentro del canal sintonizado: la posición del pico en el espectro da la **frecuencia de muestreo real** y el signo de la frecuencia (I/Q no invertidos o invertidos).
+3. Leer 4 KB pasado `0xFADC0000` para ver dónde termina el búfer. **Riesgo [S]:** si la dirección no existe, un error de bus podría reiniciar las gafas.
+4. Volcados más seguidos (solo el búfer, ~300 KB) para ver cómo se escribe: ¿anillo? ¿por bloques de subtrama?
+
 ## Por qué este método
 
 - La búsqueda estática de direcciones de registros en las imágenes no da resultados limpios: en el R7 las direcciones se forman con instrucciones, y en los DSP habría que desensamblar código CEVA, para el que no hay herramientas públicas.
@@ -98,4 +132,4 @@ Con dos volcados o más, solo se listan las zonas que cambian entre volcados ("v
 
 - **[C] (medido)** `make probe-test` usa una región sintética con código aleatorio, ceros, una tabla de enteros, twiddles de FFT y un bloque gaussiano estático como señuelos, más dos búferes vivos (OFDM y FM). Encuentra los dos vivos, marca los señuelos como estáticos y no da falsos positivos.
 - **[C] (medido)** Pasado por las imágenes reales `cp_X164a/X450a/X451a/RFNVa.bin` (código y tablas reales, sin IQ): 0 candidatos. En `cp_RTOSa.bin` y `cp_RTOS.bin` (ARM) hay de 2 a 10 ventanas sueltas de código de alta entropía clasificadas como `gauss`. Son estáticas, así que con dos volcados no se listan.
-- **[?]** Sin probar con volcados reales.
+- **[C]** Probado con volcados reales: ver "Resultado".

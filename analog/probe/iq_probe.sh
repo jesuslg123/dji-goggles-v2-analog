@@ -56,8 +56,9 @@ while [ $i -lt $N ]; do
     for r in $REGIONS; do
         addr=${r%%:*}
         kb=${r##*:}
-        skip=$($BB printf "%d" 0x$addr)
-        skip=$((skip / 1024))
+        # The device shell does 32-bit signed arithmetic: 0xF8000000/1024 goes negative.
+        # Drop the low 3 hex digits (all region addresses are 4 KB aligned) and scale.
+        skip=$((0x${addr%???} * 4))
         f="$OUT/s${i}_dsp_mem_${addr}_${kb}.bin"
         $BB dd if=/dev/fmem of="$f" bs=1024 skip=$skip count=$kb 2>/dev/null
         if [ ! -s "$f" ]; then

@@ -175,7 +175,7 @@ El X1643 no está en el camino de los datos. Coordina y temporiza todo lo anteri
 | Etapa | ¿Sirve para cualquier señal? | Certeza |
 |---|---|---|
 | Antena, LNA, PLL (2.1) | Sí. Sintoniza cualquier frecuencia dentro de su rango; el mod low‑band lo demuestra (5584 MHz). | [C] frecuencia fuera de tabla; [S] rango exacto del sintetizador |
-| ADC + Rx DFE (2.2) | Sí. Entrega muestras IQ de lo que haya en el canal, sea cual sea el tipo de modulación. | [S] (comportamiento normal de un frontal; el ancho de filtro y la frecuencia de muestreo no se conocen) |
+| ADC + Rx DFE (2.2) | Sí. Entrega muestras IQ de lo que haya en el canal, sea cual sea el tipo de modulación. | [C] búfer IQ visto en hardware (6.4); [S] frecuencia de muestreo |
 | AGC (2.3) | Casi. Ajusta la ganancia según potencia, pero sus medidas se programan en la trama DJI. | [I] |
 | Sync / FFT / estimación de canal (2.5) | **No.** Busca el sincronismo de la señal DJI. Si no lo encuentra, no pasa nada a las etapas siguientes. | [I] |
 | Demodulación y decodificación (2.6, 2.7) | **No.** OFDM + QAM + turbo, específico del enlace DJI. | [I] |
@@ -254,6 +254,15 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[S]** Leerlas con los DSP en marcha funciona (la herramienta de serie solo lo hace tras un fallo).
 - Herramienta para buscar el búfer IQ en esos volcados: `analog/probe/` (rama `analog-dsp`).
 
+### 6.4 Búfer IQ localizado (hardware, 2026‑11‑29)
+
+- **[C]** Leer las memorias de los DSP por `/dev/fmem` con la radio en marcha funciona sin perturbarla (3 volcados, contador de trama avanzando, sin reinicios).
+- **[C]** Búfer vivo con muestras IQ desde `0xFAD76780` hasta al menos `0xFADC0000` (301 184 bytes = 75 296 muestras complejas): I,Q intercalados, int16 little‑endian.
+- **[C]** Sin enlace contiene ruido gaussiano a −47 dBFS, filtrado digitalmente (banda plana en el 62 % de fs, −56 dB fuera de banda) y con una muesca en DC.
+- **[I]** Es la salida del Rx DFE (2.2), no el ADC crudo, en un receptor de conversión directa.
+- **[S]** fs = 30,72 Msps. Sin medir.
+- Detalle y siguientes experimentos: `analog/probe/README.md`.
+
 ## 7. Prototipo de receptor analógico
 
 En la rama `analog-dsp`, carpeta [`analog/`](../analog/README.md): demodulador FM + decodificador de vídeo compuesto en C entero, pensado para un DSP CEVA.
@@ -273,6 +282,8 @@ Detalle en `analog/README.md`.
 - [ ] Repetir con las imágenes O3 (`d`) y FPV (sin letra).
 - [ ] Medir el ancho del filtro del DFE y la frecuencia de muestreo del ADC (¿cabe un canal FM de vídeo en modo 20/40 MHz?).
 - [ ] Ver qué memoria permite leer `DUMP_MEM_REQ` y desde dónde se puede invocar.
-- [ ] Volcar las memorias de los DSP con `analog/probe/iq_probe.sh` mientras la radio recibe y localizar el búfer IQ.
+- [x] Volcar las memorias de los DSP con `analog/probe/iq_probe.sh` mientras la radio recibe y localizar el búfer IQ (`0xFAD76780`, sección 6.4).
+- [ ] Medir la frecuencia de muestreo del búfer IQ con un VTX analógico en frecuencia conocida.
+- [ ] Ver el búfer IQ con enlace activo y averiguar dónde termina.
 - [ ] Comprobar si `dmi_display_tx` permite a Linux enviar imágenes a las pantallas.
 - [ ] Identificar en qué pines del conector llega la entrada AV del ADV7280 en las Goggles V2.
