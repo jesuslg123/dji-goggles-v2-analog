@@ -3,6 +3,7 @@
 | Fichero | Origen | Condiciones |
 |---|---|---|
 | `link_s0_fad76780.bin` | Mismo volcado y rango, 2026‑11‑29 16:40, **con enlace** a la Vista (`sync 1`, `DlFreq 2549` = 5735 MHz, `DlBw 4`, MCS 22, SINR 11). | **No es IQ temporal** (ver `../README.md`): espectro plano, envolvente casi constante, ráfagas cada ~4796 muestras. Se guarda como referencia. |
+| `vtx1_s2_fad76780.iq` | Mismo rango, volcado `s2` de 4, 2026‑11‑29 ~16:58. Vista apagada, VTX analógico encendido (frecuencia sin anotar). La radio seguía en 5735 MHz con `sync 1` congelado (SINR −6, MCS 0). | IQ temporal filtrado otra vez. Ráfagas de señal de banda ancha (RMS ~450, env 3,85) sobre ruido; **sin periodicidad de vídeo** tras demodular FM. No parece el VTX. |
 | `nolink_s0_fad76780.iq` | Goggles V2, firmware 10.05.20.64, modo DIY (`dji_wm150pro.json`). Volcado `s0` de la región `0xFAD40000` (512 KB), desde `0xFAD76780` hasta el final de la región (`0xFADC0000`). | 2026‑11‑29, sin enlace: la radio buscaba la Vista (`sync 0`, `DlFreq 0`). Solo ruido del receptor. |
 
 Formato: pares I,Q intercalados, int16 little‑endian, 75 296 muestras complejas (301 184 bytes). La frecuencia de muestreo no está medida; ver `../README.md`.

@@ -47,10 +47,24 @@ Condiciones: `sync 1`, `DlFreq 2549` (5735 MHz), `DlBw 4`, MCS 22, SINR 11. Mism
 
 **Consecuencia para el analógico [I]:** cuando reciban analógico, las gafas no tendrán enlace DJI, así que la radio estará en modo búsqueda y, según lo visto, ese búfer contendrá IQ temporal. Lo que falta saber es en qué frecuencia está sintonizada durante la búsqueda **[?]**: puede ir saltando de canal.
 
+### Vista apagada, VTX analógico encendido (2026‑11‑29 ~16:58)
+
+Condiciones: la frecuencia del VTX no se anotó. Tras apagar la Vista, la radio siguió marcando `sync 1` y `DlFreq 2549` (5735 MHz), con SINR −6, MCS 0 y valores congelados durante más de un minuto. Cuatro volcados de `0xFAD40000` y `0xF8800000`.
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| Al perder la Vista, la radio se queda en la última frecuencia (5735 MHz) y el log mantiene `sync 1` con valores congelados | [C] | logcat durante más de 60 s |
+| El búfer vuelve a contener IQ temporal filtrado (banda del 62 %, flancos de 45–64 dB) | [C] | `iqan.py` en los 4 volcados |
+| En 2 de los 4 volcados hay ráfagas de señal de banda ancha (~7000 y ~4000 muestras, RMS 450–900, env 3,7–3,9) que ocupan casi toda la banda pasante, más fuertes hacia frecuencias positivas (+13 dB sobre el ruido) | [C] | `fmline.py`, espectro ráfaga frente a ruido |
+| Tras demodular en FM no hay periodicidad de línea de vídeo (autocorrelación ≤ 0,025 entre 1500 y 2600 muestras) | [C] | `fmline.py` |
+| La señal vista no es el VTX (un VTX es continuo y de envolvente constante) | [I] | lo anterior |
+| Es tráfico por paquetes, p. ej. WiFi de 5 GHz (canal 149 = 5745 MHz) | [S] | ráfagas, envolvente irregular, más potencia por encima de 5735 |
+| El VTX estaba fuera de la ventana de la radio (≈ 5735 ± 9,5 MHz si fs = 30,72 Msps) | [S] | frecuencia del VTX desconocida |
+
 ### Siguientes experimentos
 
 1. ~~Con enlace a la Vista~~: hecho (arriba). No confirma la entrada de antena: con enlace el búfer contiene otra cosa.
-2. **Vista apagada y VTX analógico encendido** en una frecuencia conocida dentro del canal sintonizado: la posición del pico en el espectro da la **frecuencia de muestreo real** y el signo de la frecuencia (I/Q no invertidos o invertidos).
+2. **Vista apagada y VTX analógico encendido en 5732 MHz (R3) o lo más cerca posible de 5735 MHz**, que es donde se queda la radio. Anotar la frecuencia exacta en una frecuencia conocida dentro del canal sintonizado: la posición del pico en el espectro da la **frecuencia de muestreo real** y el signo de la frecuencia (I/Q no invertidos o invertidos).
 3. Leer 4 KB pasado `0xFADC0000` para ver dónde termina el búfer. **Riesgo [S]:** si la dirección no existe, un error de bus podría reiniciar las gafas.
 4. Volcados más seguidos (solo el búfer, ~300 KB) para ver cómo se escribe: ¿anillo? ¿por bloques de subtrama?
 
