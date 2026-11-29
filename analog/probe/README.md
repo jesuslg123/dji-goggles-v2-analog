@@ -31,10 +31,26 @@ Otras zonas vivas de tipo `gauss` y pequeñas (2–4 KB) en `0xF8800000`: **[S]*
 
 La captura está en [`captures/`](captures/README.md).
 
+### Con enlace a la Vista (2026‑11‑29 16:40)
+
+Condiciones: `sync 1`, `DlFreq 2549` (5735 MHz), `DlBw 4`, MCS 22, SINR 11. Mismos 3 volcados.
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| El búfer de `0xFAD76780` sigue vivo, pero su contenido cambia de naturaleza: espectro **plano en toda la banda** (sin flancos de filtro), envolvente casi constante (env 1,27–1,35), fase uniforme, histograma de I en forma de arcoseno (no hay nubes de QAM) | [C] | `seg.py`/`iqan.py` sobre `captures/link_s0_fad76780.bin` |
+| Estructura periódica: ráfaga fuerte (RMS ~1750, ~1300 muestras) cada **~4796 muestras**, resto RMS ~600 | [C] | autocorrelación de la envolvente |
+| **Ninguna ventana viva de las regiones volcadas** tiene la firma de IQ temporal filtrado (banda plana + flancos > 25 dB). Sin enlace, la misma búsqueda encuentra todo el búfer (≈ 55 dB) | [C] | `skirt.py` sobre los volcados con y sin enlace |
+| El búfer es memoria de trabajo de un DSP que se reutiliza según la fase: IQ temporal mientras busca, otros datos con enlace | [I] | lo anterior |
+| Sin enlace es el búfer de captura para la búsqueda inicial del enlace (ICS, XC4500 #0, sección 2.5 del documento de la radio) | [S] | encaja con "sync: wrong ics mode" y con que solo haya IQ temporal sin enlace |
+| Con enlace, el contenido son datos en el dominio de la frecuencia o secuencias de sincronismo/pilotos | [S] | espectro blanco + envolvente casi constante |
+| Con enlace, el IQ temporal va directo a un acelerador hardware (FFT) o a memoria no volcada | [S] | |
+
+**Consecuencia para el analógico [I]:** cuando reciban analógico, las gafas no tendrán enlace DJI, así que la radio estará en modo búsqueda y, según lo visto, ese búfer contendrá IQ temporal. Lo que falta saber es en qué frecuencia está sintonizada durante la búsqueda **[?]**: puede ir saltando de canal.
+
 ### Siguientes experimentos
 
-1. **Con enlace a la Vista:** el RMS debería subir y el espectro llenarse con la señal OFDM. Confirma que es la entrada de antena.
-2. **Con un VTX analógico encendido** en una frecuencia conocida dentro del canal sintonizado: la posición del pico en el espectro da la **frecuencia de muestreo real** y el signo de la frecuencia (I/Q no invertidos o invertidos).
+1. ~~Con enlace a la Vista~~: hecho (arriba). No confirma la entrada de antena: con enlace el búfer contiene otra cosa.
+2. **Vista apagada y VTX analógico encendido** en una frecuencia conocida dentro del canal sintonizado: la posición del pico en el espectro da la **frecuencia de muestreo real** y el signo de la frecuencia (I/Q no invertidos o invertidos).
 3. Leer 4 KB pasado `0xFADC0000` para ver dónde termina el búfer. **Riesgo [S]:** si la dirección no existe, un error de bus podría reiniciar las gafas.
 4. Volcados más seguidos (solo el búfer, ~300 KB) para ver cómo se escribe: ¿anillo? ¿por bloques de subtrama?
 

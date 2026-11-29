@@ -261,6 +261,9 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[C]** Sin enlace contiene ruido gaussiano a −47 dBFS, filtrado digitalmente (banda plana en el 62 % de fs, −56 dB fuera de banda) y con una muesca en DC.
 - **[I]** Es la salida del Rx DFE (2.2), no el ADC crudo, en un receptor de conversión directa.
 - **[S]** fs = 30,72 Msps. Sin medir.
+- **[C]** Con enlace (5735 MHz, MCS 22) el mismo búfer contiene otra cosa: espectro plano, envolvente casi constante, ráfagas cada ~4796 muestras. Ninguna región volcada tiene entonces IQ temporal filtrado.
+- **[I]** Es memoria de trabajo de un DSP que se reutiliza: IQ temporal solo mientras busca el enlace.
+- **[S]** Es el búfer de captura de la búsqueda inicial (ICS, 2.5).
 - Detalle y siguientes experimentos: `analog/probe/README.md`.
 
 ## 7. Prototipo de receptor analógico
@@ -284,6 +287,7 @@ Detalle en `analog/README.md`.
 - [ ] Ver qué memoria permite leer `DUMP_MEM_REQ` y desde dónde se puede invocar.
 - [x] Volcar las memorias de los DSP con `analog/probe/iq_probe.sh` mientras la radio recibe y localizar el búfer IQ (`0xFAD76780`, sección 6.4).
 - [ ] Medir la frecuencia de muestreo del búfer IQ con un VTX analógico en frecuencia conocida.
-- [ ] Ver el búfer IQ con enlace activo y averiguar dónde termina.
+- [x] Ver el búfer IQ con enlace activo (no hay IQ temporal con enlace, 6.4).
+- [ ] Averiguar dónde termina el búfer y en qué frecuencia sintoniza la radio durante la búsqueda.
 - [ ] Comprobar si `dmi_display_tx` permite a Linux enviar imágenes a las pantallas.
 - [ ] Identificar en qué pines del conector llega la entrada AV del ADV7280 en las Goggles V2.
