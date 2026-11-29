@@ -270,6 +270,9 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[I]** Es el vídeo del VTX, en NTSC, y **fs = 30,72 Msps** (NTSC daría 30,70 MHz, ±0,15 %).
 - **[C]** Al pasarla por `analog_rx` no engancha: solo ~9,4 µs por línea tienen amplitud fuerte (borrado, en el borde de la banda pasante, −0,319 fs); el resto llega 30–50 dB atenuado.
 - **[I]** La excursión FM del VTX caía casi entera fuera de la banda pasante (~19 MHz). Para recibir analógico, la radio tiene que estar centrada en el VTX.
+- **[C]** Con el VTX en A8 (5725) la señal desaparece; en A7 (5745) aparece una línea en +0,252 fs, pero débil y sin estructura de línea.
+- **[I]** El espectro no está reflejado.
+- **[I]** Con el firmware de serie no se ha conseguido ninguna captura con el FM dentro de banda, así que el receptor sigue sin validar con señal real.
 - Detalle y siguientes experimentos: `analog/probe/README.md`.
 
 ## 7. Prototipo de receptor analógico

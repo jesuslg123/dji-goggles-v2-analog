@@ -131,6 +131,25 @@ El dron con el VTX se quedó sin batería después de la prueba anterior, y eso 
 | El nivel de borrado del VTX cae ~6,8 MHz por debajo de su frecuencia nominal (5732 → ~5725,2 MHz) | [S] | si la radio está de verdad en 5735 MHz |
 | Las gafas analógicas siguen mostrando imagen en R3 con el VTX en A8 porque solo hay 7 MHz de diferencia y el FM de vídeo ocupa 15–20 MHz | [I] | |
 
+### VTX en A7 (5745 MHz)
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| La radio vuelve a ganancia normal y rellena todo el búfer (RMS ~140, como sin VTX); no hay captura congelada | [C] | 3 volcados |
+| Aparece una línea estrecha en **+0,252 fs** (+15 dB sobre la referencia sin enlace) y un pico en DC; el resto es ruido (env 2,14) | [C] | `finepsd.py`, `iqan.py` |
+| Sin periodicidad de línea tras demodular (≤ 0,05); `run_capture` no engancha con ninguna polaridad | [C] | |
+| La señal pasa al lado positivo al subir el VTX (R3 → A7): **el espectro no está reflejado** | [I] | R3: rasgo en −0,319 fs; A8: fuera por abajo; A7: rasgo en +0,252 fs |
+| La mayor parte de la potencia del VTX sigue fuera de la banda pasante; solo entra una cola | [I] | señal débil frente al ruido pese a estar a pocos metros |
+| Los rasgos no encajan con un desplazamiento fijo: −9,8 MHz en R3 y +7,7 MHz en A7 son 17,5 MHz de diferencia, frente a los 13 MHz entre canales. O son niveles distintos de la señal FM, o la radio no está exactamente en 5735 MHz en este estado | [S] | |
+
+**Conclusión de las pruebas con VTX [I]:** con el firmware de serie no se controla ni la sintonía ni la ganancia de la radio, y el búfer solo guarda capturas en algunos estados. Ninguna captura ha tenido el FM del VTX dentro de la banda pasante, así que `analog_rx` sigue **sin validar con señal real**. Lo que sí sale de estas pruebas:
+
+- **[I]** fs = 30,72 Msps (periodo de línea NTSC).
+- **[I]** El espectro no está reflejado.
+- **[C]** El búfer es int16 IQ con filtro de ~19 MHz.
+
+Para avanzar hace falta controlar el sintetizador RF (sintonizar exactamente en el VTX) y la ganancia, es decir, los puntos [?] de `hal/pigeon_hal.h`.
+
 ### Siguientes experimentos
 
 1. ~~Con enlace a la Vista~~: hecho (arriba). No confirma la entrada de antena: con enlace el búfer contiene otra cosa.
