@@ -279,6 +279,22 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[C]** Con un VTX fuerte cerca (F6, 5840 MHz), los registros pasan a 1,4 MHz (1920 kHz), 5766 MHz y ganancia −10. **[I]** El firmware cambia de modo ante la interferencia y deja de capturar IQ útil.
 - Detalle y siguientes experimentos: `analog/probe/README.md`.
 
+## 6.5 Cómo manda el R7 la sintonía a L1 (desensamblado, 2026‑11‑29)
+
+Herramienta: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 cp_RTOSa.bin`.
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| El código del R7 (RTOSa) es **ARM de 32 bits**, no Thumb | [C] | tablas de saltos y cargas `ldr rX, [pc, #…]` coherentes solo en modo ARM |
+| Los logs no referencian sus cadenas: se emiten con un identificador numérico (`movw r0, #id` + `bl 0x100227d8`). Por eso muchas cadenas no tienen referencias | [C] | p. ej. id `0x210b` en el manejador de `SET_DEFINED_FREQ_BW` |
+| `0x10038950` construye un mensaje de **32 bytes, tipo 10**, con `nf` (de `ctx+0x7c`) en +24, índice de ancho de banda (de `ctx+0x7e`) en +26 y un argumento en +28, y lo envía con `0x1005c114(ctx->byte0, msg)` | [C] instrucciones | |
+| Ese mensaje es la orden de sintonía hacia L1 (X1643) | [I] | campos nf/bw; `assert` exige bw ∈ {3, 4, 5} = 10/20/40 MHz |
+| `0x10038a70` es la **rutina de salto de frecuencia en búsqueda**: recorre una lista de hasta 40 entradas (`ctx+0xa4` índice, módulo 40), con `nf` u16 en `ctx+0xa8+2·i` y código de ancho de banda u8 en `ctx+0x148+i`; copia la entrada a `ctx+0x7c/+0x7e` y llama a `0x10038950` | [C] instrucciones / [I] significado | encaja con los saltos 5745/5839 MHz vistos en los registros RF |
+| El manejador de `E_HLC_SET_DEFINED_FREQ_BW` (cerca de `0x100558fc`) lee frecuencia y ancho de banda pedidos de una estructura global en `0x10C6E398`, los compara con `ctx+0x7e/+0x7c` y, si cambian, llama a `0x10037cb4` (frecuencia), `0x100379e8` (ancho de banda) y `0x10038950` (envío a L1) | [C] instrucciones / [I] nombres | |
+| La lista de búsqueda determina en qué frecuencias "escucha" la radio sin enlace; con ella llena de la frecuencia del VTX, la radio se quedaría fija en él | [S] | quién rellena la lista: sin localizar |
+
+Siguiente paso previsto: confirmar que la imagen del R7 enlazada en `0x10020000` está cargada en la dirección física `0x10420000` (desplazamiento +0x400000). Si es así, su RAM (`0x10C6xxxx`) se puede leer por `/dev/fmem` y ver la lista de búsqueda en vivo.
+
 ## 7. Prototipo de receptor analógico
 
 En la rama `analog-dsp`, carpeta [`analog/`](../analog/README.md): demodulador FM + decodificador de vídeo compuesto en C entero, pensado para un DSP CEVA.
