@@ -249,6 +249,8 @@ analog/build/iq_find -s 30720000 iqprobe/s*_dsp_mem_*.bin
 
 Para incluir las regiones de DDR (~15 MB por volcado) usa `SET=all`.
 
+**Aviso [C]:** leer por `/dev/fmem` la dirección física `0x10420000` reinició las gafas (2026‑11‑29). Usa solo las regiones de la tabla de `sdrs_log`.
+
 **Precaución [S]:** la herramienta de serie solo lee las regiones 0xF8–0xFA *después* de que un DSP haya caído. Leerlas con los DSP en marcha no se ha probado: podría cortar el enlace o, en el peor caso, colgar el bus hasta reiniciar. El script solo lee, nunca escribe.
 
 ## Experimentos sugeridos

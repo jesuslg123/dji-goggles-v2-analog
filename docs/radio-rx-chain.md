@@ -293,7 +293,7 @@ Herramienta: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 
 | El manejador de `E_HLC_SET_DEFINED_FREQ_BW` (cerca de `0x100558fc`) lee frecuencia y ancho de banda pedidos de una estructura global en `0x10C6E398`, los compara con `ctx+0x7e/+0x7c` y, si cambian, llama a `0x10037cb4` (frecuencia), `0x100379e8` (ancho de banda) y `0x10038950` (envío a L1) | [C] instrucciones / [I] nombres | |
 | La lista de búsqueda determina en qué frecuencias "escucha" la radio sin enlace; con ella llena de la frecuencia del VTX, la radio se quedaría fija en él | [S] | quién rellena la lista: sin localizar |
 
-Siguiente paso previsto: confirmar que la imagen del R7 enlazada en `0x10020000` está cargada en la dirección física `0x10420000` (desplazamiento +0x400000). Si es así, su RAM (`0x10C6xxxx`) se puede leer por `/dev/fmem` y ver la lista de búsqueda en vivo.
+**Aviso [C]:** leer por `/dev/fmem` la dirección física `0x10420000` (donde se suponía cargado el código del R7) **reinicia las gafas** al instante (2026‑11‑29: uptime a 9 s, el fichero de salida ni llegó a crearse). Probablemente la zona está protegida por hardware. No leer direcciones fuera de las regiones que vuelca `sdrs_log` (sección 6.3), que sí son seguras. La RAM del R7 (`0x10C6xxxx`) queda sin poder leerse en vivo por este camino.
 
 ## 7. Prototipo de receptor analógico
 
