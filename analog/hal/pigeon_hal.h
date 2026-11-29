@@ -50,6 +50,8 @@ int hal_iq_next_block(const int16_t **iq, int *n);
  * RF tuning.
  *   [C] The stock X1643 sets the synthesizer from nf ("synt freq set value err",
  *       "input nf err") and loads RF calibration from RFNV ("RF_NVRAM LOAD ERR").
+ *   [C] RF config records in the 0xF8000000 region (probe/rfcfg.py): nf, bw index,
+ *       30720/61440 kHz, 4 x gain index. Searching, the stock radio hops 5745/5839 MHz.
  *   [?] Register interface (SPI/I2C commands, timing via the TPU), or whether the stock
  *       X1643 can be kept running to tune and run AGC while another core demodulates.
  */

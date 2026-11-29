@@ -273,6 +273,9 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[C]** Con el VTX en A8 (5725) la señal desaparece; en A7 (5745) aparece una línea en +0,252 fs, pero débil y sin estructura de línea.
 - **[I]** El espectro no está reflejado.
 - **[I]** Con el firmware de serie no se ha conseguido ninguna captura con el FM dentro de banda, así que el receptor sigue sin validar con señal real.
+- **[C]** En `0xF8000000` hay registros de configuración RF: `nf`, índice de ancho de banda (4), `30720`/`61440` kHz y 4 valores de ganancia (60 con ruido, 20–21 con enlace, **[I]** índice de ganancia). Junto a ellos, la tabla LTE de frecuencias de muestreo (1920…61440 kHz) y tamaños de FFT (128…4096).
+- **[I]** fs = 30,72 Msps, con alta confianza: lo dicen la tabla y la medida del periodo de línea.
+- **[C]** Mientras busca, la radio salta de frecuencia (5745 y 5839 MHz vistos). El `DlFreq` del log se queda congelado tras perder el enlace y no refleja la frecuencia real.
 - Detalle y siguientes experimentos: `analog/probe/README.md`.
 
 ## 7. Prototipo de receptor analógico

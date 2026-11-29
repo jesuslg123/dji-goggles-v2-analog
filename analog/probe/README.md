@@ -150,6 +150,24 @@ El dron con el VTX se quedó sin batería después de la prueba anterior, y eso 
 
 Para avanzar hace falta controlar el sintetizador RF (sintonizar exactamente en el VTX) y la ganancia, es decir, los puntos [?] de `hal/pigeon_hal.h`.
 
+### Registros de configuración RF en `0xF8000000` (2026‑11‑29)
+
+Buscando el valor de frecuencia (`nf`) en los volcados aparecen, en la región `0xF8000000`, registros de formato fijo (cada 0xD0 bytes) con la configuración de RF. Decodificador: `rfcfg.py`.
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| Justo antes de los registros hay una tabla `1920, 3840, 7680, 15360, 30720, 61440` seguida de `7…12`: frecuencias de muestreo LTE por ancho de banda (1,4 a 40 MHz) y exponentes de tamaño de FFT (128 a 4096) | [C] valores / [I] significado | volcados con y sin enlace |
+| Cada registro lleva `30720`, `61440`, `nf` y un índice de ancho de banda = 4 (coincide con `DlBw 4`) | [C] | |
+| **fs = 30,72 Msps** | [I] alta confianza | Dos pruebas independientes: la tabla (índice 4 → 30720 kHz) y el periodo de línea del VTX (30,70 MHz en NTSC) |
+| Con enlace, `nf = 2549` (5735 MHz) = `DlFreq` del log | [C] | |
+| **Mientras busca, la radio salta de frecuencia**: en un mismo volcado hay registros con 5745 MHz (2559) y 5839 MHz (2653) | [C] | volcado sin enlace `s0` |
+| Tras apagar la Vista, el log seguía mostrando `DlFreq 2549 sync 1`, pero los registros decían **5839 MHz**: el log estaba congelado y no era la frecuencia real | [C] | volcado `iqprobe_now`, minutos después de las pruebas con VTX |
+| Las pruebas R3/A8/A7 se hicieron **sin saber la frecuencia real** de la radio; sus desplazamientos no son interpretables | [I] | lo anterior |
+| El campo `g` (4 valores iguales) es el índice de ganancia: 60 solo con ruido, 20–21 con la Vista enlazada, 58 en un registro reciente | [I] | |
+| Los valores del PLL no están en las regiones volcadas (búsqueda de N/frac para referencias de 19,2 a 245,76 MHz sin resultados que no sean coincidencias) | [C] búsqueda / [S] interpretación | |
+
+**Consecuencia:** las capturas futuras deben volcar `F8000000` y `FAD40000` juntas (`REGIONS="F8000000:64 FAD40000:512"`) para saber a qué frecuencia y con qué ganancia se tomó cada IQ. Con la radio pasando la mayor parte del tiempo en 5839 MHz, un VTX en **Fatshark F6 (5840 MHz)** caería casi centrado.
+
 ### Siguientes experimentos
 
 1. ~~Con enlace a la Vista~~: hecho (arriba). No confirma la entrada de antena: con enlace el búfer contiene otra cosa.
