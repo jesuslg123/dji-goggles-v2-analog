@@ -9,6 +9,8 @@
 | `vtx_off_control_s0_fad76780.iq` | Mismo rango, 2026‑11‑29 ~16:57. Control: el dron (VTX) se había quedado sin batería. Radio en 5735 MHz, `sync 1` congelado. | Todo el búfer vivo, ruido filtrado a RMS ~31. |
 | `vtx_r3_frozen_s0_fad76780.iq` | Mismo rango, 2026‑11‑29 ~16:59. Dron otra vez encendido, VTX en R3 a potencia normal. | Primeros ~20 KB vivos a RMS ~2; desde +24 KB, **captura congelada con vídeo FM**: periodo de línea 1951,2 muestras. Imagen de las líneas: `vtx_r3_frozen_lines.png`. |
 | `vtx_a7_s0_fad76780.iq` | Mismo rango, 2026‑11‑29. VTX en **A7 (5745 MHz)**, radio en 5735 MHz (`sync 1` congelado). | Búfer entero vivo, ganancia normal (RMS ~140). Línea estrecha en **+0,252 fs** (+15 dB) y pico en DC; envolvente de ruido (2,14); sin periodicidad de línea; `analog_rx` no engancha. |
+| `vtx_f6_s0_fad76780.iq` + `vtx_f6_s0_rfcfg_f8000000.bin` | 2026‑11‑29, VTX en **Fatshark F6 (5840 MHz)**. Volcados IQ y registros RF juntos. | Registros: **1920 kHz, bw 0 (1,4 MHz), 5766 MHz, ganancia −10**. IQ: tramo vivo a RMS ~3 y resto congelado gaussiano (env 2,12), sin estructura de línea. |
+| `search_s0_rfcfg_f8000000.bin` | Región `0xF8000000` en búsqueda (log congelado en 5735), justo antes de F6. | Registros: 30720 kHz, bw 4, **5839 MHz**, ganancia 58–60. |
 | `nolink_s0_fad76780.iq` | Goggles V2, firmware 10.05.20.64, modo DIY (`dji_wm150pro.json`). Volcado `s0` de la región `0xFAD40000` (512 KB), desde `0xFAD76780` hasta el final de la región (`0xFADC0000`). | 2026‑11‑29, sin enlace: la radio buscaba la Vista (`sync 0`, `DlFreq 0`). Solo ruido del receptor. |
 
 Formato: pares I,Q intercalados, int16 little‑endian, 75 296 muestras complejas (301 184 bytes). La frecuencia de muestreo no está medida; ver `../README.md`.

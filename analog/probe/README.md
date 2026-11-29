@@ -166,7 +166,20 @@ Buscando el valor de frecuencia (`nf`) en los volcados aparecen, en la región `
 | El campo `g` (4 valores iguales) es el índice de ganancia: 60 solo con ruido, 20–21 con la Vista enlazada, 58 en un registro reciente | [I] | |
 | Los valores del PLL no están en las regiones volcadas (búsqueda de N/frac para referencias de 19,2 a 245,76 MHz sin resultados que no sean coincidencias) | [C] búsqueda / [S] interpretación | |
 
-**Consecuencia:** las capturas futuras deben volcar `F8000000` y `FAD40000` juntas (`REGIONS="F8000000:64 FAD40000:512"`) para saber a qué frecuencia y con qué ganancia se tomó cada IQ. Con la radio pasando la mayor parte del tiempo en 5839 MHz, un VTX en **Fatshark F6 (5840 MHz)** caería casi centrado.
+**Consecuencia:** las capturas deben volcar `F8000000` y `FAD40000` juntas (`REGIONS="F8000000:64 FAD40000:512"`) para saber a qué frecuencia y con qué ganancia se tomó cada IQ. Con la radio pasando la mayor parte del tiempo en 5839 MHz, un VTX en **Fatshark F6 (5840 MHz)** caería casi centrado.
+
+### VTX en F6 (5840 MHz) con registros RF (2026‑11‑29)
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| Con el VTX en F6, los registros RF cambian a **1920 kHz, índice de ancho de banda 0 (1,4 MHz), 5766 MHz (nf 2580) y ganancia −10** en las cuatro rutas | [C] | `rfcfg.py` sobre `vtx_f6_s0_rfcfg_f8000000.bin` |
+| El log seguía mostrando `DlFreq 2549, sync 1` | [C] | logcat |
+| El búfer IQ repite el patrón de "señal fuerte": tramo vivo a RMS ~3 y el resto congelado; la parte congelada es ruido gaussiano (env 2,12) sin estructura de línea, ni a 1,92 ni a 30,72 Msps | [C] | `iqan.py`, autocorrelación FM |
+| El VTX no aparece en la captura | [C] | |
+| Con un VTX fuerte cerca, la radio pasa a un modo de banda estrecha de 1,4 MHz (como el enlace de subida) en otra frecuencia y baja la ganancia al mínimo | [I] | registros + comportamiento repetido en R3 y F6 |
+| Es un modo de exploración de canales o de medida de interferencias | [S] | encaja con `SCAN_RACING_CHN` y LBT/MGAP del firmware, sin verificar |
+
+**Balance [I]:** cada vez que el VTX es fuerte, el firmware de serie cambia de estado (otra frecuencia, otro ancho de banda, ganancia mínima) y deja de rellenar el búfer. Las pruebas a ciegas con el VTX no van a dar una captura útil. El siguiente paso con sentido es entender cómo manda el R7 la configuración de frecuencia, ancho de banda y ganancia al X1643 (el R7 es ARM y se puede desensamblar), en lugar de seguir esperando que el firmware de serie capture por casualidad.
 
 ### Siguientes experimentos
 
