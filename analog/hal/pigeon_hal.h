@@ -34,7 +34,9 @@
  *   [C] live IQ buffer at physical 0xFAD76780 (AP view), at least 301184 bytes up to
  *       0xFADC0000; interleaved I,Q int16 LE; channel-filtered (flat over 62 % of fs,
  *       -56 dB stopband) with a DC notch -> Rx DFE output, not raw ADC [I].
- *   [S] fs = 30.72 Msps (not measured). [?] true end, ring/block structure, address
+ *   [I] fs = 30.72 Msps: an analog NTSC VTX capture gives a 1951.2-sample line period
+ *       = 30.70 MHz (+/-0.15 %). [S] sync shows as high frequency (invert or I/Q swap).
+ *   [?] true end, ring/block structure, address
  *       as seen from the DSP, the "block ready" event.
  *   [C] Memory map from the Linux device tree (normal.img DTB2 "WM170 GLASS V2"):
  *       modem DDR 0x08000000-0x13F00000 and 0x1B700000-0x3D000000 (no-map),

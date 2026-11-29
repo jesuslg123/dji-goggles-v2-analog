@@ -189,7 +189,7 @@ Pasos de un receptor de vídeo analógico y quién los haría:
 | Paso | Dónde tendría que ejecutarse | Viable | Certeza |
 |---|---|---|---|
 | Sintonizar 5,3–5,9 GHz | RF actual | Sí | [C] rango probado en 5584 MHz; [S] resto |
-| Filtrar ~20 MHz de canal | DFE en modo 20/40 MHz | Probablemente | [S] el FM de vídeo ocupa ~15–20 MHz; no se ha medido el filtro del DFE |
+| Filtrar ~20 MHz de canal | DFE en modo 20 MHz | Sí, la banda pasante es ~19 MHz (62 % de 30,72 Msps) | [C] forma del filtro medida; [I] fs = 30,72 Msps |
 | Discriminador FM (IQ → vídeo compuesto) | Código nuevo en un DSP CEVA | **No**: código de DSP firmado | [C] firma PRAK no verificable con claves públicas; [I] que se compruebe al arrancar |
 | Decodificar PAL/NTSC (sincronismos, color) | Código nuevo en DSP o R7 | **No**: firmado | ídem |
 | Llevar la imagen a las pantallas | Pipeline LCDC del R7 | Solo desde el R7 (firmado) | [I] |
@@ -265,7 +265,10 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[I]** Es memoria de trabajo de un DSP que se reutiliza: IQ temporal solo mientras busca el enlace.
 - **[S]** Es el búfer de captura de la búsqueda inicial (ICS, 2.5).
 - **[C]** Con un VTX analógico fuerte a 3 MHz (R3, 5732 MHz) la radio baja la ganancia ~36 dB, intenta decodificar (`dschNum 1, dschErr 1`) y deja de rellenar casi todo el búfer. El FM no aparece en él.
-- **[I]** Con el firmware de serie este búfer no sirve para capturar analógico; solo muestra el formato del IQ.
+- **[I]** Con el firmware de serie este búfer no sirve para recibir analógico en tiempo real.
+- **[C]** Pero la zona que quedó congelada contiene una captura de 69 152 muestras cuya salida FM tiene un periodo de línea de vídeo de 1951,2 muestras (34 líneas).
+- **[I]** Es el vídeo del VTX, en NTSC, y **fs = 30,72 Msps** (NTSC daría 30,70 MHz, ±0,15 %).
+- **[S]** El sincronismo sale como frecuencia alta (polaridad invertida o I/Q cruzados).
 - Detalle y siguientes experimentos: `analog/probe/README.md`.
 
 ## 7. Prototipo de receptor analógico
@@ -288,7 +291,7 @@ Detalle en `analog/README.md`.
 - [ ] Medir el ancho del filtro del DFE y la frecuencia de muestreo del ADC (¿cabe un canal FM de vídeo en modo 20/40 MHz?).
 - [ ] Ver qué memoria permite leer `DUMP_MEM_REQ` y desde dónde se puede invocar.
 - [x] Volcar las memorias de los DSP con `analog/probe/iq_probe.sh` mientras la radio recibe y localizar el búfer IQ (`0xFAD76780`, sección 6.4).
-- [ ] Medir la frecuencia de muestreo del búfer IQ con un VTX analógico en frecuencia conocida.
+- [x] Medir la frecuencia de muestreo del búfer IQ con un VTX analógico: 30,70 MHz si NTSC, coherente con 30,72 Msps (6.4).
 - [x] Ver el búfer IQ con enlace activo (no hay IQ temporal con enlace, 6.4).
 - [ ] Averiguar dónde termina el búfer y en qué frecuencia sintoniza la radio durante la búsqueda.
 - [ ] Comprobar si `dmi_display_tx` permite a Linux enviar imágenes a las pantallas.

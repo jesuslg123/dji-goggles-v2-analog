@@ -87,7 +87,23 @@ Pendiente: repetir con el VTX apagado y luego encendido a potencia normal. Si la
 | El FM del VTX no queda guardado en este búfer en este estado | [C] | en ninguna parte del búfer aparece |
 | Con una señal fuerte en el canal, el procesado de serie cambia de fase y deja de usar este búfer como captura de IQ | [S] | |
 
-**Conclusión de la sonda [I]:** el búfer de `0xFAD76780` contiene IQ temporal de la antena solo en algunos estados del firmware de serie (búsqueda sin señal fuerte). Sirve para estudiar el formato (int16, filtrado, muesca DC), pero **no para capturar analógico con el firmware de serie**: con el VTX presente el firmware deja de rellenarlo. Para recibir analógico hará falta código propio en el DSP que controle la captura (el plan de `analog/`). La frecuencia de muestreo sigue **[?]**.
+**Conclusión de la sonda [I]:** el búfer de `0xFAD76780` contiene IQ temporal de la antena solo en algunos estados del firmware de serie. Con el VTX presente el firmware deja de rellenarlo de forma continua, así que **no sirve para recibir analógico en tiempo real con el firmware de serie**. Pero, como se ve en la sección siguiente, sí llegó a guardar una captura congelada con el vídeo FM. Para recibir analógico hará falta código propio en el DSP que controle la captura (el plan de `analog/`). La frecuencia de muestreo sigue **[?]**.
+
+### Control con el VTX apagado y vuelta a encender (2026‑11‑29 ~16:57–16:59)
+
+El dron con el VTX se quedó sin batería después de la prueba anterior, y eso permitió un control.
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| **VTX apagado:** todo el búfer vivo, ruido filtrado a RMS ~31 (otro nivel de ganancia distinto de los 137 de la primera prueba) | [C] | 3 volcados |
+| **VTX encendido otra vez (R3, potencia normal):** se repite el patrón de la prueba 3: primeros ~20 KB vivos a RMS ~2 y el resto congelado, `dschNum 1` | [C] | 3 volcados idénticos en la parte congelada |
+| La caída de ganancia y la congelación del búfer van ligadas al VTX | [I] | aparecen dos veces con el VTX y desaparecen sin él |
+| La parte congelada (desde `0xFAD76780` + 24 KB, 69 152 muestras) contiene una señal fuerte (RMS ~280) cuya salida FM se repite cada **1951,2 muestras** de media en 34 líneas; autocorrelación 0,42 en ese retardo. Cada periodo: una rampa lenta y un pulso brusco | [C] | `lines.py`, `fmline`-style autocorrelación; imagen `captures/vtx_r3_frozen_lines.png` |
+| Es **vídeo analógico FM del VTX**: estructura de línea con pulso de sincronismo | [I] | periodo de línea + forma del perfil + solo aparece con el VTX |
+| **fs ≈ 30,70 MHz** si el vídeo es NTSC (63,556 µs/línea); 30,49 MHz si fuera PAL. La media sobre 34 líneas tiene un error de ±0,15 % (±3 muestras en los extremos) | [C] cálculo / [I] NTSC | |
+| **fs = 30,72 Msps** (20 MHz, numerología LTE) y el VTX emite NTSC | [I] | NTSC da 30,70 MHz (0,07 % de diferencia, dentro del error); PAL queda a 0,75 %, fuera del error |
+| El pulso de sincronismo sale como frecuencia **alta** (pico positivo) tras el discriminador: polaridad invertida respecto a lo que supone `analog_rx`, o I/Q cruzados (espectro reflejado) | [S] | perfil del discriminador; hay que confirmarlo con más líneas |
+| La radio capturó esa señal en el momento en que apareció y luego dejó de escribir esa zona | [S] | |
 
 ### Siguientes experimentos
 
