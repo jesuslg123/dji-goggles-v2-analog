@@ -28,7 +28,7 @@ void analog_rx_process(analog_rx_t *rx, const int16_t *iq, int n)
 
     if (n > ANALOG_RX_BLOCK_MAX)
         n = ANALOG_RX_BLOCK_MAX;
-    fm_demod_process(&rx->fm, iq, rx->scratch_demod, n);
+    fm_demod_process_fast(&rx->fm, iq, rx->scratch_demod, n);
     m = fir_decim_process(&rx->fir, rx->scratch_demod, n, rx->scratch_video);
     cvbs_decoder_process(&rx->cvbs, rx->scratch_video, m);
 }

@@ -10,6 +10,7 @@ typedef struct {
     const int16_t *taps;
     int ntaps;
     int decim;
+    int symmetric;                  /* taps[j] == taps[ntaps-1-j]: fold to halve the MACs */
     int phase;                      /* input samples until the next output */
     int pos;                        /* write index into hist */
     int16_t hist[2 * FIR_MAX_TAPS]; /* doubled ring so the dot product never wraps */

@@ -9,7 +9,7 @@ TEST_SRC = test/test_analog_rx.c test/gen_signal.c
 .PHONY: all test probe-test clean
 all: build/test_analog_rx build/iq_find build/run_capture
 
-build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h test/gen_signal.h
+build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h src/fm_tables.h test/gen_signal.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 

@@ -18,6 +18,10 @@ int fir_decim_init(fir_decim_t *f, const int16_t *taps, int ntaps, int decim)
     f->decim = decim;
     f->phase = 0;
     f->pos = 0;
+    f->symmetric = 1;
+    for (i = 0; i < ntaps / 2; i++)
+        if (taps[i] != taps[ntaps - 1 - i])
+            f->symmetric = 0;
     for (i = 0; i < 2 * FIR_MAX_TAPS; i++)
         f->hist[i] = 0;
     return 0;
@@ -37,11 +41,19 @@ int fir_decim_process(fir_decim_t *f, const int16_t *in, int n, int16_t *out)
             f->pos = 0;
 
         if (f->phase == 0) {
-            /* Oldest sample is at hist[pos]; taps are symmetric so order does not matter. */
+            /* Oldest sample is at hist[pos]. This is a correlation; equal to the convolution for symmetric taps. */
             const int16_t *h = &f->hist[f->pos];
             int32_t acc = 1 << 14; /* rounding */
-            for (j = 0; j < nt; j++)
-                acc += (int32_t)h[j] * f->taps[j];
+            if (f->symmetric) {
+                /* Pair samples with equal taps first: nt/2 (+1) MACs instead of nt. */
+                for (j = 0; j < nt / 2; j++)
+                    acc += ((int32_t)h[j] + h[nt - 1 - j]) * f->taps[j];
+                if (nt & 1)
+                    acc += (int32_t)h[nt / 2] * f->taps[nt / 2];
+            } else {
+                for (j = 0; j < nt; j++)
+                    acc += (int32_t)h[j] * f->taps[j];
+            }
             acc >>= 15;
             if (acc > 32767)
                 acc = 32767;

@@ -67,12 +67,23 @@ Lo que estas pruebas **no** demuestran:
 
 ## Rendimiento
 
-- **[C] (medido)** En un Apple M4, en C escalar, el pipeline va a 29,7 ns por muestra compleja: **1,1× tiempo real** a 30,72 Msps.
-- **[S]** Un CEVA‑XC4500 corre a bastante menos frecuencia que un M4. En C escalar **no llegará a tiempo real**. Hará falta:
-  - Vectorizar el CORDIC (las 15 iteraciones dependen unas de otras dentro de una muestra, pero muestras distintas son independientes) o cambiarlo por un discriminador polinómico o con tabla.
-  - Usar intrínsecos MAC del CEVA para el FIR.
-  - Posiblemente repartir el trabajo entre los dos XC4500 (FM + FIR en uno, CVBS en otro).
-- **[S]** Memoria: el estado ocupa ~440 KB, casi todo el cuadro de 720×576. Debería ir en DDR, no en la RAM local del DSP.
+Medido en un Apple M4, C escalar `-O2`, coste por muestra compleja de entrada (tiempo real a 30,72 Msps = 32,55 ns):
+
+| Versión | FM | FIR | CVBS | Total | Margen |
+|---|---|---|---|---|---|
+| Inicial (CORDIC de 15 iteraciones) | 11,19 ns | 1,85 ns | 1,53 ns | 14,57 ns | 2,2× |
+| **Actual** (`atan2` por tablas + FIR plegado) | **2,24 ns** | 1,89 ns | 1,56 ns | **5,69 ns** | **5,7×** |
+
+- **[C] (medido)** El discriminador nuevo (`fast_atan2_q15`: recíproco por tabla de 256 entradas, `atan` por tabla de 257 con interpolación, sin bucles ni divisiones) es 5 veces más rápido. Su error máximo es 9 LSB (0,05°) y las imágenes de las pruebas salen idénticas (mismos PSNR que con CORDIC).
+- **[C] (medido)** El plegado del FIR simétrico (24 MAC por salida en lugar de 47) no mejora en el M4, porque el compilador ya vectorizaba la versión sin plegar. En un DSP con MAC explícitas sí reduce las operaciones a la mitad **[I]**.
+
+### Estimación para un CEVA‑XC4500 [S]
+
+Operaciones escalares por muestra de entrada, aproximadas: discriminador ~30, FIR ~25 (24 MAC cada 2 muestras más sumas), decodificador CVBS ~12. Total **~67 operaciones/muestra ≈ 2,1 Gop/s** a 30,72 Msps.
+
+- **[?]** El reloj de los XC4500 no aparece en el firmware ni en el device tree.
+- **[I]** Comparación: el firmware de serie hace en los dos XC4500 la recepción LTE de 20 MHz a 30,72 Msps con dos antenas (FFT de 2048, estimación de canal, ecualización MIMO, demapeo). Eso cuesta del mismo orden o más por muestra que este receptor, que solo trata una antena. Es plausible que quepa, con vectorización, repartido entre los dos XC4500 (FM + FIR en uno, CVBS en otro).
+- Siguientes optimizaciones con sentido en el DSP: procesar el discriminador en vectores (todas las muestras son independientes salvo `z[n-1]`) y usar las MAC duales/cuádruples para el FIR.
 
 ## Qué falta para que funcione en el chip
 

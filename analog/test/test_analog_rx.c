@@ -38,6 +38,26 @@ static void test_cordic(void)
     CHECK(worst <= 4, "max error %d LSB (%.4f deg)", worst, worst * 180.0 / 32768.0);
 }
 
+static void test_fast_atan2(void)
+{
+    int worst = 0, k, m;
+    printf("fast_atan2_q15\n");
+    for (m = 0; m < 4; m++) {
+        double mag = m == 0 ? 1e3 : m == 1 ? 3e5 : m == 2 ? 3e7 : 5e8;
+        for (k = 0; k < 7200; k++) {
+            double a = (k / 7200.0) * 2 * M_PI - M_PI;
+            int32_t x = (int32_t)lrint(cos(a) * mag);
+            int32_t y = (int32_t)lrint(sin(a) * mag);
+            int ref = (int)lrint(atan2(y, x) / M_PI * 32768.0);
+            int err = abs((int16_t)(uint16_t)(fast_atan2_q15(y, x) - ref));
+            if (err > worst)
+                worst = err;
+        }
+    }
+    CHECK(worst <= 12, "max error %d LSB (%.4f deg) over magnitudes 1e3..5e8", worst,
+          worst * 180.0 / 32768.0);
+}
+
 static void test_fm_tone(void)
 {
     fm_demod_t d;
@@ -167,6 +187,7 @@ static void run_pipeline(const char *name, double snr_db, double offset_hz, int 
 int main(void)
 {
     test_cordic();
+    test_fast_atan2();
     test_fm_tone();
     test_fir_dc();
     run_pipeline("clean", 40, 300e3, 0, 0, 28, 1);
