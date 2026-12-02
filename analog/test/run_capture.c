@@ -55,6 +55,7 @@ int main(int argc, char **argv)
 
     analog_rx_default_config(&cfg);
     cfg.invert = invert;
+    cfg.auto_polarity = 0; /* report the polarity asked for */
     cfg.standard = (argc > 4 && !strcmp(argv[4], "pal")) ? CVBS_PAL : CVBS_NTSC;
     if (analog_rx_init(&rx, &cfg) != 0) {
         fprintf(stderr, "init failed\n");

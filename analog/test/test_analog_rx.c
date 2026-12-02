@@ -108,15 +108,20 @@ static void on_frame(const uint8_t *luma, int w, int h, void *user)
     c->count++;
 }
 
-static double psnr_vs_reference(const struct capture *c)
+/* swap = 1 compares against the frame with its two fields exchanged (row pairs swapped). */
+static double psnr_vs_reference(const struct capture *c, int swap)
 {
     double se = 0;
     long n = 0;
     int x, y;
-    for (y = 0; y < c->h; y++)
+    /* PAL line 623 (last row) is a half line: its second half carries the vsync equalising
+       pulses, so it has no full picture to compare. */
+    int rows = c->h == 576 ? c->h - 1 : c->h;
+    for (y = 0; y < rows; y++)
         for (x = 0; x < c->w; x++) {
+            int ys = swap ? (y ^ 1) : y;
             double ref = 255.0 * gen_picture((double)x / c->w, (double)y / c->h);
-            double e = c->frame[y * c->w + x] - ref;
+            double e = c->frame[ys * c->w + x] - ref;
             se += e * e;
             n++;
         }
@@ -137,19 +142,23 @@ static analog_rx_t rx;   /* large: keep off the stack */
 static struct capture cap;
 
 static void run_pipeline(const char *name, double snr_db, double offset_hz, int tx_invert,
-                         int rx_invert, double min_psnr, int expect_frames)
+                         int rx_invert, int auto_pol, double seconds, double min_psnr,
+                         int expect_frames, int ntsc)
 {
     analog_rx_config_t cfg;
     gen_t g;
     static int16_t iq[2 * 4096];
-    const long total = (long)(30.72e6 * 0.2); /* 0.2 s = 5 PAL frames */
+    const long total = (long)(30.72e6 * seconds);
     long done = 0;
     char path[128];
 
-    printf("pipeline: %s (C/N %.0f dB, offset %.0f kHz)\n", name, snr_db, offset_hz / 1e3);
+    printf("pipeline: %s (%s, C/N %.0f dB, offset %.0f kHz)\n", name, ntsc ? "NTSC" : "PAL", snr_db,
+           offset_hz / 1e3);
     memset(&cap, 0, sizeof(cap));
     analog_rx_default_config(&cfg);
     cfg.invert = rx_invert;
+    cfg.auto_polarity = auto_pol;
+    cfg.standard = ntsc ? CVBS_NTSC : CVBS_PAL;
     cfg.on_frame = on_frame;
     cfg.user = &cap;
     if (analog_rx_init(&rx, &cfg) != 0) {
@@ -160,6 +169,7 @@ static void run_pipeline(const char *name, double snr_db, double offset_hz, int 
     g.snr_db = snr_db;
     g.offset_hz = offset_hz;
     g.invert = tx_invert;
+    g.ntsc = ntsc;
 
     while (done < total) {
         int n = 4096;
@@ -168,16 +178,19 @@ static void run_pipeline(const char *name, double snr_db, double offset_hz, int 
         done += n;
     }
 
-    printf("        frames %d, lines %u, coasted %u, lock losses %u, bad fields %u\n", cap.count,
-           rx.cvbs.lines_rendered, rx.cvbs.coasted_lines, rx.cvbs.lock_losses, rx.cvbs.bad_fields);
+    printf("        frames %d, lines %u, coasted %u, lock losses %u, bad fields %u, polarity flips %u\n",
+           cap.count, rx.cvbs.lines_rendered, rx.cvbs.coasted_lines, rx.cvbs.lock_losses,
+           rx.cvbs.bad_fields, rx.polarity_flips);
     if (!expect_frames) {
         CHECK(cap.count == 0, "no picture expected");
         return;
     }
     CHECK(cap.count >= 3, "decoded %d frames", cap.count);
     if (cap.count > 0) {
-        double p = psnr_vs_reference(&cap);
+        double p = psnr_vs_reference(&cap, 0);
+        double ps = psnr_vs_reference(&cap, 1);
         CHECK(p >= min_psnr, "PSNR %.1f dB (min %.0f)", p, min_psnr);
+        CHECK(p > ps + 3, "field order: %.1f dB vs %.1f dB with fields swapped", p, ps);
         snprintf(path, sizeof(path), "build/%s.pgm", name);
         write_pgm(path, &cap);
         printf("        wrote %s\n", path);
@@ -190,11 +203,14 @@ int main(void)
     test_fast_atan2();
     test_fm_tone();
     test_fir_dc();
-    run_pipeline("clean", 40, 300e3, 0, 0, 28, 1);
-    run_pipeline("noisy", 15, 300e3, 0, 0, 20, 1);
-    run_pipeline("offset_1mhz", 25, 1e6, 0, 0, 25, 1);
-    run_pipeline("inverted_tx", 25, 300e3, 1, 1, 25, 1);
-    run_pipeline("wrong_polarity", 25, 300e3, 1, 0, 0, 0);
+    run_pipeline("clean", 40, 300e3, 0, 0, 1, 0.2, 28, 1, 0);
+    run_pipeline("noisy", 15, 300e3, 0, 0, 1, 0.2, 20, 1, 0);
+    run_pipeline("offset_1mhz", 25, 1e6, 0, 0, 1, 0.2, 25, 1, 0);
+    run_pipeline("inverted_tx", 25, 300e3, 1, 1, 1, 0.2, 25, 1, 0);
+    run_pipeline("wrong_polarity_fixed", 25, 300e3, 1, 0, 0, 0.2, 0, 0, 0);
+    run_pipeline("wrong_polarity_auto", 25, 300e3, 1, 0, 1, 0.4, 25, 1, 0);
+    run_pipeline("ntsc_clean", 40, 300e3, 0, 0, 1, 0.2, 28, 1, 1);
+    run_pipeline("ntsc_noisy", 15, 300e3, 0, 0, 1, 0.2, 20, 1, 1);
     printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;
 }

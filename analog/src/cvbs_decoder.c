@@ -25,6 +25,7 @@ struct std_timing {
     int active_lines;
     int height;
     int lines_per_frame;
+    int white_num, white_den; /* (white - blank) / (blank - sync tip) */
 };
 
 /*
@@ -37,8 +38,8 @@ struct std_timing {
  *   has not been checked against a real signal.
  */
 static const struct std_timing std_tab[2] = {
-    /* PAL */ {64000, 10500, 52000, 5600, 9800, {21, 22}, 288, 576, 625},
-    /* NTSC */ {63556, 9400, 52660, 5400, 8900, {16, 17}, 240, 480, 525},
+    /* PAL */ {64000, 10500, 52000, 5600, 9800, {21, 22}, 288, 576, 625, 7, 3},
+    /* NTSC */ {63556, 9400, 52660, 5400, 8900, {16, 17}, 240, 480, 525, 5, 2},
 };
 
 int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
@@ -80,6 +81,8 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     d->field_k_lo = s->lines_per_frame / 2 - 2;
     d->field_k_hi = s->lines_per_frame / 2 + 2;
     d->height = s->height;
+    d->white_num = s->white_num;
+    d->white_den = s->white_den;
     d->line_len_q8 = d->line_nom_q8;
     d->cur_k = -1;
     d->on_frame = cb;
@@ -138,8 +141,8 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
         return;
 
     blank = d->blank;
-    span = d->blank - d->tip; /* 0.3 V nominal; white is 0.7 V above blank */
-    gain_q16 = (255 * 65536 * 3) / (7 * span); /* span >= 256 -> gain < 2^15 */
+    span = d->blank - d->tip; /* sync depth; white sits white_num/white_den of it above blank */
+    gain_q16 = (255 * 65536 * d->white_den) / (d->white_num * span); /* span >= 256 -> gain < 2^15 */
 
     base = start_q8 >> 8;
     frac0 = (int32_t)((start_q8 & 0xff) << 8) + (d->act_start_q8 << 8);

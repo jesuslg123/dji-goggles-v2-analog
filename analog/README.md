@@ -37,28 +37,36 @@ Restricciones de diseño pensadas para el DSP: solo enteros (sin FPU ni `libm`),
 make test
 ```
 
-El banco de pruebas (`test/`) genera una carta de ajuste, la convierte en vídeo compuesto PAL con sincronismos y entrelazado según BT.470, la modula en FM con ruido, desvío de portadora y subportadora de audio, y la pasa por el pipeline completo. Escribe los cuadros decodificados en `build/*.pgm`.
+El banco de pruebas (`test/`) genera una carta de ajuste, la convierte en vídeo compuesto **PAL (BT.470) o NTSC (SMPTE 170M)** con sincronismos y entrelazado, la modula en FM con ruido, desvío de portadora y subportadora de audio, y la pasa por el pipeline completo. Escribe los cuadros en `build/*.pgm`. La carta incluye una franja de rayas de una línea de alto: si los campos se intercambiaran, las rayas se invertirían.
 
 Resultados en el Mac (Apple M4):
 
 | Prueba | Resultado |
 |---|---|
 | CORDIC frente a `atan2` | error máximo 4 LSB (0,022°) |
+| `atan2` por tablas (el que usa el pipeline) | error máximo 9 LSB (0,05°) |
 | Tono de 2,5 MHz | medido 2500,3 kHz |
 | FIR, ganancia DC | exacta |
-| Señal limpia (C/N 40 dB) | 3 cuadros, PSNR 38,2 dB, sin pérdidas de enganche |
-| Con ruido (C/N 15 dB) | PSNR 28,9 dB |
-| Desvío de portadora de 1 MHz | PSNR 35,9 dB |
-| Polaridad invertida (TX y RX configurados igual) | PSNR 35,9 dB |
-| Polaridad equivocada | 0 cuadros: se rechaza correctamente |
+| PAL limpio (C/N 40 dB) | PSNR 38,0 dB |
+| PAL con ruido (C/N 15 dB) | PSNR 28,3 dB |
+| PAL, desvío de portadora 1 MHz | PSNR 35,8 dB |
+| PAL, polaridad invertida (TX y RX configurados igual) | PSNR 35,7 dB |
+| PAL, polaridad equivocada sin detección automática | 0 cuadros: se rechaza |
+| PAL, polaridad equivocada **con detección automática** | 1 cambio de polaridad a los ~150 ms, PSNR 35,7 dB |
+| NTSC limpio | PSNR 38,0 dB |
+| NTSC con ruido (C/N 15 dB) | PSNR 29,0 dB |
+| **Orden de campos** (PAL y NTSC) | correcto: con los campos intercambiados el PSNR cae a ~14 dB |
 
-En cada caso bueno el primer campo tras enganchar se descarta (campo incompleto). Es lo esperado.
+Notas:
+
+- En cada caso bueno se descarta el primer campo tras enganchar (campo incompleto). Es lo esperado.
+- La última fila PAL (línea 623) es media línea por norma y no entra en el PSNR.
+- **Polaridad automática:** si no se valida ningún cuadro en 150 ms, el receptor prueba la otra polaridad con el decodificador reiniciado. Si la señal desaparece, alternará cada 150 ms hasta que vuelva.
 
 Lo que estas pruebas **no** demuestran:
 
 - Que la señal real de un VTX se parezca a la sintética. **[S]** Desvío de 6 MHz por voltio, sin preénfasis. Los VTX reales pueden usar preénfasis y otro desvío.
-- Que el formato IQ del DFE sea el supuesto (16 bits, 30,72 Msps, entrelazado). **[S]**
-- NTSC: los tiempos están implementados pero **no hay prueba NTSC** y el orden de campos NTSC no está verificado. **[S]**
+- El orden de campos real: generador y decodificador siguen las normas BT.470/SMPTE 170M, pero los dos los he escrito yo **[I]**.
 - Rendimiento en el DSP (ver abajo).
 
 ## Captura real
@@ -105,7 +113,8 @@ Qué núcleo sustituir es una decisión abierta **[S]**:
 
 - [ ] Color (PAL/NTSC): demodulación de crominancia con referencia de burst; mientras tanto, filtro notch de crominancia para la luma.
 - [ ] Deénfasis (si los VTX reales usan preénfasis).
-- [ ] Detección automática de polaridad (probar ambas hasta enganchar).
-- [ ] Prueba NTSC en el banco de pruebas.
-- [ ] Versión vectorizada del discriminador y del FIR.
+- [x] Detección automática de polaridad.
+- [x] Prueba NTSC en el banco de pruebas, con comprobación del orden de campos.
+- [x] Discriminador sin bucles ni divisiones (tablas) y FIR plegado.
+- [ ] Versión vectorizada (intrínsecos CEVA) del discriminador y del FIR.
 - [ ] Rellenar `hal/pigeon_hal.c` a medida que se confirmen los [?].

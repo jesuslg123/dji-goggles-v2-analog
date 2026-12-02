@@ -42,6 +42,7 @@ typedef struct {
     int32_t broad_min;
     int first_k[2];        /* first active line index k per field (0 = first line after vsync) */
     int active_lines;      /* per field */
+    int white_num, white_den; /* (white - blank) / (blank - sync tip): PAL 7/3, NTSC 5/2 */
     int field_k_lo, field_k_hi; /* plausible k at the next vsync (field length check) */
 
     /* slicer */

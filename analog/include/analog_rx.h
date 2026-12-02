@@ -19,15 +19,20 @@
 #define ANALOG_RX_BLOCK_MAX 4096 /* max complex samples per analog_rx_process() call */
 
 typedef struct {
-    int32_t fs_in_hz;        /* complex IQ sample rate from the DFE; default 30720000 (assumed) */
+    int32_t fs_in_hz;        /* complex IQ sample rate from the DFE; default 30720000 */
     int decim;               /* decimation after the discriminator; default 2 */
-    int invert;              /* 1 if the transmitter's FM polarity is inverted */
+    int invert;              /* initial FM polarity: 1 if the transmitter's polarity is inverted */
+    int auto_polarity;       /* flip polarity when no frame is decoded for a while (default 1) */
     cvbs_standard_t standard;
     cvbs_frame_cb on_frame;  /* called once per complete interlaced frame */
     void *user;
 } analog_rx_config_t;
 
 typedef struct {
+    analog_rx_config_t cfg;
+    uint32_t samples_without_frame; /* video samples since the last frame or polarity flip */
+    uint32_t last_frames;
+    uint32_t polarity_flips;
     fm_demod_t fm;
     fir_decim_t fir;
     cvbs_decoder_t cvbs;
