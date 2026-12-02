@@ -76,6 +76,8 @@ La primera prueba no podía funcionar: el VTX estaba en **Raceband R7 = 5880 MHz
 
 Pendiente (hecho más abajo): repetir con el VTX apagado y luego encendido a potencia normal.
 
+> **Corrección (2026‑12‑02, línea base P0 sin VTX ni Vista, 300 volcados):** el modo de 1,4 MHz a 5766 MHz con ganancia −10…+10 y la cabeza del búfer a rms ~2 aparecen **solos** durante la búsqueda, en rachas de 29–54 s. Las filas de esta sección y de las dos siguientes que los atribuyen al VTX están tachadas o corregidas. Lo que sí es específico del VTX: la **cola** del búfer congelada con su vídeo, y `dschNum 1 / dschErr 1` en el log. Detalle en [`docs/radio-bench.md`](../../docs/radio-bench.md) §6.
+
 ### VTX en R3 a potencia normal (2026‑11‑29 16:54)
 
 | Hecho | Certeza | Evidencia |
@@ -83,11 +85,11 @@ Pendiente (hecho más abajo): repetir con el VTX apagado y luego encendido a pot
 | La radio seguía en 5735 MHz; el log pasa a `dschNum 1, dschErr 1` (intenta decodificar algo y falla) | [C] | logcat |
 | Solo los primeros ~22 KB del búfer siguen vivos, con ruido filtrado a RMS ~2 LSB: unos **36 dB menos** que antes (137) | [C] | perfil por bloques de 2 KB, histograma de valores |
 | El resto del búfer ha quedado **estático** (0 % de cambios en 6 volcados) y es muy impulsivo (env 92): no es FM ni IQ temporal | [C] | |
-| La radio "ve" el VTX: reacciona bajando mucho la ganancia y cambia de estado | [I] | caída de 36 dB y `dschNum` solo con el VTX fuerte |
+| ~~La radio «ve» el VTX: reacciona bajando mucho la ganancia y cambia de estado~~ **Corregido 2026‑12‑02:** la cabeza del búfer a rms ~2, el modo de 1,4 MHz y la ganancia baja salen también sin VTX (P0). Lo específico del VTX es la cola congelada y `dschNum 1` | [C] | `docs/radio-bench.md` §6 |
 | El FM del VTX no queda guardado en este búfer en este estado | [C] | en ninguna parte del búfer aparece |
 | Con una señal fuerte en el canal, el procesado de serie cambia de fase y deja de usar este búfer como captura de IQ | [S] | |
 
-**Conclusión de la sonda [I]:** el búfer de `0xFAD76780` contiene IQ temporal de la antena solo en algunos estados del firmware de serie. Con el VTX presente el firmware deja de rellenarlo de forma continua, así que **no sirve para recibir analógico en tiempo real con el firmware de serie**. Pero, como se ve en la sección siguiente, sí llegó a guardar una captura congelada con el vídeo FM. Para recibir analógico hará falta código propio en el DSP que controle la captura (el plan de `analog/`). La frecuencia de muestreo sigue **[?]**.
+**Conclusión de la sonda [I]:** el búfer de `0xFAD76780` contiene IQ temporal de la antena solo en algunos estados del firmware de serie. Con el VTX presente la cola del búfer quedó congelada en lugar de refrescarse (en la línea base sin VTX nunca), así que **no sirve para recibir analógico en tiempo real con el firmware de serie**. Pero, como se ve en la sección siguiente, sí llegó a guardar una captura congelada con el vídeo FM. Para recibir analógico hará falta código propio en el DSP que controle la captura (el plan de `analog/`). La frecuencia de muestreo sigue **[?]**.
 
 ### Control con el VTX apagado y vuelta a encender (2026‑11‑29 ~16:57–16:59)
 
@@ -97,7 +99,7 @@ El dron con el VTX se quedó sin batería después de la prueba anterior, y eso 
 |---|---|---|
 | **VTX apagado:** todo el búfer vivo, ruido filtrado a RMS ~31 (otro nivel de ganancia distinto de los 137 de la primera prueba) | [C] | 3 volcados |
 | **VTX encendido otra vez (R3, potencia normal):** se repite el patrón de la prueba 3: primeros ~20 KB vivos a RMS ~2 y el resto congelado, `dschNum 1` | [C] | 3 volcados idénticos en la parte congelada |
-| La caída de ganancia y la congelación del búfer van ligadas al VTX | [I] | aparecen dos veces con el VTX y desaparecen sin él |
+| La **congelación de la cola** va ligada al VTX (nunca en P0); la cabeza a rms ~2 **no** (sale sin VTX) | [C] | aparece dos veces con el VTX y desaparece sin él; P0 sin VTX: 0 de 299 pares |
 | La parte congelada (desde `0xFAD76780` + 24 KB, 69 152 muestras) contiene una señal fuerte (RMS ~280) cuya salida FM se repite cada **1951,2 muestras** de media en 34 líneas; autocorrelación 0,42 en ese retardo. Cada periodo: una rampa lenta y un pulso brusco | [C] | `lines.py`, `fmline`-style autocorrelación; imagen `captures/vtx_r3_frozen_lines.png` |
 | Es **vídeo analógico FM del VTX**: estructura de línea con pulso de sincronismo | [I] | periodo de línea + forma del perfil + solo aparece con el VTX |
 | **fs ≈ 30,70 MHz** si el vídeo es NTSC (63,556 µs/línea); 30,49 MHz si fuera PAL. La media sobre 34 líneas tiene un error de ±0,15 % (±3 muestras en los extremos) | [C] cálculo / [I] NTSC | |
@@ -176,8 +178,10 @@ Buscando el valor de frecuencia (`nf`) en los volcados aparecen, en la región `
 | El log seguía mostrando `DlFreq 2549, sync 1` | [C] | logcat |
 | El búfer IQ repite el patrón de "señal fuerte": tramo vivo a RMS ~3 y el resto congelado; la parte congelada es ruido gaussiano (env 2,12) sin estructura de línea, ni a 1,92 ni a 30,72 Msps | [C] | `iqan.py`, autocorrelación FM |
 | El VTX no aparece en la captura | [C] | |
-| Con un VTX fuerte cerca, la radio pasa a un modo de banda estrecha de 1,4 MHz (como el enlace de subida) en otra frecuencia y baja la ganancia al mínimo | [I] | registros + comportamiento repetido en R3 y F6 |
+| ~~Con un VTX fuerte cerca, la radio pasa a un modo de banda estrecha de 1,4 MHz en otra frecuencia y baja la ganancia al mínimo~~ **Corregido 2026‑12‑02:** ese modo (1920 kHz, 5766 MHz, ganancia −10…+10) ocurre también sin VTX en la búsqueda (P0) | [C] | `docs/radio-bench.md` §6 |
 | Es un modo de exploración de canales o de medida de interferencias | [S] | encaja con `SCAN_RACING_CHN` y LBT/MGAP del firmware, sin verificar |
+
+**Corrección (2026‑12‑02):** el cambio de modo ya no se atribuye al VTX; ver el recuadro de la sección anterior.
 
 **Balance [I]:** cada vez que el VTX es fuerte, el firmware de serie cambia de estado (otra frecuencia, otro ancho de banda, ganancia mínima) y deja de rellenar el búfer. Las pruebas a ciegas con el VTX no van a dar una captura útil. El siguiente paso con sentido es entender cómo manda el R7 la configuración de frecuencia, ancho de banda y ganancia al X1643 (el R7 es ARM y se puede desensamblar), en lugar de seguir esperando que el firmware de serie capture por casualidad.
 

@@ -264,7 +264,7 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[C]** Con enlace (5735 MHz, MCS 22) el mismo búfer contiene otra cosa: espectro plano, envolvente casi constante, ráfagas cada ~4796 muestras. Ninguna región volcada tiene entonces IQ temporal filtrado.
 - **[I]** Es memoria de trabajo de un DSP que se reutiliza: IQ temporal solo mientras busca el enlace.
 - **[S]** Es el búfer de captura de la búsqueda inicial (ICS, 2.5).
-- **[C]** Con un VTX analógico fuerte a 3 MHz (R3, 5732 MHz) la radio baja la ganancia ~36 dB, intenta decodificar (`dschNum 1, dschErr 1`) y deja de rellenar casi todo el búfer. El FM no aparece en él.
+- **[C]** Con un VTX analógico fuerte a 3 MHz (R3, 5732 MHz) la **cola** del búfer (desde +24 KB) quedó **congelada** (0 % de cambios entre volcados) con el vídeo del VTX dentro, y el log mostró `dschNum 1, dschErr 1`. En la línea base sin VTX ni Vista (P0, 300 volcados, [radio-bench.md](radio-bench.md) §6) la cola **nunca** se congela y `dschNum` nunca pasa de 0: ambas cosas son específicas del VTX **[C]**. La cabeza del búfer a rms ~2 (36 dB menos), que antes atribuí al VTX, sale también sin él **[C]**. El FM no aparece en la cabeza.
 - **[I]** Con el firmware de serie este búfer no sirve para recibir analógico en tiempo real.
 - **[C]** Pero la zona que quedó congelada contiene una captura de 69 152 muestras cuya salida FM tiene un periodo de línea de vídeo de 1951,2 muestras (34 líneas).
 - **[I]** Es el vídeo del VTX, en NTSC, y **fs = 30,72 Msps** (NTSC daría 30,70 MHz, ±0,15 %).
@@ -276,7 +276,7 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[C]** En `0xF8000000` hay registros de configuración RF: `nf`, índice de ancho de banda (4), `30720`/`61440` kHz y 4 valores de ganancia (60 con ruido, 20–21 con enlace, **[I]** índice de ganancia). Junto a ellos, la tabla LTE de frecuencias de muestreo (1920…61440 kHz) y tamaños de FFT (128…4096).
 - **[I]** fs = 30,72 Msps, con alta confianza: lo dicen la tabla y la medida del periodo de línea.
 - **[C]** Mientras busca, la radio salta de frecuencia (5745 y 5839 MHz vistos). El `DlFreq` del log se queda congelado tras perder el enlace y no refleja la frecuencia real.
-- **[C]** Con un VTX fuerte cerca (F6, 5840 MHz), los registros pasan a 1,4 MHz (1920 kHz), 5766 MHz y ganancia −10. **[I]** El firmware cambia de modo ante la interferencia y deja de capturar IQ útil.
+- **[C]** Con el VTX en F6 (5840 MHz) los registros estaban a 1,4 MHz (1920 kHz), 5766 MHz y ganancia −10. Ese estado **también ocurre sin VTX ni Vista** (P0: 36 de 300 volcados, en rachas de 29–54 s), así que **no** es una reacción a la interferencia **[C]**; **[I]** es parte del ciclo de búsqueda.
 - Detalle y siguientes experimentos: `analog/probe/README.md`.
 
 ## 6.5 Cómo manda el R7 la sintonía a L1 (desensamblado, 2026‑11‑29)
