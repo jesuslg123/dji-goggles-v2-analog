@@ -331,10 +331,15 @@ Motivación: un vídeo del usuario muestra otras gafas (modelo no identificable 
 | En las gafas `ctx[1] != 0` (buscan en dos frecuencias, sección 6.5), así que **las gafas rechazarían `0x60C`**: el modo ensayo EU es de la unidad de aire | [I] | |
 | Si se acepta y `test == 0`: `global+14 = dl_freq`, `global+12 = f(dl_bw) − 1`, `ctx+0x7c = dl_freq`, `dl_bw` válido 3 o 4 → `ctx+0x7e`, y envía la orden de sintonía (`0x10038950`); `area_id`, `forse_tx`, MCS se guardan en globales | [C] | `0x1003527c–0x10035344` |
 | **`0x609`**: carga u16 = nf; lo clasifica en banda 0–5 con la tabla de `0x1018592c`, guarda nf y banda en globales y llama a `0x100417e0(ctx, banda)` (o a `0x1003450c` si está fuera de rango). **No comprueba `ctx[1]`** | [C] | `0x10034f9c–0x100350d4` |
-| `0x609` elige la banda RF para una frecuencia dada; si además sintoniza: sin verificar | [I] / [?] | falta seguir `0x100417e0` |
+| `0x100417e0(ctx, banda)` **no sintoniza**: envía un mensaje de tipo 16 (28 bytes) con un único dato, `1 << banda` (máscara de bandas) | [C] | `0x100417e0–0x1004187c` |
+| `0x609` es una **medida por banda** (RSSI u ocupación) de fábrica: activa la banda, espera a recibir 4 resultados de esa banda (`0x1003449c`) y responde con un informe de 137 bytes (`0x1003450c`), tras lo cual borra la banda pedida | [I] | flujo de `0x1003449c`, `0x100346f0`, `0x1003450c` |
+| Ninguno de los tipos AMT estudiados (`0x609`, `0x60C`) sirve para dejar **las gafas** sintonizadas en una frecuencia arbitraria | [I] | `0x60C` exige `ctx[1] == 0`; `0x609` solo usa máscara de bandas |
 | Tabla de bandas `0x1018592c` (entradas inicio, paso, número, fin): 2,4 GHz nf 1001–1083; 5 GHz nf 2084–2183, 2184–2283, … hasta 2738 | [C] valores | |
 | En 2,4 GHz nf = MHz − 1400 (1001–1083 → 2401–2483 MHz); en 5 GHz nf = MHz − 3186 (2084–2738 → 5270–5924 MHz) | [I] 2,4 GHz / [C] 5 GHz | |
-| Cómo se traduce la trama AMT que llega de Linux (`/dev/dmi_msg_amt_cmd`: magic, `amt_id`, `amt_payload_len`) a estos tipos internos | [?] | pendiente: desensamblar `dji_hdvt_gnd` |
+| **Trama AMT en Linux** (`dji_hdvt_gnd`, Thumb): el mensaje que llega del PC lleva en `+20` una cabecera AMT: u16 magic = **`0x4D54`** ("TM"), u16 `amt_id`, u32 `payload_len`, y luego la carga | [C] | `0xa352–0xa3f0`: `ldrh r2,[r1,#20]; cmp r2,#0x4D54`; `ldrh r0,[r5,#22]`; `ldr [r5,#24]` |
+| Si `amt_id − 0x600 ≤ 79` (**`0x600`–`0x64F`**), se reenvía **tal cual** al procesador de radio: `write(fd_dmi_msg_amt_cmd, cabecera, payload_len + 8)` | [C] | `0xa3f0–0xa402` → `0x33460`, `write@plt` en `0x3359a` |
+| Los demás `amt_id` los atiende Linux (`DJI_AP_AMT_STATE_REQ`, `DJI_AP_GET_BOARD_ID_REQ`, `DJI_AP_GET_VERSION_REQ`, …) | [C] cadenas / [I] reparto | rama `0xa460` con `tbh` |
+| Los `amt_id` reenviados son los mismos tipos que despacha el R7 (`0x602`–`0x60D`); en el R7 el tipo aparece en `msg+26` y la carga en `msg+32` (cabecera ICC delante) | [I] | numeración coincidente |
 
 **Balance [I]:**
 
@@ -367,5 +372,6 @@ Detalle en `analog/README.md`.
 - [ ] Averiguar dónde termina el búfer y en qué frecuencia sintoniza la radio durante la búsqueda.
 - [ ] Comprobar si `dmi_display_tx` permite a Linux enviar imágenes a las pantallas.
 - [x] Formato de `DJI_MSG_AMT_EU_TEST_REQ` (tipo `0x60C`, 8 × u16; las gafas lo rechazarían) y de `0x609` (nf → banda), sección 6.6.
-- [ ] Seguir `0x100417e0` (¿`0x609` sintoniza en las gafas?) y la trama AMT de Linux en `dji_hdvt_gnd`. Nunca usar `forse_tx`.
+- [x] `0x100417e0` (no sintoniza: máscara de bandas) y trama AMT de Linux (magic `0x4D54`, `amt_id` `0x600`–`0x64F` reenviados al procesador de radio), sección 6.6.
+- [ ] Revisar los tipos AMT `0x602`–`0x608`, `0x60A`, `0x60B`, `0x60D` por si alguno fija frecuencia en las gafas. Nunca usar `forse_tx`.
 - [ ] Identificar en qué pines del conector llega la entrada AV del ADV7280 en las Goggles V2.
