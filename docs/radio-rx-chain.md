@@ -320,6 +320,22 @@ Motivación: un vídeo del usuario muestra otras gafas (modelo no identificable 
 | Canales de alta velocidad hacia Linux (`dmi_data_video`, 512 KB en paquetes de 2 KB; `dmi_data_hs`, ion, 2 KB × 256) llevan el vídeo DJI ya comprimido, del orden de decenas de Mbit/s | [C] DTB / [I] caudal | |
 | Ese caudal (≈ 6 MB/s o menos) no alcanza para IQ crudo (≈ 123 MB/s) y queda justo para un vídeo analógico ya demodulado y diezmado, que habría que generar en la radio | [I] | |
 
+### Formato de los mensajes AMT en el R7 (desensamblado)
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| Despachador AMT en `0x10034b60`: tipo = u16 en `msg+26`, menos `0x602`, tabla de saltos de **12 casos (tipos `0x602`–`0x60D`)**; carga útil desde `msg+32` | [C] | `sub r0, r0, #0x602; cmp r0, #12; addcc pc, pc, r0, lsl #2` |
+| Respuestas con `0x1003432c(id, resultado)`, ids `0x652`, `0x655`, `0x656`, `0x657`, `0x65a`, `0x65d` | [C] instrucciones / [I] significado | |
+| **`0x60C` = `DJI_MSG_AMT_EU_TEST_REQ`**. Carga: 8 × u16 LE: `test`, `area_id`, `daa_flag`, `forse_tx`, `dl_mcs`, `ul_mcs`, `dl_freq` (nf), `dl_bw` | [C] | orden de argumentos del `printf` en `0x10035154–0x10035194` |
+| `0x60C` solo se acepta si `ctx[1] == 0` y `0x1005d2c4(ctx+6) == 2`; si no, responde `0x652` con resultado 0 | [C] | `0x10035198–0x100351b0`, rama `0x10035394` |
+| En las gafas `ctx[1] != 0` (buscan en dos frecuencias, sección 6.5), así que **las gafas rechazarían `0x60C`**: el modo ensayo EU es de la unidad de aire | [I] | |
+| Si se acepta y `test == 0`: `global+14 = dl_freq`, `global+12 = f(dl_bw) − 1`, `ctx+0x7c = dl_freq`, `dl_bw` válido 3 o 4 → `ctx+0x7e`, y envía la orden de sintonía (`0x10038950`); `area_id`, `forse_tx`, MCS se guardan en globales | [C] | `0x1003527c–0x10035344` |
+| **`0x609`**: carga u16 = nf; lo clasifica en banda 0–5 con la tabla de `0x1018592c`, guarda nf y banda en globales y llama a `0x100417e0(ctx, banda)` (o a `0x1003450c` si está fuera de rango). **No comprueba `ctx[1]`** | [C] | `0x10034f9c–0x100350d4` |
+| `0x609` elige la banda RF para una frecuencia dada; si además sintoniza: sin verificar | [I] / [?] | falta seguir `0x100417e0` |
+| Tabla de bandas `0x1018592c` (entradas inicio, paso, número, fin): 2,4 GHz nf 1001–1083; 5 GHz nf 2084–2183, 2184–2283, … hasta 2738 | [C] valores | |
+| En 2,4 GHz nf = MHz − 1400 (1001–1083 → 2401–2483 MHz); en 5 GHz nf = MHz − 3186 (2084–2738 → 5270–5924 MHz) | [I] 2,4 GHz / [C] 5 GHz | |
+| Cómo se traduce la trama AMT que llega de Linux (`/dev/dmi_msg_amt_cmd`: magic, `amt_id`, `amt_payload_len`) a estos tipos internos | [?] | pendiente: desensamblar `dji_hdvt_gnd` |
+
 **Balance [I]:**
 
 - En V2 hay mecanismos de serie para **fijar frecuencia y ancho de banda** (modo de ensayo EU, modo de fábrica). Servirían para tener la radio quieta en la frecuencia del VTX durante capturas como las de 6.4.
@@ -350,5 +366,6 @@ Detalle en `analog/README.md`.
 - [x] Ver el búfer IQ con enlace activo (no hay IQ temporal con enlace, 6.4).
 - [ ] Averiguar dónde termina el búfer y en qué frecuencia sintoniza la radio durante la búsqueda.
 - [ ] Comprobar si `dmi_display_tx` permite a Linux enviar imágenes a las pantallas.
-- [ ] Formato de `DJI_MSG_AMT_EU_TEST_REQ` / `FACTORY_MODE_SET_REQ` (solo recepción, `forse_tx = 0`) para fijar frecuencia y ancho de banda durante capturas.
+- [x] Formato de `DJI_MSG_AMT_EU_TEST_REQ` (tipo `0x60C`, 8 × u16; las gafas lo rechazarían) y de `0x609` (nf → banda), sección 6.6.
+- [ ] Seguir `0x100417e0` (¿`0x609` sintoniza en las gafas?) y la trama AMT de Linux en `dji_hdvt_gnd`. Nunca usar `forse_tx`.
 - [ ] Identificar en qué pines del conector llega la entrada AV del ADV7280 en las Goggles V2.
