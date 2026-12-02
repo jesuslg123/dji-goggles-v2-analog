@@ -302,6 +302,30 @@ Herramienta: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 
 
 **Aviso [C]:** leer por `/dev/fmem` la dirección física `0x10420000` (donde se suponía cargado el código del R7) **reinicia las gafas** al instante (2026‑11‑29: uptime a 9 s, el fichero de salida ni llegó a crearse). Probablemente la zona está protegida por hardware. No leer direcciones fuera de las regiones que vuelca `sdrs_log` (sección 6.3), que sí son seguras. La RAM del R7 (`0x10C6xxxx`) queda sin poder leerse en vivo por este camino.
 
+## 6.6 Modos de prueba (AMT, fábrica) y caminos hacia Linux (2026‑12‑02)
+
+Motivación: un vídeo del usuario muestra otras gafas (modelo no identificable en los fotogramas; **[S]** Goggles 3 con un mod) recibiendo analógico con la radio interna, con un panel "ANALOG RECEIVER" que fija 5880 MHz, elige antena A–D y ajusta la ganancia. Se buscó en el firmware V2 un modo que fije frecuencia/ganancia/antena o saque IQ en tiempo real.
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| `bin/amt_test_cmd` no es de radio: gestiona efuse y la clave RPMB | [C] | cadenas `efuse_pro`, `rpmb_key_inject` |
+| AMT es un **puente PC ↔ procesador de radio**: `dji_hdvt_gnd` (y `dji_hg_wm150`) abren `/dev/dmi_msg_amt_cmd`, reenvían comandos que llegan del PC ("AMT forward cp command, cmdID=0x%x") y devuelven las respuestas ("forward to pc") | [C] cadenas / [I] flujo | |
+| Hay modo de fábrica en el lado Linux: `SDR_AP_CMD_SDR_FACTORY_REQ`, "factory link test, fix band", "factory link test mode, reconfig sdr" | [C] cadenas | `dji_hdvt_gnd` |
+| Hay petición de barrido de frecuencias y empuje de resultados: `hg_hdvt_sdr_scan freq req`, `chnl_freq_scan_stat_push` | [C] cadenas | `dji_hdvt_gnd` |
+| En el R7: `FACTORY_MODE_REQ`, `FACTORY_MODE_SET_REQ: from %d to %d`, `RRC_FACTORY_MODE_SET`, estados "to amt" / "amt to idle" y `DJI_MSG_AMT_EU_TEST_REQ` con `dl_freq`, `dl_bw`, `dl_mcs`, `ul_mcs`, `area_id`, `daa_flag` y **`forse_tx`** | [C] cadenas | |
+| `DJI_MSG_AMT_EU_TEST_REQ` es un modo de ensayo de conformidad (CE) que fija frecuencia y ancho de banda | [I] | campos del mensaje |
+| Incluye transmisión forzada (`forse_tx`): **no usar** las funciones de transmisión, que pueden emitir fuera de norma | [C] campo / precaución | |
+| Las funciones de `dji_amt.c` del R7 sobre todo reservan y reenvían mensajes a otras tareas; el tratamiento de las pruebas RF estaría en el X1643 (`AMT_MODE_CNF`), código CEVA sin desensamblador | [C] estructura / [I] reparto | desensamblado `0x1003472c…` |
+| **No hay rastro de captura o envío de IQ a Linux** en las cadenas de `dji_hdvt_gnd`, `dji_hg_wm150`, el R7 ni los DSP | [C] búsqueda | términos iq/capture/dump/snapshot/tone/rf_test |
+| Canales de alta velocidad hacia Linux (`dmi_data_video`, 512 KB en paquetes de 2 KB; `dmi_data_hs`, ion, 2 KB × 256) llevan el vídeo DJI ya comprimido, del orden de decenas de Mbit/s | [C] DTB / [I] caudal | |
+| Ese caudal (≈ 6 MB/s o menos) no alcanza para IQ crudo (≈ 123 MB/s) y queda justo para un vídeo analógico ya demodulado y diezmado, que habría que generar en la radio | [I] | |
+
+**Balance [I]:**
+
+- En V2 hay mecanismos de serie para **fijar frecuencia y ancho de banda** (modo de ensayo EU, modo de fábrica). Servirían para tener la radio quieta en la frecuencia del VTX durante capturas como las de 6.4.
+- **No hay ninguno que saque IQ o vídeo analógico en tiempo real** a Linux. Recibir analógico en V2 con la radio interna sigue requiriendo código propio en la radio (DSP) que demodule y entregue el vídeo.
+- Lo que hace el vídeo de referencia no se puede trasladar sin saber cómo lo hace esa plataforma **[?]**.
+
 ## 7. Prototipo de receptor analógico
 
 En la rama `analog-dsp`, carpeta [`analog/`](../analog/README.md): demodulador FM + decodificador de vídeo compuesto en C entero, pensado para un DSP CEVA.
@@ -326,4 +350,5 @@ Detalle en `analog/README.md`.
 - [x] Ver el búfer IQ con enlace activo (no hay IQ temporal con enlace, 6.4).
 - [ ] Averiguar dónde termina el búfer y en qué frecuencia sintoniza la radio durante la búsqueda.
 - [ ] Comprobar si `dmi_display_tx` permite a Linux enviar imágenes a las pantallas.
+- [ ] Formato de `DJI_MSG_AMT_EU_TEST_REQ` / `FACTORY_MODE_SET_REQ` (solo recepción, `forse_tx = 0`) para fijar frecuencia y ancho de banda durante capturas.
 - [ ] Identificar en qué pines del conector llega la entrada AV del ADV7280 en las Goggles V2.
