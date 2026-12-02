@@ -179,6 +179,8 @@ Lectura **[I]** (no verificada): con el VTX a esa distancia y su potencia mínim
 
 Paso s2 (mismo VTX, A7, potencia mínima, **más lejos**, distancia no medida) **[C]**: 20 volcados, 8 a 5745 MHz de los que 6 completos con el anillo a g16–21 (uno g17/g20, uno g21/g18); el resto, 8 en modo estrecho y 6 a 5839 MHz normales (+0,1…+0,4 dB). A 5745 MHz el índice de ganancia sube de −40…−45 (cerca) a +16…+21 (lejos) y de nuevo no hay cola congelada ni dsch (0 %, 0/0). El centro sigue 22–28 dB por debajo de la referencia y la joroba (bandas 6–9, hasta +16…+21 dB) se ve claramente en 5 de 6 volcados completos; el rms de cabecera pasa a 200–385. **[I]** El índice de ganancia crece al bajar la señal (≈ 60 puntos entre las dos distancias), compatible con una AGC; su unidad (¿dB?) y la relación de distancias reales siguen sin medirse **[?]**.
 
+Paso s3 (todavía más lejos, distancia no medida) **[C]**: 20 volcados; 4 a 5745 MHz, con g21–27 (s2: 16–21; s1: −45…−40); 4 a 5839 MHz normales (+0,2…+0,3 dB); 12 en modo estrecho. Joroba igual de clara (bandas 6–9, +14…+18 dB); el centro sigue 18–24 dB por debajo de la referencia y los bordes suben a +5…+12 dB (la ganancia amplifica ya el suelo de ruido). Sin cola congelada ni dsch (0 %, 0/0). Serie de ganancia a 5745 MHz según distancia creciente: −45…−40 → 16…21 → 21…27 **[C]**; la ganancia sube pero se aplana, y con las distancias sin medir no se puede sacar una curva ganancia↔potencia **[?]**. Un volcado en modo estrecho (t118) mostró +12 dB en el centro con rms 7, algo distinto a los demás; causa no determinada **[?]**.
+
 ## 8. Reglas
 
 - Solo leer las regiones de `sdrs_log` (`F8000000`, `F8800000`, `F9000000`, `FAC52000`, `FAD40000`, `FFFC0000`, y las de DDR `0B6DA000`, `118FF000`, `11A00000`, `11F00000`).
