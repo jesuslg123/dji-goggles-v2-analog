@@ -23,6 +23,7 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
 | Modos AMT | trama Linux: magic `0x4D54`, `amt_id` `0x600`–`0x64F` reenviados a la radio por `/dev/dmi_msg_amt_cmd` | [C] |
 | Fijar canal por AMT | `0x605` / `0x607` envían nf + ancho de banda a la capa física también en las gafas | [C] instrucciones / [S] que sintonice |
 | Salida de imagen desde Linux | API `duss_hal_display_*` (`push_frame` a un plano, búferes ion). Probado: el interfaz tiene la pantalla en exclusiva; parándolo, `test_disp` reserva el plano de vídeo (1440 × 1520) pero `push_frame` falla (−1001). **Resuelto**: un mod dentro de `dji_gls_wm150` (método de msp-osd) muestra en las gafas un cuadro decodificado por `analog_rx` (`analog/view/`) | [C] hardware |
+| Intercambio radio → Linux | La pantalla acepta NV12 720 × 576; Linux mapea la DDR del módem con `/dev/mem` y copia a ~54 MB/s (~8 ms por cuadro). Diseño: la radio escribe cuadros en un anillo en su DDR, el mod los copia al plano | [C] medidas / [S] diseño |
 | Riesgo de `0x605`/`0x607` | el mensaje interno lleva campos `0x7FFF` y `1` de significado desconocido; **podrían activar transmisión** | [?] |
 
 ## 2. Caminos posibles

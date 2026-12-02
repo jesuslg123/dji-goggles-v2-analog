@@ -94,7 +94,11 @@ int hal_rf_set_gain_index(int index);
  *       GUI's ion + display handles, acquires plane 6 (mode 6 on V2), 2 ion buffers of
  *       1440x810 RGBA (pixfmt 20012, bytes B,G,R,~A), push_frame once, then update in place.
  *       Verified on hardware 2026-12-02 (receiver test card visible).
- *   [?] Shared memory region reachable by both the radio DSP and Linux.
+ *   [C] Plane accepts NV12 (pixfmt 2) 720x576 stride 768 unscaled; luma-only 40000 rejected.
+ *   [C] Linux can mmap modem DDR read-only via /dev/mem (~54 MB/s memcpy).
+ *   [S] Handoff design: radio writes luma frames + header (magic, seq) into its own DDR ring;
+ *       Linux mod maps it, copies the newest frame into the displayed NV12 Y plane.
+ *   [?] Which modem-DDR address the custom radio firmware will use for that ring.
  */
 int hal_frame_out(const uint8_t *luma, int width, int height);
 

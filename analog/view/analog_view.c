@@ -75,6 +75,8 @@ struct __attribute__((__packed__)) duss_plane_blending_s {
 
 #define PIXFMT_RGBA8888 20002
 #define PIXFMT_RGBA8888_GOGGLES_V2 20012
+#define PIXFMT_YUV8_SP420 2            /* NV12 */
+#define PIXFMT_SINGLE_PLANE_8BIT 40000 /* untested: maybe luma-only */
 
 typedef duss_result_t (*mem_alloc_fn)(duss_hal_obj_handle_t, duss_hal_mem_handle_t *, uint32_t,
                                       uint32_t, uint32_t, uint32_t);
@@ -83,6 +85,7 @@ typedef duss_result_t (*blending_fn)(duss_disp_instance_t *, duss_disp_plane_id_
                                      struct duss_plane_blending_s *);
 typedef duss_result_t (*mem_map_fn)(duss_hal_mem_handle_t, void **);
 typedef duss_result_t (*mem_sync_fn)(duss_hal_mem_handle_t, uint32_t);
+typedef duss_result_t (*phys_fn)(duss_hal_mem_handle_t, void **);
 typedef duss_result_t (*push_frame_fn)(duss_disp_instance_t *, duss_disp_plane_id_t,
                                        struct duss_frame_buffer_s *);
 
@@ -93,8 +96,15 @@ typedef duss_result_t (*push_frame_fn)(duss_disp_instance_t *, duss_disp_plane_i
 #define FB_BYTES (FB_W * FB_H * 4) /* 0x473100 */
 #define PLANE_ID 6
 #define VOFFSET 575 /* value msp-osd uses for the injected plane */
-#define ANALOG_VIEW_SECONDS 90
+#define ANALOG_VIEW_SECONDS 45
 #define IMAGE_PATH "/blackbox/analog_view.pgm"
+#define MODE_PATH "/blackbox/analog_view.cfg" /* "rgba" (default), "nv12" or "y8" */
+#define YUV_W 720
+#define YUV_H 576
+#define YUV_STRIDE 768 /* 128-aligned, as test_disp expects for streams */
+
+enum { MODE_RGBA, MODE_NV12, MODE_Y8 };
+static const char *mode_name[] = {"rgba", "nv12", "y8"};
 #define LOG_PATH "/blackbox/analog_view.log"
 
 static void *g_hal;
@@ -201,14 +211,48 @@ static void draw_grey(uint8_t *fb, const uint8_t *img, int w, int h)
     }
 }
 
-static void draw_pattern(uint8_t *fb)
+
+static int read_mode(void)
 {
-    static uint8_t img[576][720];
+    char s[16] = {0};
+    FILE *f = fopen(MODE_PATH, "r");
+    if (f) {
+        if (fscanf(f, "%15s", s) != 1)
+            s[0] = 0;
+        fclose(f);
+    }
+    if (!strcmp(s, "nv12"))
+        return MODE_NV12;
+    if (!strcmp(s, "y8"))
+        return MODE_Y8;
+    return MODE_RGBA;
+}
+
+/* Grey picture resampled to YUV_W x YUV_H into a luma plane; NV12 also gets neutral chroma. */
+static void draw_luma(uint8_t *buf, const uint8_t *img, int w, int h, int nv12)
+{
     int x, y;
+    for (y = 0; y < YUV_H; y++) {
+        const uint8_t *src = img + (size_t)(y * h / YUV_H) * w;
+        for (x = 0; x < YUV_W; x++)
+            buf[y * YUV_STRIDE + x] = src[x * w / YUV_W];
+    }
+    if (nv12)
+        memset(buf + YUV_STRIDE * YUV_H, 128, YUV_STRIDE * YUV_H / 2);
+}
+
+static uint8_t *make_pattern(int *w, int *h)
+{
+    uint8_t *img = malloc(720 * 576);
+    int x, y;
+    if (!img)
+        return NULL;
     for (y = 0; y < 576; y++)
         for (x = 0; x < 720; x++)
-            img[y][x] = y < 288 ? (uint8_t)(x / 90 * 255 / 7) : ((x / 40 + y / 40) & 1) ? 255 : 0;
-    draw_grey(fb, &img[0][0], 720, 576);
+            img[y * 720 + x] = y < 288 ? (uint8_t)(x / 90 * 255 / 7) : ((x / 40 + y / 40) & 1) ? 255 : 0;
+    *w = 720;
+    *h = 576;
+    return img;
 }
 
 /* ---- display thread ---- */
@@ -221,8 +265,9 @@ static void *view_thread(void *arg)
     void *va[2];
     duss_disp_plane_id_t plane = PLANE_ID;
     char dev[PROP_VALUE_MAX] = {0};
-    int v2, i, w = 0, h = 0, waited = 0;
+    int v2, i, w = 0, h = 0, waited = 0, mode, yuv;
     uint8_t *img;
+    phys_fn get_phys = (phys_fn)hal_sym("duss_hal_mem_get_phys_addr");
     blending_fn set_blending = (blending_fn)hal_sym("duss_hal_display_plane_blending_set");
     mem_map_fn mem_map = (mem_map_fn)hal_sym("duss_hal_mem_map");
     mem_sync_fn mem_sync = (mem_sync_fn)hal_sym("duss_hal_mem_sync");
@@ -260,40 +305,74 @@ static void *view_thread(void *arg)
         logf_("analog_view: blending failed");
         return NULL;
     }
+    mode = read_mode();
+    yuv = mode != MODE_RGBA;
+    if (yuv) {
+        /* 720x576 picture centred in the 1440x810 window, no scaling. */
+        pb.hoffset = (FB_W - YUV_W) / 2;
+        pb.voffset = VOFFSET + (FB_H - YUV_H) / 2;
+        if (set_blending(g_disp, plane, &pb)) {
+            logf_("analog_view: blending (yuv window) failed");
+            return NULL;
+        }
+    }
     for (i = 0; i < 2; i++) {
+        void *pa = NULL;
         if (duss_hal_mem_alloc(g_ion, &mem[i], FB_BYTES, 0x400, 0, 0x17) || mem_map(mem[i], &va[i])) {
             logf_("analog_view: ion buffer %d failed", i);
             return NULL;
         }
+        if (get_phys)
+            get_phys(mem[i], &pa);
+        logf_("analog_view: ion buffer %d virt %p phys %p", i, va[i], pa);
         memset(&fb[i], 0, sizeof(fb[i]));
         fb[i].buffer = mem[i];
-        fb[i].pixel_format = v2 ? PIXFMT_RGBA8888_GOGGLES_V2 : PIXFMT_RGBA8888;
         fb[i].frame_id = (uint32_t)i;
-        fb[i].width = FB_W;
-        fb[i].height = FB_H;
-        fb[i].plane_count = 1;
-        fb[i].planes[0].bytes_per_line = FB_W * 4;
-        fb[i].planes[0].plane_height = FB_H;
-        fb[i].planes[0].bytes_written = FB_BYTES;
+        if (!yuv) {
+            fb[i].pixel_format = v2 ? PIXFMT_RGBA8888_GOGGLES_V2 : PIXFMT_RGBA8888;
+            fb[i].width = FB_W;
+            fb[i].height = FB_H;
+            fb[i].plane_count = 1;
+            fb[i].planes[0].bytes_per_line = FB_W * 4;
+            fb[i].planes[0].plane_height = FB_H;
+            fb[i].planes[0].bytes_written = FB_BYTES;
+        } else {
+            fb[i].pixel_format = mode == MODE_NV12 ? PIXFMT_YUV8_SP420 : PIXFMT_SINGLE_PLANE_8BIT;
+            fb[i].width = YUV_W;
+            fb[i].height = YUV_H;
+            fb[i].planes[0].bytes_per_line = YUV_STRIDE;
+            fb[i].planes[0].plane_height = YUV_H;
+            fb[i].planes[0].bytes_written = YUV_STRIDE * YUV_H;
+            fb[i].plane_count = 1;
+            if (mode == MODE_NV12) {
+                fb[i].planes[1].bytes_per_line = YUV_STRIDE;
+                fb[i].planes[1].offset = YUV_STRIDE * YUV_H;
+                fb[i].planes[1].plane_height = YUV_H / 2;
+                fb[i].planes[1].bytes_written = YUV_STRIDE * YUV_H / 2;
+                fb[i].plane_count = 2;
+            }
+        }
     }
 
     img = read_pgm(IMAGE_PATH, &w, &h);
-    if (img) {
-        draw_grey(va[1], img, w, h);
-        logf_("analog_view: showing %s (%dx%d)", IMAGE_PATH, w, h);
-        free(img);
-    } else {
-        draw_pattern(va[1]);
-        logf_("analog_view: %s not found, showing test pattern", IMAGE_PATH);
+    if (!img) {
+        img = make_pattern(&w, &h);
+        logf_("analog_view: %s not found, using test pattern", IMAGE_PATH);
     }
+    if (yuv)
+        draw_luma(va[1], img, w, h, mode == MODE_NV12);
+    else
+        draw_grey(va[1], img, w, h);
+    logf_("analog_view: mode %s, picture %dx%d", mode_name[mode], w, h);
+    free(img);
+
     memcpy(va[0], va[1], FB_BYTES);
     mem_sync(mem[0], 1);
     logf_("analog_view: push_frame -> %d", push(g_disp, plane, &fb[0]));
 
     sleep(ANALOG_VIEW_SECONDS);
-    memset(va[0], 0xFF, FB_BYTES); /* back to transparent, plane stays acquired */
-    mem_sync(mem[0], 1);
-    logf_("analog_view: done, plane transparent");
+    pb.is_enable = 0; /* hide the plane again; it stays acquired */
+    logf_("analog_view: done, plane disabled -> %d", set_blending(g_disp, plane, &pb));
     return NULL;
 }
 

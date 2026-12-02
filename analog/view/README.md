@@ -55,13 +55,37 @@ Para volver a la normalidad (con modloader, msp-osd, etc.):
 adb shell 'kill $(busybox pidof dji_gls_wm150_original); sleep 3; setprop dji.glasses_wm150_service 1'
 ```
 
-Log del mod: `/blackbox/analog_view.log`. La imagen dura `ANALOG_VIEW_SECONDS` (90 s) y después el plano se vuelve transparente.
+Log del mod: `/blackbox/analog_view.log`. La imagen dura `ANALOG_VIEW_SECONDS` (45 s) y después el plano se oculta. Modo de píxel en `/blackbox/analog_view.cfg`: `rgba` (por defecto, 1440 × 810), `nv12` (720 × 576 centrado) o `y8` (no admitido por la pantalla).
 
 **Notas:**
 
 - Arrancando `dji_gls_wm150_original` a mano no se cargan los mods de wtfos (msp-osd, low‑band). Para uso normal habría que empaquetarlo para modloader y comprobar que convive con msp-osd, que intercepta las mismas funciones y usa el mismo id de plano.
 - El canal de vídeo del interfaz se puede seguir con `GlassVideoChnlUIManager::setNextVideoChannel` (1 reproducción, 3 vídeo en directo, 4 AV‑IN, según msp-osd).
 
+## Formatos y memoria (2026‑12‑02, en hardware)
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| El plano extra acepta **NV12** (`DUSS_PIXFMT_YUV8_SP420_YUV` = 2) de 720 × 576, stride 768, sin escalar: la carta se ve más pequeña y centrada | [C] | visto por el usuario, `push_frame` 0 |
+| `DUSS_PIXFMT_SINGLE_PLANE_8BIT` (40000, solo luma) **no se admite** | [C] | `push_frame` −1001 |
+| Los búferes ion del mod están en la memoria física **0x18825000 y 0x18C99000**, las mismas direcciones en dos arranques distintos, fuera de las zonas ion del device tree (0x13F00000–0x17300000, 0x1B300000–0x1B700000) | [C] | log del mod |
+| Esa memoria la lee el motor de pantalla (lado del R7) a partir de la dirección física que le pasa Linux, así que los maestros de bus del lado de la radio llegan a ella | [I] | `push_frame` funciona con esos búferes |
+| Si los DSP de la radio pueden direccionar esa memoria | [?] | mapa de direcciones de los DSP desconocido |
+| **Linux puede mapear la DDR del módem** con `mmap` de `/dev/mem` (solo lectura); `/dev/fmem` no admite `mmap` | [C] | `physmap` sobre 0x0B6DA000 y 0x11A00000, datos iguales a `dd` |
+| Copia desde esa DDR mapeada: **~54 MB/s** (con o sin `O_SYNC`) → 7,7 ms por cuadro de luma 720 × 576, ~19 % de un núcleo a 25 fps | [C] | `physmap ... bench` |
+
+`physmap.c` es la herramienta de esas medidas (solo lectura; usar solo direcciones de las regiones de `sdrs_log`).
+
+## Intercambio de cuadros radio → Linux (diseño)
+
+Opción elegida **[S]**, porque no exige que la radio conozca direcciones de Linux:
+
+1. El receptor en la radio escribe cada cuadro (luma 720 × 576, 8 bits) en un anillo de 2–3 cuadros dentro de **DDR del módem** que controle su propio firmware. Delante va una cabecera con magic, ancho, alto, stride, contador de secuencia por cuadro y cuadro listo.
+2. El mod de Linux mapea esa zona con `/dev/mem`, sondea el contador (p. ej. cada 5 ms) y copia la luma del último cuadro completo al plano Y del búfer **NV12** que se muestra. La crominancia es fija a 128 y el `push_frame` se hace una sola vez.
+3. Coste en Linux medido: ~8 ms por cuadro de copia.
+
+Pendiente **[?]**: qué dirección de la DDR del módem usará el firmware propio de la radio para ese anillo. Debe ser una zona que el firmware de serie no use, o que el firmware propio reserve. La convención (dirección fija y formato de cabecera) se fija cuando exista el código de la radio.
+
 ## Siguiente paso
 
-Conectarlo con el receptor: el código de la radio dejaría cada cuadro en memoria compartida y este mod lo copiaría al plano. **[?]** Qué región de memoria pueden ver a la vez la radio y Linux.
+Conectarlo con el receptor siguiendo el diseño de arriba en cuanto haya código de radio que escriba cuadros.
