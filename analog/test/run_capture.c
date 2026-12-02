@@ -56,6 +56,8 @@ int main(int argc, char **argv)
     analog_rx_default_config(&cfg);
     cfg.invert = invert;
     cfg.auto_polarity = 0; /* report the polarity asked for */
+    if (getenv("NONOTCH"))
+        cfg.chroma_notch = 0;
     cfg.standard = (argc > 4 && !strcmp(argv[4], "pal")) ? CVBS_PAL : CVBS_NTSC;
     if (analog_rx_init(&rx, &cfg) != 0) {
         fprintf(stderr, "init failed\n");
@@ -79,6 +81,7 @@ int main(int argc, char **argv)
         printf("samples %d, invert %d, %s\n", n, invert, cfg.standard == CVBS_PAL ? "PAL" : "NTSC");
         printf("locked %d, lines rendered %u, coasted %u, lock losses %u\n", rx.cvbs.locked,
                rx.cvbs.lines_rendered, rx.cvbs.coasted_lines, rx.cvbs.lock_losses);
+        printf("relocks %u\n", rx.cvbs.relocks);
         printf("levels: tip %d blank %d (valid %d)\n", rx.cvbs.tip, rx.cvbs.blank,
                rx.cvbs.levels_valid);
         printf("tracked line length %.2f input samples -> fs %.3f MHz if NTSC, %.3f MHz if PAL\n",

@@ -23,6 +23,7 @@ typedef struct {
     int decim;               /* decimation after the discriminator; default 2 */
     int invert;              /* initial FM polarity: 1 if the transmitter's polarity is inverted */
     int auto_polarity;       /* flip polarity when no frame is decoded for a while (default 1) */
+    int chroma_notch;        /* remove the colour subcarrier from the luma (default 1) */
     cvbs_standard_t standard;
     cvbs_frame_cb on_frame;  /* called once per complete interlaced frame */
     void *user;
@@ -35,6 +36,8 @@ typedef struct {
     uint32_t polarity_flips;
     fm_demod_t fm;
     fir_decim_t fir;
+    int32_t notch_c_q15;   /* colour-subcarrier notch: y = (x + c*x1 + x2) / (2 + c), c = 2*cos(w) */
+    int16_t notch_x1, notch_x2;
     cvbs_decoder_t cvbs;
     int16_t scratch_demod[ANALOG_RX_BLOCK_MAX];
     int16_t scratch_video[ANALOG_RX_BLOCK_MAX];

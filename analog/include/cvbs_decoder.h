@@ -87,6 +87,7 @@ typedef struct {
     uint32_t lines_rendered;
     uint32_t coasted_lines;
     uint32_t lock_losses;
+    uint32_t relocks;      /* re-locks to a shifted line phase (capture glitches) */
     uint32_t bad_fields;
 } cvbs_decoder_t;
 

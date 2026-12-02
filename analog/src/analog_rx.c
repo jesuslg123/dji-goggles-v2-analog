@@ -6,6 +6,7 @@ void analog_rx_default_config(analog_rx_config_t *cfg)
     cfg->decim = 2;
     cfg->invert = 0;
     cfg->auto_polarity = 1;
+    cfg->chroma_notch = 1;
     cfg->standard = CVBS_PAL;
     cfg->on_frame = 0;
     cfg->user = 0;
@@ -19,6 +20,16 @@ int analog_rx_init(analog_rx_t *rx, const analog_rx_config_t *cfg)
     rx->samples_without_frame = 0;
     rx->last_frames = 0;
     rx->polarity_flips = 0;
+    rx->notch_x1 = rx->notch_x2 = 0;
+    /*
+     * Zeros at the colour subcarrier (NTSC 3.579545 MHz, PAL 4.433619 MHz) at the video rate
+     * fs_in/decim: c = 2*cos(2*pi*f/fs_v), Q15. At 15.36 MHz: NTSC 0.2 (6.6e3), PAL -0.484 (-15.9e3).
+     */
+    rx->notch_c_q15 = 0;
+    if (cfg->chroma_notch) {
+        int32_t fs_v = cfg->fs_in_hz / cfg->decim;
+        rx->notch_c_q15 = fs_v == 15360000 ? (cfg->standard == CVBS_NTSC ? 6554 : -15860) : 0;
+    }
     fm_demod_init(&rx->fm, cfg->invert);
     /* Default taps assume fs_in = 30.72 MHz; regenerate with tools/gen_taps.py otherwise. */
     if (fir_decim_init(&rx->fir, 0, 0, cfg->decim) != 0)
@@ -35,6 +46,17 @@ void analog_rx_process(analog_rx_t *rx, const int16_t *iq, int n)
         n = ANALOG_RX_BLOCK_MAX;
     fm_demod_process_fast(&rx->fm, iq, rx->scratch_demod, n);
     m = fir_decim_process(&rx->fir, rx->scratch_demod, n, rx->scratch_video);
+    if (rx->notch_c_q15) {
+        int k;
+        int32_t gain = 2 * 32768 + rx->notch_c_q15; /* DC gain of 1 + c z^-1 + z^-2, Q15 */
+        for (k = 0; k < m; k++) {
+            int32_t x = rx->scratch_video[k];
+            int32_t y = (int32_t)(((int64_t)(x + rx->notch_x2) * 32768 + (int64_t)rx->notch_c_q15 * rx->notch_x1) / gain);
+            rx->notch_x2 = rx->notch_x1;
+            rx->notch_x1 = (int16_t)x;
+            rx->scratch_video[k] = (int16_t)y;
+        }
+    }
     cvbs_decoder_process(&rx->cvbs, rx->scratch_video, m);
 
     /*

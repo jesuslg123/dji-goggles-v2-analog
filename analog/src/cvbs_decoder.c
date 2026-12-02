@@ -250,8 +250,31 @@ static void on_rise(cvbs_decoder_t *d, uint32_t fall_q8, int32_t width)
 {
     if (width >= d->hsync_min && width <= d->hsync_max) {
         if (d->locked) {
-            if (fall_q8 == d->line_q8)
+            if (fall_q8 == d->line_q8) {
                 d->cur_is_hsync = 1;
+                d->cand_cnt = 0;
+                return;
+            }
+            /*
+             * A line sync outside the flywheel window. A real capture has phase jumps (about 12.9 us
+             * of the stream missing at a few places), after which every sync falls outside the window
+             * and the flywheel would only coast. Two such syncs one line apart re-lock to the new phase.
+             */
+            if (iabs32((int32_t)(fall_q8 - d->pred_q8)) > d->win_q8) {
+                if (d->cand_cnt > 0 &&
+                    iabs32((int32_t)(fall_q8 - d->cand_q8) - d->line_nom_q8) <= d->win_q8)
+                    d->cand_cnt++;
+                else
+                    d->cand_cnt = 1;
+                d->cand_q8 = fall_q8;
+                if (d->cand_cnt >= 2) {
+                    line_start(d, fall_q8, 0);
+                    d->coast_cnt = 0;
+                    d->cur_is_hsync = 1;
+                    d->cand_cnt = 0;
+                    d->relocks++;
+                }
+            }
             return;
         }
         /* Acquisition: look for LOCK_EDGES hsyncs spaced one line apart. */
