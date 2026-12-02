@@ -100,7 +100,7 @@ Todo está detallado en `hal/pigeon_hal.h`. Resumen:
 1. **[?] Entrada IQ:** dirección y formato del búfer del DFE, señal de bloque listo (DMA o interrupción), frecuencia de muestreo real. Búsqueda en curso con [`probe/`](probe/README.md): volcados de memoria de los DSP por `/dev/fmem` y un clasificador de búferes IQ.
 2. **[?] Sintonía RF:** cómo el X1643 de serie programa el sintetizador (comandos SPI/I2C temporizados por la TPU), o si se puede dejar el X1643 de serie sintonizando y haciendo AGC mientras otro núcleo demodula.
 3. **[?] Ganancia:** tabla de AGC y cómo fijar un índice. **[S]** Para una primera prueba a corta distancia puede bastar una ganancia fija.
-4. **[?] Salida de imagen:** solo el R7 controla las pantallas **[I]**. Hace falta un canal ICC o memoria compartida y código en el R7 para mostrar el cuadro. El R7 también va firmado.
+4. **Salida de imagen.** **[C]** Linux ya tiene una API para empujar cuadros al servicio de pantalla del R7: `duss_hal_display_*` en `libduml_hal.so` (reservar plano, fijar fuente, `push_frame`, callbacks de ciclo de cuadro, memoria ion), sobre los canales `dmi_display_tx/rx`. **[C]** `bin/test_disp` la usa para mostrar cuadros leídos de un fichero (YUV420/422, ARGB). **[I]** Camino sin código en el R7: el DSP deja la luma en DDR compartida y una app de Linux la envuelve como YUV420 (crominancia 128) y la empuja a un plano de vídeo. **[?]** Valores de `pixfmt`, identificadores de plano y qué región ion puede alcanzar el DSP.
 5. **[?] Arranque:** qué núcleo carga los DSP, qué formato de imagen espera y qué mensaje de configuración inicial espera cada XC4500 (`DSP[%d] recv cpu cfg msg` **[C]**).
 6. **[?] Toolchain:** compilador y enlazador de CEVA, mapa de memoria del DSP.
 

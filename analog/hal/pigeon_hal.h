@@ -74,8 +74,16 @@ int hal_rf_set_gain_index(int index);
  *       R7-side code to display it (the R7 RTOS is signed as well).
  *   [C] The device tree declares AP<->R7 display channels: "dmi_display_tx"
  *       (ICC ap0-ap1-8.0) and "dmi_display_rx" (ap1-ap0-8.0), type "high speed raw type2".
- *   [S] If dmi_display_tx lets Linux push frames to the R7 display path, the DSP would
- *       not need R7 code: DSP -> shared DDR -> Linux -> dmi_display_tx. Unverified.
+ *   [C] Linux already has a frame-push API to the display service on the R7:
+ *       libduml_hal.so duss_hal_display_{open,aquire_plane,plane_src_set,push_frame,
+ *       register_frame_cycle_callback,...} + duss_hal_attach_ion_mem, carried over the
+ *       dmi_display_tx/rx ICC channels ("DISPSRVE: fail to push frame vop %d, plane %d").
+ *   [C] bin/test_disp uses it to stream frames from a file to a plane
+ *       ("datapath: %s, plane_id: %d, pixfmt: %d, w: %d, h: %d"), with YUV420/422 and ARGB
+ *       patterns and ion frame buffers.
+ *   [I] Output path without R7 code: DSP writes luma into shared DDR (ion) -> a Linux app
+ *       wraps it as YUV420 (chroma = 128) and calls duss_hal_display_push_frame on a video
+ *       plane. [?] pixfmt enum values, plane ids, ion region the DSP can reach.
  */
 int hal_frame_out(const uint8_t *luma, int width, int height);
 
