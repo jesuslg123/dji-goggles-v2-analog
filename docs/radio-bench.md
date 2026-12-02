@@ -52,25 +52,71 @@ Los estados «sin enlace» y «con enlace» salen de los volcados de `FFFC0000` 
 
 ## 5. Lo que el banco tiene que establecer
 
-1. **Unidades y calibración de `RSSI`/`Noise`/`RSRP`.** Con enlace `RSSI0 − Noise0 = 12` frente a `fSINR 11`, lo que sugiere ~1 dB por unidad **[I]**. Pero los valores absolutos (−1835, −1847) y el salto a −8689 con ganancia 60 no tienen interpretación **[?]**. Hace falta una fuente de potencia conocida.
-2. **Ganancia ↔ potencia de entrada.** Índice 20–21 con enlace, 60 con solo ruido, −10 en modo estrecho **[C]**; la curva completa **[?]**.
-3. **Banda pasante y desplazamiento real.** Filtro de ~19 MHz sin enlace **[C]**; dónde cae una señal respecto a la frecuencia nominal con la radio fija **[?]**. Las pruebas con VTX se hicieron sin saber la frecuencia real de la radio (el log estaba congelado).
-4. **Salto 5745/5839:** orden y tiempo de permanencia **[?]**.
-5. **Estado del CP durante la búsqueda:** ¿pasa a `7` «búsqueda»? Sin enlace vimos `0` **[?]**.
-6. **Contador `0x111E`:** ¿latido o contador de eventos? **[?]**.
+1. **Unidades y calibración de `RSSI`/`Noise`/`RSRP`.** Con enlace `RSSI0 − Noise0 = 12` frente a `fSINR 11`, lo que sugiere ~1 dB por unidad **[I]**. Pero los valores absolutos (−1835, −1847) y el salto a −8689 con ganancia 60 no tienen interpretación **[?]**. Necesita una fuente de potencia absoluta conocida: **con un solo VTX no se puede**.
+2. **Ganancia ↔ potencia de entrada.** Índice 20–21 con enlace, 60 con solo ruido, −10 en modo estrecho **[C]**. La curva en dB absolutos necesita fuente calibrada; la **relativa** sí se puede sacar con los pasos de potencia del VTX (prueba P2).
+3. **Banda pasante y desplazamiento real.** Filtro de ~19 MHz sin enlace **[C]**. Dónde cae una señal respecto a la frecuencia nominal **[?]**: se mide moviendo el VTX por sus canales (prueba P3).
+4. **Salto 5745/5839:** orden y tiempo de permanencia **[?]** (prueba P0).
+5. **Estado del CP durante la búsqueda:** ¿pasa a `7` «búsqueda»? Sin enlace vimos `0` **[?]** (prueba P0).
+6. **Contador `0x111E`:** ¿latido o contador de eventos? **[?]** (prueba P1).
 7. **Informe de intensidad por canal:** si funciona sin enlace y qué escala usa **[?]**.
+8. **Qué configuración RF está activa en cada captura.** Los registros de `F8000000` son un anillo de configuraciones por salto (hasta 10 entradas); no sabemos cuál es la activa **[?]**. Por eso, en estados de salto, la frecuencia y la ganancia de una captura se deducen por la posición de la señal, no de los registros.
 
-## 6. Pruebas propuestas (solo recepción, por cable o con atenuación)
+**Clasificador del búfer IQ [C].** `benchsum.py` compara el espectro de los primeros 16 KB del búfer con un volcado de solo ruido. En 45 volcados del bucle de pérdida de enlace salieron tres clases sin solapes:
 
-| Prueba | Montaje | Qué se registra | Responde a |
+| Clase | Bandas de los bordes sobre el ruido | RMS | Qué es |
 |---|---|---|---|
-| **A. Línea base sin enlace** | Vista apagada, 10 min | `FFFC0000` + `F8000000` + log cada 1 s | §5.4, §5.5 |
-| **B. Línea base con enlace** | Vista enlazada y quieta, 10 min | lo mismo | referencia de SINR/MCS/ganancia |
-| **C. Barrido de atenuación** | Atenuadores calibrados entre la Vista y las gafas, pasos de 3 dB | ganancia, `fSINR`, `RSSI`, `Noise`, `DlMCS`, `dschErr` por paso | §5.1, §5.2 |
-| **D. Interferente co‑canal** | VTX analógico con atenuadores calibrados | lo mismo + estado CP | cuánto interferente degrada el enlace |
-| **E. Latido** | cualquier estado, 30 s | `0x111E` leído a 10 Hz | §5.6 y el test de serie |
+| Muestras del frontal | −1 a +8 dB | 22–119 | Se ven los flancos del filtro de canal |
+| Datos procesados | +70 a +74 dB | 988–1484 | Espectro plano sin flancos (la Vista buscando, o enlace) |
+| Modo estrecho (1,4 MHz) | ≈ 0 dB, centro −35 dB | 3 | Modo de 1,4 MHz (1920 kHz en los registros) |
 
-Hace falta instrumentación con nivel conocido (atenuadores calibrados o generador). Para todas, ampliar `iqloop.sh` para volcar también `FFFC0000:16` en cada paso (16 KB, coste despreciable): hoy solo vuelca `F8000000` y `FAD40000`, por lo que el estado del CP no aparece en la línea temporal.
+Solo la primera clase sirve para medir el VTX.
+
+## 6. Banco con un solo VTX analógico (solo recepción)
+
+**Qué da un VTX:** pasos de **frecuencia** (su tabla de canales, nominal; el error real del VTX es **[?]**, probablemente de unos MHz), pasos **relativos** de potencia (sus niveles: 25 → 200 mW son 9 dB si la salida real sigue la tabla, **[S]**) y la **distancia** (duplicarla ≈ −6 dB en espacio libre; en interior hay multitrayecto, **[S]**). **Qué no da:** nivel absoluto. Las medidas serán relativas.
+
+**Montaje común:** gafas en modo normal, **Vista apagada** (salvo P4), VTX en un dron fijo a 1–2 m con la misma orientación de antena en todas las pruebas, **nunca encender el VTX sin antena**. Cambiar canal y potencia desde el OSD de Betaflight, como en uso normal.
+
+| Prueba | VTX | Qué se hace | Qué se obtiene |
+|---|---|---|---|
+| **P0. Línea base** | apagado | `iqloop.sh 300 2` (~12 min) | Ruido de referencia del frontal en cada frecuencia de búsqueda (`--ref` del resto), orden y permanencia del salto 5745/5839, estado del CP en búsqueda |
+| **P1. Latido** | apagado (y con la Vista enlazada si se puede) | leer `0x111E` a 10 Hz durante 30 s | Si el contador es un latido y si el test de serie fallaría sin enlace |
+| **P2. Umbral y ganancia relativa** | canal más cercano a una frecuencia de búsqueda (F6 5840 para 5839, A7 5745 para 5745) | subir la potencia paso a paso desde la mínima; en cada paso `iqloop.sh 20 2` | A qué paso la radio pasa a modo estrecho o a datos procesados; si el exceso espectral crece ~ como los pasos de potencia (**linealidad relativa**) |
+| **P3. Banda pasante** | con una potencia **por debajo** del umbral de P2 | recorrer los canales a ±20 MHz de cada frecuencia de búsqueda; `iqloop.sh 10 2` en cada uno | Forma del filtro (cuánto cae hacia ±9,5 MHz), y dónde cae la señal frente a la frecuencia nominal |
+| **P4. Interferente (opcional)** | en el canal de la Vista enlazada | subir la potencia paso a paso con la Vista enlazada y quieta; `iqloop.sh 10 2` | `fSINR`, `DlMCS` y `dschErr` frente al paso de potencia |
+
+Canales estándar cercanos a cada frecuencia de búsqueda (tablas A/B/F/R, MHz nominales):
+
+- Alrededor de **5745**: 5725 (A8), 5732 (R3), 5733 (B1), 5740 (F1), **5745 (A7)**, 5752 (B2), 5760 (F2), 5765 (A6), 5769 (R4), 5771 (B3).
+- Alrededor de **5839**: 5820 (F5), 5825 (A3), 5828 (B6), **5840 (F6)**, 5843 (R6), 5845 (A2), 5847 (B7), 5860 (F7).
+
+Para saber a qué frecuencia de búsqueda corresponde una captura, usar la posición del exceso en `benchsum.py` (un canal a +7 MHz de 5745 cae en la banda 11; pasados ±11 MHz el filtro rechaza ≥ 55 dB y ya no se ve, **[C]** por el espectro del ruido), no los registros (§5.8).
+
+Comandos (sustituir `SERIAL` por el de las gafas; hay otro dispositivo con ADB):
+
+```bash
+adb -s SERIAL push analog/probe/iqloop.sh /blackbox/iqloop.sh
+```
+
+```bash
+adb -s SERIAL shell 'sh /blackbox/iqloop.sh 20 2 /blackbox/iq_p2_paso3'
+```
+
+```bash
+adb -s SERIAL pull /blackbox/iq_p2_paso3 analog/probe/captures/p2_paso3
+```
+
+```bash
+python3 analog/probe/benchsum.py analog/probe/captures/p2_paso3 --ref analog/probe/captures/p0/t100_FAD40000.bin
+```
+
+Latido (P1), con el resumen del contador:
+
+```bash
+adb -s SERIAL shell 'i=0; while [ $i -lt 300 ]; do busybox devmem 0xFFFC111E 8; usleep 100000; i=$((i+1)); done' | tr -d '\r' | sort | uniq -c
+```
+
+Cada iteración vuelca ~0,6 MB y tarda ~2,5 s, así que un paso de 20 iteraciones son ~50 s y 12 MB. Borrar los directorios de `/blackbox` al terminar cada prueba.
 
 ## 7. Reglas
 
