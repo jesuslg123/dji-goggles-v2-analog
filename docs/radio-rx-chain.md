@@ -333,7 +333,19 @@ Motivación: un vídeo del usuario muestra otras gafas (modelo no identificable 
 | **`0x609`**: carga u16 = nf; lo clasifica en banda 0–5 con la tabla de `0x1018592c`, guarda nf y banda en globales y llama a `0x100417e0(ctx, banda)` (o a `0x1003450c` si está fuera de rango). **No comprueba `ctx[1]`** | [C] | `0x10034f9c–0x100350d4` |
 | `0x100417e0(ctx, banda)` **no sintoniza**: envía un mensaje de tipo 16 (28 bytes) con un único dato, `1 << banda` (máscara de bandas) | [C] | `0x100417e0–0x1004187c` |
 | `0x609` es una **medida por banda** (RSSI u ocupación) de fábrica: activa la banda, espera a recibir 4 resultados de esa banda (`0x1003449c`) y responde con un informe de 137 bytes (`0x1003450c`), tras lo cual borra la banda pedida | [I] | flujo de `0x1003449c`, `0x100346f0`, `0x1003450c` |
-| Ninguno de los tipos AMT estudiados (`0x609`, `0x60C`) sirve para dejar **las gafas** sintonizadas en una frecuencia arbitraria | [I] | `0x60C` exige `ctx[1] == 0`; `0x609` solo usa máscara de bandas |
+| `0x609` y `0x60C` no sirven para dejar **las gafas** sintonizadas en una frecuencia arbitraria | [I] | `0x60C` exige `ctx[1] == 0`; `0x609` solo usa máscara de bandas |
+| **Resto de tipos AMT** (resumen de `0x10034bf4–0x10034f9c`, `0x100350d8–0x10035150`, `0x100353a4–0x10035444`): | | |
+| `0x602`: entra o sale del modo AMT (`u16 +0 == 1` → estado AMT vía `0x1005cc6c(3)` / `0x1005d2d4(ctx, 6)`); según `u16 +2`, llama a `0x10034260` o `0x10033fd8` con `u16 +4`, `u16 +6`; responde `0x652` | [C] instrucciones / [I] significado | |
+| `0x603`, `0x604`: construyen y envían mensajes internos (`0x1003488c`, `0x10034930`) | [C] | |
+| **`0x605`**: pasa los 12 bytes de la carga a `0x1005cd8c`, que los envía a la capa física como **mensaje interno de tipo 24** (36 bytes); el log imprime `u16 +2` y `u16 +4`; responde `0x655`. **No comprueba `ctx[1]`** | [C] | `0x10034dd8–0x10034e10`, `0x1005cd8c` |
+| `0x606`: guarda dos u32 de la carga en `ctx+100/104/112` (`ctx+0x70` es la semilla de la lista de saltos) y llama a `0x10039e80`, `0x10039e70`, `0x10041290` | [C] / [S] identificadores de emparejamiento | |
+| **`0x607`**: carga `u8 canal`, `u8 banda` (canal ≤ 13 si banda 0, ≤ 28 si banda 1); cancela temporizadores y llama a `0x1005ce40(ctx, banda, canal)`: `nf = base[banda] + canal × paso[banda]`, `ctx+0x7c = nf`, `ctx+0x7e = bw(banda+1)`. En la unidad de aire sintoniza directamente; **en las gafas** espera 2 s y envía el mensaje de tipo 24 con `{0, nf, bw, 0x7FFF, 1, 0x7FFF}`. No rechaza en las gafas | [C] | `0x10034ea8–0x10034f20`, `0x1005ce40–0x1005cfd8` |
+| Formato de la carga de `0x605` = 6 × u16 `{0, nf, índice_bw, 0x7FFF, 1, 0x7FFF}` (el mismo que construye `0x607` en las gafas) | [I] | analogía con `0x607` |
+| Valores iniciales de `base`/`paso` (`0x10185900`): `911, 906` / `20, 10`; no encajan con nf de 5,8 GHz. Cerca hay listas que parecen de canales: `2081…2361` (paso 40), `1009…1064`, `2545, 2652, 2601, 2641, 2561` | [C] valores / [?] significado | quizá se sobrescriben en ejecución |
+| `0x608`: consulta de estado (`0x1005d314`, `0x100343e8`) | [I] | |
+| `0x60A`/`0x60B`/`0x60D`: llamadas internas y cambio de modos de fábrica (`0x60D` con valores 16, 17, 8, 0 → `0x1005d608` / `0x1005d584`) | [C] instrucciones / [I] significado | |
+| Qué hace el X1643 con el mensaje de tipo 24 y qué son `0x7FFF` y `1`: **desconocido; podrían ser parámetros de transmisión** | [?] | |
+| **`0x605` (o `0x607`) es el mejor candidato para fijar la frecuencia de recepción de las gafas** | [S] | Probarlo exigiría enviar comandos AMT a la radio (entrar con `0x602`, luego `0x605`) y comprobar con los registros RF. No se ha enviado nada. Antes habría que asegurar que no activa transmisión |
 | Tabla de bandas `0x1018592c` (entradas inicio, paso, número, fin): 2,4 GHz nf 1001–1083; 5 GHz nf 2084–2183, 2184–2283, … hasta 2738 | [C] valores | |
 | En 2,4 GHz nf = MHz − 1400 (1001–1083 → 2401–2483 MHz); en 5 GHz nf = MHz − 3186 (2084–2738 → 5270–5924 MHz) | [I] 2,4 GHz / [C] 5 GHz | |
 | **Trama AMT en Linux** (`dji_hdvt_gnd`, Thumb): el mensaje que llega del PC lleva en `+20` una cabecera AMT: u16 magic = **`0x4D54`** ("TM"), u16 `amt_id`, u32 `payload_len`, y luego la carga | [C] | `0xa352–0xa3f0`: `ldrh r2,[r1,#20]; cmp r2,#0x4D54`; `ldrh r0,[r5,#22]`; `ldr [r5,#24]` |
@@ -373,5 +385,6 @@ Detalle en `analog/README.md`.
 - [ ] Comprobar si `dmi_display_tx` permite a Linux enviar imágenes a las pantallas.
 - [x] Formato de `DJI_MSG_AMT_EU_TEST_REQ` (tipo `0x60C`, 8 × u16; las gafas lo rechazarían) y de `0x609` (nf → banda), sección 6.6.
 - [x] `0x100417e0` (no sintoniza: máscara de bandas) y trama AMT de Linux (magic `0x4D54`, `amt_id` `0x600`–`0x64F` reenviados al procesador de radio), sección 6.6.
-- [ ] Revisar los tipos AMT `0x602`–`0x608`, `0x60A`, `0x60B`, `0x60D` por si alguno fija frecuencia en las gafas. Nunca usar `forse_tx`.
+- [x] Revisar los tipos AMT restantes: candidatos `0x605`/`0x607` (mensaje interno de tipo 24 con nf y ancho de banda, aplicable a las gafas), sección 6.6.
+- [ ] Antes de cualquier prueba activa: averiguar si el mensaje de tipo 24 implica transmisión (campos `0x7FFF`, `1`). Nunca usar `forse_tx`.
 - [ ] Identificar en qué pines del conector llega la entrada AV del ADV7280 en las Goggles V2.
