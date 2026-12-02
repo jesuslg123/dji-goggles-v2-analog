@@ -73,7 +73,7 @@ Solo la primera clase sirve para medir el VTX.
 
 ## 6. Resultados de la línea base (P0) y del latido (P1), 2026‑12‑02
 
-Condiciones: gafas recién arrancadas (uptime 240 s al empezar P0), **VTX y Vista apagados**, gafas quietas. **P0**: 300 volcados cada ~3,15 s (943 s) de `FFFC0000`, `F8000000` y `FAD40000` (un salto de 19,5 s entre los volcados 355 y 356, sin explicar). **P1**: 300 lecturas de `0xFFFC111E` a ~7 Hz durante 43 s. Los volcados crudos (176 MB) están en `analog/probe/captures/p0/`, ignorados por git; el resumen por frecuencia está en [`captures/p0_summary.txt`](../analog/probe/captures/p0_summary.txt) (`benchsum.py captures/p0 --ref-dir captures/p0`).
+Condiciones: gafas recién arrancadas (uptime 240 s al empezar P0), **VTX y Vista apagados**, gafas quietas. **P0**: 300 volcados cada ~3,15 s (943 s) de `FFFC0000`, `F8000000` y `FAD40000` (un salto de 19,5 s entre los volcados 355 y 356, sin explicar). **P1**: 300 lecturas de `0xFFFC111E` a ~7 Hz durante 43 s. Los volcados crudos (176 MiB) están en git comprimidos (`analog/probe/captures/p0.tar.xz.part-*`, 51 MB; cómo extraerlos en [`captures/README.md`](../analog/probe/captures/README.md)); extraídos viven en `captures/p0/`, que git ignora. El resumen por frecuencia está en [`captures/p0_summary.txt`](../analog/probe/captures/p0_summary.txt) (`benchsum.py captures/p0 --ref-dir captures/p0`).
 
 | Hecho | Certeza |
 |---|---|
