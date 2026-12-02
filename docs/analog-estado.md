@@ -57,6 +57,17 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
 
 5. **Si eliges C:** necesito saber cómo cargarías tú una imagen de DSP propia (el `cp.img` va firmado). Sin eso no se puede avanzar en esa vía.
 
+## 3b. Banco con un solo VTX: lo que ya está medido (2026‑12‑02)
+
+Detalle y etiquetas **[C]/[I]/[?]** en `docs/radio-bench.md` §6–7b. Resumen:
+
+- **Confirmado [C]:** el IQ crudo del front-end contiene el canal del VTX en la posición esperada: F1 (5740 MHz) aparece a −5…−6 MHz del LO de 5745 MHz, así que el eje de frecuencias del buffer y la fórmula nf = MHz − 3186 son correctos.
+- **Confirmado [C]:** la radio busca con un ciclo fijo de 3,07 s (5 saltos de 0,33 s alternando 5745/5839 MHz a 20 MHz y 1,4 s en modo estrecho a 5766 MHz). El modo estrecho ocurre sin VTX.
+- **Confirmado [C]:** a 5745 MHz el índice de ganancia baja al acercar el VTX (−45…−40 cerca; 16…21 lejos; 21…27 más lejos), compatible con una AGC. Unidad y curva ganancia↔potencia **[?]** (distancias y mW sin medir).
+- **Confirmado [C]:** con la señal presente (potencia mínima) no aparecieron la cola congelada ni `dsch 1/1` que sí vimos en otra prueba con enlace; esas dos señales no son una prueba de que haya señal, solo de que hay vídeo reconocido.
+- **Pendiente [?]:** potencia absoluta (sin generador ni atenuadores no se puede), causa de los reinicios espontáneos de las gafas, ráfagas a 5839 MHz.
+- **Consecuencia para C [I]:** el receptor propio deberá trabajar sobre el IQ de 20 MHz del LO y centrar el canal con un desplazamiento digital; la AGC de la radio ya mueve la ganancia, así que el DSP de demodulación no debería asumir un nivel fijo.
+
 ## 4. Archivos y herramientas
 
 | Ruta | Qué es |
