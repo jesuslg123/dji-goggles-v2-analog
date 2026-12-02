@@ -6,14 +6,14 @@ CPPFLAGS += -Iinclude -Isrc
 LIB_SRC = src/fm_demod.c src/fir_decim.c src/cvbs_decoder.c src/analog_rx.c
 TEST_SRC = test/test_analog_rx.c test/gen_signal.c
 
-.PHONY: all test probe-test mailbox-test dsp-loop-test clean
+.PHONY: all test probe-test mailbox-test iq-ring-test dsp-loop-test dsp-ring-test clean
 all: build/test_analog_rx build/iq_find build/run_capture
 
 build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h src/fm_tables.h test/gen_signal.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx probe-test mailbox-test dsp-loop-test
+test: build/test_analog_rx probe-test mailbox-test iq-ring-test dsp-loop-test dsp-ring-test
 	./build/test_analog_rx
 
 # Frame mailbox (DSP -> Linux handoff)
@@ -24,6 +24,14 @@ build/test_mailbox: test/test_mailbox.c include/frame_mailbox.h
 mailbox-test: build/test_mailbox
 	./build/test_mailbox
 
+# Follower of the radio IQ ring (include/iq_ring.h) against a simulated 30.72 Msps writer
+build/test_iq_ring: test/test_iq_ring.c include/iq_ring.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_iq_ring.c -lpthread
+
+iq-ring-test: build/test_iq_ring
+	./build/test_iq_ring
+
 # The DSP program (hal/dsp_main.c + hal/pigeon_hal.c) run on the host against a fake radio
 build/test_dsp_loop: $(LIB_SRC) hal/pigeon_hal.c hal/dsp_main.c hal/target_config_hosttest.h hal/pigeon_hal.h test/test_dsp_loop.c test/gen_signal.c include/*.h
 	@mkdir -p build
@@ -31,6 +39,14 @@ build/test_dsp_loop: $(LIB_SRC) hal/pigeon_hal.c hal/dsp_main.c hal/target_confi
 
 dsp-loop-test: build/test_dsp_loop
 	./build/test_dsp_loop
+
+# Everything the DSP runs, in real time, against a simulated radio ring (default HAL path)
+build/test_dsp_ring: $(LIB_SRC) test/test_dsp_ring.c hal/dsp_main.c hal/pigeon_hal.c hal/target_config.h include/*.h test/gen_signal.c
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Ihal -Itest $(CFLAGS) -o $@ $(LIB_SRC) test/test_dsp_ring.c test/gen_signal.c -lm -lpthread
+
+dsp-ring-test: build/test_dsp_ring
+	./build/test_dsp_ring
 
 # IQ finder for memory dumps taken with probe/iq_probe.sh
 build/iq_find: probe/iq_find.c

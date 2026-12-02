@@ -115,16 +115,19 @@ Objetivo: imagen en tiempo real. Lo que sigue está hecho y probado en el Mac; l
 |---|---|---|
 | Receptor (FM, crominancia, CVBS NTSC, re-enganche) | `src/` | **[C]** `make test` |
 | Programa del DSP: bucle IQ → receptor → cuadros | `hal/dsp_main.c` | **[C]** ejecutado entero en el Mac contra una radio falsa (`make dsp-loop-test`: 9 cuadros en 0,3 s = 30 fps, PSNR 36,4 dB con la portadora a −5 MHz) |
-| HAL del DSP | `hal/pigeon_hal.c` | compila con una configuración de prueba; **sin tu configuración, el build se para con un mensaje** (no inventa direcciones) |
-| Valores que solo tú puedes dar | `hal/target_config.h` | plantilla comentada (copiar a `target_config_local.h`) |
+| HAL del DSP | `hal/pigeon_hal.c` | **[C]** en el Mac; sigue el anillo de IQ con `include/iq_ring.h` |
+| Configuración | `hal/target_config.h` | valores por defecto elegidos (marcados [C]/[S]); se pueden sobrescribir con `-DANALOG_TARGET_CONFIG=...` |
 | Buzón de cuadros DSP → Linux | `include/frame_mailbox.h` | **[C]** prueba con hilo escritor y lector, 0 cuadros rotos en 11 ejecuciones (`make mailbox-test`). La primera versión tenía una carrera (2 de 3000 cuadros rotos); la prueba la encontró y se corrigió con el contador `begun` |
 | Visor en las gafas (modo vivo) | `view/analog_view.c` | compila (NDK); **[?]** el modo vivo todavía no probado en las gafas |
 | Radio falsa para probar el visor sin DSP | `view/mailbox_feed.c` | compila para Mac y gafas; **[?]** sin probar en las gafas |
 
-**Qué hay que rellenar en `target_config_local.h` [?]:**
-1. `ANALOG_MAILBOX_BASE`: dirección (vista desde el DSP) de un bloque de 0xCD000 bytes (820 KB) dentro de 0x0B6DA000 (5120 KB), 0x11A00000 (4100 KB) o 0x11F00000 (4096 KB), alineada a 4 KB. Son regiones que `sdrs_log` vuelca; el visor rechaza cualquier otra. No sé si son libres para una imagen propia ni si el DSP las ve en la misma dirección.
-2. `ANALOG_IQ_BASE`, `ANALOG_IQ_BYTES` y `ANALOG_IQ_WAIT(off,len)`: el buffer de IQ visto desde el DSP (Linux lo ve en 0xFAD76780) y cómo esperar al siguiente bloque.
-3. Opcional: `ANALOG_RF_TUNE`, `ANALOG_RF_SET_GAIN`. Por defecto no se envía nada y se supone que el X1643 original sigue sintonizando y con su AGC **[S]**. Ojo: sin enviar nada, la radio sigue con su ciclo de búsqueda (5745/5839 MHz a 20 MHz y 1,4 s en modo estrecho), y solo en 5745/5839 hay señal útil, según §6 de `docs/radio-bench.md`.
+**Valores elegidos por mí en `hal/target_config.h` (nada que rellenar para compilar):**
+1. Buzón de cuadros en **0x11F00000** (4096 KB, 820 KB usados). **[S]** elegido entre las tres regiones que `sdrs_log` vuelca porque es la de tamaño redondo; no sé si el DSP la ve en la misma dirección ni si es libre para una imagen propia **[?]**. El visor rechaza cualquier otra dirección.
+2. Entrada de IQ en **0xFAD76780**, 301184 bytes. El tamaño es **[C]**; que el DSP use la misma dirección es **[S]**.
+3. «Bloque listo»: no se conoce el aviso de la radio **[?]**, así que no se espera a ninguno. `include/iq_ring.h` sigue el buffer por lo que cambia en él: **[C]** medido con `probe/wptr.sh` que, en un salto de 20 MHz, todo el buffer se reescribe en continuo (cada ventana de 4 KB cambia en cada lectura; a 123 MB/s da la vuelta cada 2,4 ms) y que se queda quieto en el modo estrecho. **[C]** en el Mac, contra un escritor simulado a 30,72 Msps: 46,08 millones de muestras leídas en orden, sin saltos (`make iq-ring-test`). **[S]** que el hardware real se comporte igual (por ejemplo, que escriba el buffer entero en orden creciente).
+4. Sintonía y ganancia: no se envía nada **[S]**: el X1643 original sigue sintonizando (5745/5839) y con su AGC.
+
+**Prueba de todo junto, en el Mac y casi en tiempo real [C]:** `make dsp-ring-test` ejecuta `hal/dsp_main.c` y el HAL por defecto contra un hilo que hace de radio (señal NTSC con la portadora a −5 MHz escrita en continuo en un anillo de 301184 bytes): salen cuadros por el buzón con PSNR 36,4 dB y 0 vueltas perdidas. El generador del Mac solo llega a unos 10 Msps (un tercio del tiempo real), así que sale a 5 cuadros por segundo; el tiempo real depende de la velocidad del DSP **[?]**.
 
 **Compilar para el DSP:** necesita el toolchain de CEVA (no lo tengo). Los fuentes ya compilan en modo independiente (`-ffreestanding`, solo enteros, sin memoria dinámica). El programa es `hal/dsp_main.c` + `hal/pigeon_hal.c` + `src/*.c`, con `-DANALOG_TARGET_CONFIG='"target_config_local.h"' -Iinclude -Isrc -Ihal`.
 

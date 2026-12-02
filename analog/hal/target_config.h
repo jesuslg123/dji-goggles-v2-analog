@@ -3,7 +3,9 @@
  * can supply. Copy this file to hal/target_config_local.h, fill the values and build with
  * -DANALOG_TARGET_CONFIG=\"target_config_local.h\" (see analog/README.md, "Cargar en el DSP").
  *
- * Nothing here is guessed: every macro without a default must be defined or the build stops with a message.
+ * The defaults below are the values I chose from what was measured (marked [C] confirmed, [S] assumed); the
+ * parts that depend on the DSP side are the [S] ones: that the DSP sees these physical addresses, and that it may
+ * write the mailbox region.
  */
 #ifndef TARGET_CONFIG_H
 #define TARGET_CONFIG_H
@@ -17,7 +19,9 @@
  *    [?] Whether those regions are free for a custom image (they hold stock debug logs) and whether the
  *        DSP's address for them is the same as Linux's physical address.
  */
-/* #define ANALOG_MAILBOX_BASE ((void *)0x11F00000) */
+#ifndef ANALOG_MAILBOX_BASE
+#define ANALOG_MAILBOX_BASE ((void *)0x11F00000) /* [S] chosen, see above */
+#endif
 
 /*
  * 2. The IQ input (required).
@@ -28,8 +32,11 @@
  *                     uint32_t pointers and evaluates to 0 on success. How the radio signals "block ready"
  *                     is [?]; if the buffer is a ring written by the Rx DFE, poll its write pointer here.
  */
-/* #define ANALOG_IQ_BASE  ((const int16_t *)0xFAD76780) */
-/* #define ANALOG_IQ_BYTES 301184u */
+#ifndef ANALOG_IQ_BASE
+#define ANALOG_IQ_BASE ((const int16_t *)0xFAD76780) /* [S] same address as Linux sees it */
+#define ANALOG_IQ_BYTES 301184u                      /* [C] known to hold IQ */
+#endif
+/* ANALOG_IQ_WAIT is left undefined: the ring follower in include/iq_ring.h finds fresh samples by itself. */
 /* #define ANALOG_IQ_WAIT(off, len) my_wait_for_block(off, len) */
 
 /*

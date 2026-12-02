@@ -12,6 +12,7 @@
 #endif
 
 #include "frame_mailbox.h"
+#include "iq_ring.h"
 #include "pigeon_hal.h"
 
 #ifndef ANALOG_MAILBOX_BASE
@@ -22,9 +23,6 @@
 #endif
 #ifndef ANALOG_IQ_BYTES
 #error "ANALOG_IQ_BYTES not defined: see hal/target_config.h (2)"
-#endif
-#ifndef ANALOG_IQ_WAIT
-#error "ANALOG_IQ_WAIT not defined: see hal/target_config.h (2)"
 #endif
 
 static void *const mailbox = (void *)ANALOG_MAILBOX_BASE;
@@ -38,6 +36,8 @@ static void mailbox_start(void)
     }
 }
 
+#ifdef ANALOG_IQ_WAIT
+/* The target configuration says when a block is ready. */
 int hal_iq_next_block(const int16_t **iq, int *n)
 {
     uint32_t off = 0, len = 0;
@@ -48,6 +48,30 @@ int hal_iq_next_block(const int16_t **iq, int *n)
     *n = (int)(len / 4u); /* complex samples */
     return 0;
 }
+#else
+/* No "block ready" event known: follow the ring by what changes in it (include/iq_ring.h). */
+#define IQ_BLOCK_CS 4096u
+static int16_t iq_shadow[2u * ((ANALOG_IQ_BYTES) / 4u)];
+static int16_t iq_block[2u * IQ_BLOCK_CS];
+static iq_ring_t iq_ring;
+static int iq_ring_ready;
+
+int hal_iq_next_block(const int16_t **iq, int *n)
+{
+    uint32_t got;
+    mailbox_start();
+    if (!iq_ring_ready) {
+        iq_ring_init(&iq_ring, (const volatile int16_t *)(ANALOG_IQ_BASE), iq_shadow, (ANALOG_IQ_BYTES));
+        iq_ring_ready = 1;
+    }
+    got = iq_ring_next(&iq_ring, iq_block, IQ_BLOCK_CS);
+    if (got == 0)
+        return -1; /* nothing new (narrow mode, or the writer is not ahead yet): the caller polls again */
+    *iq = iq_block;
+    *n = (int)got;
+    return 0;
+}
+#endif
 
 int hal_rf_tune(uint16_t nf)
 {
