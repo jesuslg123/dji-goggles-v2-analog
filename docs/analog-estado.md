@@ -1,0 +1,67 @@
+# Analógico en las Goggles V2: estado y próximos pasos
+
+Resumen de todo lo investigado hasta el 2026‑12‑02. El detalle con evidencias está en [radio-rx-chain.md](radio-rx-chain.md) (secciones 5, 6.4–6.6), [../analog/README.md](../analog/README.md) y [../analog/probe/README.md](../analog/probe/README.md).
+
+Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** supuesto, **[?]** desconocido.
+
+## 1. Qué sabemos
+
+| Tema | Resultado | Certeza |
+|---|---|---|
+| Cadena de radio | PHY tipo LTE: Cortex‑R7 (control), CEVA X1643 (RF/AGC), 2 × CEVA XC4500 (sincronismo, FFT, demodulación) | [C] cadenas / [I] reparto |
+| Formato IQ | int16 I/Q intercalados, filtro de canal de ~19 MHz (62 % de fs), muesca en DC | [C] hardware |
+| Frecuencia de muestreo | 30,72 Msps | [I] alta confianza (tabla del firmware + periodo de línea NTSC medido) |
+| Espectro | no reflejado (I/Q no cruzados) | [I] |
+| Búfer IQ | `0xFAD76780` (≥ 294 KB), solo con IQ temporal en algunos estados; con enlace o señal DJI guarda datos procesados | [C] hardware |
+| Registros RF | `0xF8000000`: frecuencia, ancho de banda, ganancia en vivo (`analog/probe/rfcfg.py`) | [C] |
+| Búsqueda sin enlace | salta entre **5745 y 5839 MHz**, fijados en el código del R7 | [C] |
+| Tras perder el enlace | abandona el canal en ≤ 3 s | [C] hardware |
+| Lectura de memoria | segura en las regiones de `sdrs_log`; leer `0x10420000` **reinicia las gafas** | [C] hardware |
+| Receptor `analog_rx` | FM + vídeo compuesto PAL/NTSC en C entero; funciona con señal sintética; **sin validar con señal real** | [C] |
+| Captura real del VTX | 34 líneas NTSC en una captura congelada, pero con la excursión FM casi entera fuera de banda | [C] |
+| Camino IQ a Linux en tiempo real | no existe con el firmware de serie (`/dev/fmem` ~6 MB/s frente a ~123 MB/s; búfer no continuo) | [C] medido |
+| Modos AMT | trama Linux: magic `0x4D54`, `amt_id` `0x600`–`0x64F` reenviados a la radio por `/dev/dmi_msg_amt_cmd` | [C] |
+| Fijar canal por AMT | `0x605` / `0x607` envían nf + ancho de banda a la capa física también en las gafas | [C] instrucciones / [S] que sintonice |
+| Riesgo de `0x605`/`0x607` | el mensaje interno lleva campos `0x7FFF` y `1` de significado desconocido; **podrían activar transmisión** | [?] |
+
+## 2. Caminos posibles
+
+| Camino | Qué da | Viabilidad | Riesgo |
+|---|---|---|---|
+| **A. Entrada AV + receptor externo** (p. ej. RX5808) | Vídeo analógico real en las gafas, usando el decodificador ADV7280 de serie | Alta **[I]** (driver y modo `ANALOG_MODE_SET_REQ` existen) | Bajo. Falta confirmar el cableado de la entrada AV en V2 **[?]** |
+| **B. AMT `0x605` para fijar canal** | Radio quieta en la frecuencia del VTX → capturas estables para validar `analog_rx`; como mucho una imagen fija lenta | Media **[S]** | **Posible transmisión no controlada**; requiere vigilar el espectro durante la prueba |
+| **C. Código propio en los DSP** | Vídeo analógico en tiempo real con la radio interna (como el vídeo de referencia en otro modelo) | Depende de poder cargar firmware en los DSP (firmados) **[?]** | Alto esfuerzo; faltan sintetizador, ganancia y arranque |
+
+## 3. Qué tienes que hacer tú
+
+1. **Subir el trabajo a GitHub** (nada está subido aún):
+
+   ```bash
+   git -C . push origin main
+   ```
+
+   ```bash
+   git -C . push origin analog-dsp
+   ```
+
+2. **Elegir camino.** Recomendación: **A** si quieres ver analógico pronto en las gafas; **B** si quieres seguir con la radio interna.
+
+3. **Si eliges A:** abre las gafas o consulta el manual para ver si las V2 tienen entrada AV (conector y pines). Con eso preparo la parte de software: activar el modo analógico desde wtfos.
+
+4. **Si eliges B**, antes de enviar ningún comando a la radio:
+   - Ten a mano algo que vea si las gafas transmiten en 5,8 GHz durante la prueba: un analizador de espectro, un SDR o, como mínimo, otras gafas analógicas mirando el RSSI en esa frecuencia.
+   - Apaga la Vista y deja el VTX en una frecuencia conocida.
+   - Dime explícitamente que quieres enviar los comandos AMT (`0x602` para entrar en modo AMT y `0x605` con la frecuencia del VTX). Preparo el script, tú decides cuándo lanzarlo, y si se detecta transmisión lo paramos y salimos del modo AMT (`0x602` con 0) o reiniciamos las gafas.
+
+5. **Si eliges C:** necesito saber cómo cargarías tú una imagen de DSP propia (el `cp.img` va firmado). Sin eso no se puede avanzar en esa vía.
+
+## 4. Archivos y herramientas
+
+| Ruta | Qué es |
+|---|---|
+| `analog/src/`, `analog/include/` | receptor `analog_rx` (FM + CVBS) |
+| `analog/test/` | banco de pruebas sintético, `run_capture` para capturas reales |
+| `analog/probe/iq_probe.sh`, `iqloop.sh` | volcados de solo lectura en las gafas (también en `/blackbox/`) |
+| `analog/probe/iq_find.c`, `iqan.py`, `skirt.py`, `fmline.py`, `lines.py`, `finepsd.py`, `seg.py` | análisis de IQ en el Mac |
+| `analog/probe/rfcfg.py` | decodifica los registros RF (frecuencia, ancho de banda, ganancia) |
+| `analog/probe/captures/` | capturas reales (sin enlace, con enlace, VTX en R3/A7/F6) |
