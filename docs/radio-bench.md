@@ -177,6 +177,8 @@ A 5839 MHz **[C]**: 5 de 6 volcados a +0,3…+0,6 dB de la referencia (normal). 
 
 Lectura **[I]** (no verificada): con el VTX a esa distancia y su potencia mínima, la señal ya sobrepasa el rango de la AGC del front-end (la ganancia baja ~100 puntos de índice) y deja de entregar un espectro «de ruido plano» en el centro; el paso útil para medir la relación ganancia↔potencia no es seguir subiendo potencia, sino alejar el VTX o probar canales vecinos (P3). Qué unidades tiene el índice de ganancia sigue sin saberse **[?]**.
 
+Paso s2 (mismo VTX, A7, potencia mínima, **más lejos**, distancia no medida) **[C]**: 20 volcados, 8 a 5745 MHz de los que 6 completos con el anillo a g16–21 (uno g17/g20, uno g21/g18); el resto, 8 en modo estrecho y 6 a 5839 MHz normales (+0,1…+0,4 dB). A 5745 MHz el índice de ganancia sube de −40…−45 (cerca) a +16…+21 (lejos) y de nuevo no hay cola congelada ni dsch (0 %, 0/0). El centro sigue 22–28 dB por debajo de la referencia y la joroba (bandas 6–9, hasta +16…+21 dB) se ve claramente en 5 de 6 volcados completos; el rms de cabecera pasa a 200–385. **[I]** El índice de ganancia crece al bajar la señal (≈ 60 puntos entre las dos distancias), compatible con una AGC; su unidad (¿dB?) y la relación de distancias reales siguen sin medirse **[?]**.
+
 ## 8. Reglas
 
 - Solo leer las regiones de `sdrs_log` (`F8000000`, `F8800000`, `F9000000`, `FAC52000`, `FAD40000`, `FFFC0000`, y las de DDR `0B6DA000`, `118FF000`, `11A00000`, `11F00000`).
