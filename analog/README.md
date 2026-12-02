@@ -83,6 +83,8 @@ Si se aplica antes un paso banda que imita la ventana de la radio (paso bajo sim
 
 **Primer enganche con señal real [C]:** las dos capturas de F1 con la señal en el buffer (`probe/captures/p2_s4/t116` y `t107`, desde el desplazamiento 0x36780, unos 2,4 ms) pasan por `run_capture` en PAL con polaridad normal: `locked 1`, 29 y 34 líneas dibujadas, 0 pérdidas de enganche, niveles punta/negro −17000/−12700, y longitud de línea seguida 1955,8 y 1962,9 muestras (PAL esperado 1966,1; diferencia ≤ 0,5 %). Con la polaridad invertida no engancha. Es solo enganche horizontal en un buffer de decenas de líneas (sin sincronismo vertical, sin cuadro completo) y el caso de F1 no está contrastado con otra fuente **[?]**; aun así es la primera vez que el receptor engancha con la señal real de un VTX.
 
+**Imágenes [C, confirmado por la persona que mira las gafas y el montaje]:** al dibujar las líneas de 8 volcados enganchados ([docs/img/analog_first_lines.png](../docs/img/analog_first_lines.png), tiras de ~17 líneas, solo campo impar) «se ven zonas de vídeo real, se entrevén». Es decir, el contenido decodificado es vídeo de la cámara y no ruido. Pero con desgarro horizontal (cada línea desplazada un poco respecto a la anterior) y tramos en negro; no se sabe aún si es el sincronismo de línea de este decodificador con señal real o la señal misma **[?]**. Cada volcado son 2,4 ms, así que no hay cuadro completo posible desde volcados.
+
 ## Rendimiento
 
 Medido en un Apple M4, C escalar `-O2`, coste por muestra compleja de entrada (tiempo real a 30,72 Msps = 32,55 ns):
