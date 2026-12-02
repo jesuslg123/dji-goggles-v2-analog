@@ -100,7 +100,15 @@ Todo está detallado en `hal/pigeon_hal.h`. Resumen:
 1. **[?] Entrada IQ:** dirección y formato del búfer del DFE, señal de bloque listo (DMA o interrupción), frecuencia de muestreo real. Búsqueda en curso con [`probe/`](probe/README.md): volcados de memoria de los DSP por `/dev/fmem` y un clasificador de búferes IQ.
 2. **[?] Sintonía RF:** cómo el X1643 de serie programa el sintetizador (comandos SPI/I2C temporizados por la TPU), o si se puede dejar el X1643 de serie sintonizando y haciendo AGC mientras otro núcleo demodula.
 3. **[?] Ganancia:** tabla de AGC y cómo fijar un índice. **[S]** Para una primera prueba a corta distancia puede bastar una ganancia fija.
-4. **Salida de imagen.** **[C]** Linux ya tiene una API para empujar cuadros al servicio de pantalla del R7: `duss_hal_display_*` en `libduml_hal.so` (reservar plano, fijar fuente, `push_frame`, callbacks de ciclo de cuadro, memoria ion), sobre los canales `dmi_display_tx/rx`. **[C]** `bin/test_disp` la usa para mostrar cuadros leídos de un fichero (YUV420/422, ARGB). **[I]** Camino sin código en el R7: el DSP deja la luma en DDR compartida y una app de Linux la envuelve como YUV420 (crominancia 128) y la empuja a un plano de vídeo. **[?]** Valores de `pixfmt`, identificadores de plano y qué región ion puede alcanzar el DSP.
+4. **Salida de imagen.** **[C]** Linux ya tiene una API para empujar cuadros al servicio de pantalla del R7: `duss_hal_display_*` en `libduml_hal.so` (reservar plano, fijar fuente, `push_frame`, callbacks de ciclo de cuadro, memoria ion), sobre los canales `dmi_display_tx/rx`. **[C]** `bin/test_disp` la usa para mostrar cuadros leídos de un fichero (YUV420/422, ARGB). **[C] (prueba en hardware, 2026‑12‑02)**:
+   - `/dev/dmi_display_tx` lo tiene abierto en exclusiva el interfaz (`dji_gls_wm150_original`).
+   - Con el interfaz parado (`setprop dji.glasses_wm150_service 0`; se restaura con `1`), `test_disp` abre la pantalla, reserva el plano de vídeo (1440 × 1520) y registra el callback de cuadro.
+   - Pero `panel power on` falla y `push_frame` devuelve −1001 o se bloquea. **No se ha conseguido pintar nada.**
+   - Formatos de píxel: 0 = NV12, 2 = YUV 4:2:2, 6 = RGBA8888, 9 = RGB8888, entre otros.
+
+   **[I]** La pantalla necesita un estado que prepara el interfaz (encendido del panel, temporización). El camino de salida más prometedor es un **mod de wtfos dentro de `dji_gls_wm150`** que use la sesión de pantalla que ese proceso ya tiene abierta, como hizo el mod low‑band. **[?]** Cómo usa el interfaz su manejador y planos, y qué región de memoria compartida puede alcanzar el DSP.
+
+   **Cuidado:** `test_disp` atrapa las señales normales y no termina con `timeout`; hay que matarlo con `kill -9` y volver a arrancar el interfaz.
 5. **[?] Arranque:** qué núcleo carga los DSP, qué formato de imagen espera y qué mensaje de configuración inicial espera cada XC4500 (`DSP[%d] recv cpu cfg msg` **[C]**).
 6. **[?] Toolchain:** compilador y enlazador de CEVA, mapa de memoria del DSP.
 

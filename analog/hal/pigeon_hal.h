@@ -81,9 +81,17 @@ int hal_rf_set_gain_index(int index);
  *   [C] bin/test_disp uses it to stream frames from a file to a plane
  *       ("datapath: %s, plane_id: %d, pixfmt: %d, w: %d, h: %d"), with YUV420/422 and ARGB
  *       patterns and ion frame buffers.
- *   [I] Output path without R7 code: DSP writes luma into shared DDR (ion) -> a Linux app
- *       wraps it as YUV420 (chroma = 128) and calls duss_hal_display_push_frame on a video
- *       plane. [?] pixfmt enum values, plane ids, ion region the DSP can reach.
+ *   [C] Hardware test 2026-12-02: /dev/dmi_display_tx is held exclusively by the GUI
+ *       (dji_gls_wm150_original). With the GUI stopped (setprop dji.glasses_wm150_service 0),
+ *       test_disp opens the display, acquires the video plane and registers the frame-cycle
+ *       callback, but panel_set_power fails and push_frame returns -1001 / blocks.
+ *       Video plane 1440x1520; pixfmt enum: 0 YUV8 SP420 (NV12), 1 YUV10 SP420, 2 YUV8 SP422,
+ *       3 YUV10 SP422, 4 YUV8 P444, 5 YUV10 P444, 6 RGBA8888, 7 RGB101010, 8 RAW8, 9 RGB8888,
+ *       10 BGR888_I32, 11 ABGR8_I32.
+ *   [I] The display needs state the GUI sets up (panel power/timing). Output path for the
+ *       receiver: a wtfos mod inside dji_gls_wm150 using its live display session, fed by the
+ *       DSP through shared DDR. [?] the GUI's display handle/plane usage, the ion region the
+ *       DSP can reach.
  */
 int hal_frame_out(const uint8_t *luma, int width, int height);
 

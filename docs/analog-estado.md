@@ -22,7 +22,7 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
 | Camino IQ a Linux en tiempo real | no existe con el firmware de serie (`/dev/fmem` ~6 MB/s frente a ~123 MB/s; búfer no continuo) | [C] medido |
 | Modos AMT | trama Linux: magic `0x4D54`, `amt_id` `0x600`–`0x64F` reenviados a la radio por `/dev/dmi_msg_amt_cmd` | [C] |
 | Fijar canal por AMT | `0x605` / `0x607` envían nf + ancho de banda a la capa física también en las gafas | [C] instrucciones / [S] que sintonice |
-| Salida de imagen desde Linux | API `duss_hal_display_*` (`push_frame` a un plano, búferes ion); `bin/test_disp` muestra cuadros de un fichero | [C] cadenas / [I] uso |
+| Salida de imagen desde Linux | API `duss_hal_display_*` (`push_frame` a un plano, búferes ion). Probado: el interfaz tiene la pantalla en exclusiva; parándolo, `test_disp` reserva el plano de vídeo (1440 × 1520) pero `push_frame` falla (−1001). Camino previsto: mod de wtfos dentro de `dji_gls_wm150` | [C] hardware / [I] camino |
 | Riesgo de `0x605`/`0x607` | el mensaje interno lleva campos `0x7FFF` y `1` de significado desconocido; **podrían activar transmisión** | [?] |
 
 ## 2. Caminos posibles
