@@ -25,6 +25,7 @@ int main(void)
     int n;
 
     analog_rx_default_config(&cfg);
+    cfg.standard = CVBS_NTSC; /* the VTX measured on the bench is NTSC (docs/radio-bench.md, analog/README.md) */
     cfg.on_frame = on_frame;
     if (analog_rx_init(&rx, &cfg) != 0) {
         hal_log("analog_rx_init failed");

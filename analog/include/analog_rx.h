@@ -36,6 +36,7 @@ typedef struct {
     uint32_t polarity_flips;
     fm_demod_t fm;
     fir_decim_t fir;
+    int32_t notch_inv_q15; /* 1/(2+c) in Q15 */
     int32_t notch_c_q15;   /* colour-subcarrier notch: y = (x + c*x1 + x2) / (2 + c), c = 2*cos(w) */
     int16_t notch_x1, notch_x2;
     cvbs_decoder_t cvbs;

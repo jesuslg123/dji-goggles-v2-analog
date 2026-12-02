@@ -89,6 +89,24 @@ Si se aplica antes un paso banda que imita la ventana de la radio (paso bajo sim
 
 **Los saltos de fase, medidos [C] / hipótesis [I]:** en 18 volcados con señal, los saltos aparecen cada ≈ 9,8 líneas de vídeo (76,5 KB; 5 casos exactos de 18 espaciados medidos, el resto múltiplos), cada uno acorta 198 muestras de vídeo (396 muestras IQ, 12,9 µs) y, en el IQ crudo del volcado de F1 t107, cada uno coincide con una discontinuidad de un solo paso de fase (índices 17184, 39456, 59437 de 75296; el paso cae entre los dos sincronismos que delimitan el salto). Las posiciones **no** son las mismas en volcados distintos. **[I]** Hipótesis: el buffer se está escribiendo mientras lo copio (leo ~54 MB/s, la radio produce ~123 MB/s), así que el volcado mezcla tramos de instantes distintos; es lo que explicaría que las costuras se muevan. No explica por qué el salto es siempre de unas 396 muestras **[?]**. Prueba hecha con el VTX en F1 pegado a las gafas (`probe/seamloop.sh`, bloques de dd de 1, 2 y 4 KB, 4 vueltas): de 12 volcados, 4 llevan señal viva en 20 MHz, 2 son el mismo buffer congelado (idénticos entre sí, 26 sincronismos con intervalos de 9763 muestras) y 6 son modo estrecho o ruido. Con bloques de 1 KB los saltos siguen separados 76,5 KB (9,8 líneas) como en las pruebas anteriores; con 4 KB, en el único par medido, 53,1 KB (6,8 líneas); con 2 KB no hay patrón. **[C]** que el espaciado cambia con el tamaño de bloque en estos datos, **[I]** que las costuras vienen de copiar un buffer que sigue escribiéndose; con 1–2 pares por tamaño **no es concluyente** **[?]**. Los bloques de 64 KB o más dejaron el bucle muerto y las gafas se reiniciaron en esa ejecución (reinicios que ya veníamos viendo, uptime 65–149 s) **[I]**: no repetir.
 
+## Preparación para el DSP (2026‑12‑02)
+
+Solo se prepara el código del receptor. La carga y la firma de la imagen del DSP las haces tú, y aquí no se toca nada de eso.
+
+**Comprobado en el Mac [C]:**
+- Los cuatro módulos de `src/` compilan con `-ffreestanding -fno-builtin` y solo piden símbolos de la propia biblioteca (nada de `libm`, `memcpy`, `memset` ni divisiones de 64 bits). El filtro de crominancia nuevo se rehízo con aritmética de 32 bits para esto.
+- Memoria estática: `analog_rx_t` = 439 888 bytes, de ellos 414 720 el cuadro de 720×576, 8 192 el anillo del decodificador y 16 384 los búferes de trabajo. Sin memoria dinámica.
+- Presupuesto de tiempo: 32,55 ns por muestra de entrada a 30,72 Msps. En el M4 el pipeline gasta 5,7 ns por muestra; en el Cortex‑A7 de las gafas, 227 ns (el A7 es 7× demasiado lento). Con el filtro de crominancia nuevo no he vuelto a medirlo **[?]**.
+- `hal/dsp_main.c` ya usa NTSC (la señal medida en el banco) y sigue siendo el bucle de entrada: lee bloques del HAL, los pasa a `analog_rx_process` y entrega cuadros con `hal_frame_out`.
+
+**Lo que el DSP tiene que traer, y no sabemos [?]** (lista completa y estados en `hal/pigeon_hal.h`):
+1. Dónde está el buffer de IQ visto desde el DSP, y el evento de «bloque listo». Desde Linux está en 0xFAD76780, pero con un anillo que se sobrescribe y costuras que no sabemos explicar (sección anterior).
+2. Sintonía y control de ganancia. La ganancia automática de la radio mueve el índice sola (de −45 a +27 en el banco); el receptor no supone nivel fijo.
+3. Dónde dejar el cuadro (el DSP no puede pintar; se necesita un mensaje al R7 o memoria compartida) y 415 KB de memoria para el cuadro.
+4. Cuántas muestras por segundo y cuánto tiempo de CPU da cada núcleo (X1643, XC4500) y cuál está libre.
+
+**Lo que puede hacer el DSP mejor que Linux [I]:** leer el buffer con su propio reloj de producción evita las costuras de la copia desde Linux, si es que las costuras vienen de eso. El decodificador ya re-engancha tras un salto de fase de unas 400 muestras, así que tolera algunas costuras.
+
 ## Rendimiento
 
 Medido en un Apple M4, C escalar `-O2`, coste por muestra compleja de entrada (tiempo real a 30,72 Msps = 32,55 ns):

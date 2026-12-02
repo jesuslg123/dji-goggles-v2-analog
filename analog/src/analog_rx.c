@@ -26,9 +26,12 @@ int analog_rx_init(analog_rx_t *rx, const analog_rx_config_t *cfg)
      * fs_in/decim: c = 2*cos(2*pi*f/fs_v), Q15. At 15.36 MHz: NTSC 0.2 (6.6e3), PAL -0.484 (-15.9e3).
      */
     rx->notch_c_q15 = 0;
+    rx->notch_inv_q15 = 0;
     if (cfg->chroma_notch) {
         int32_t fs_v = cfg->fs_in_hz / cfg->decim;
         rx->notch_c_q15 = fs_v == 15360000 ? (cfg->standard == CVBS_NTSC ? 6554 : -15860) : 0;
+        if (rx->notch_c_q15)
+            rx->notch_inv_q15 = (int32_t)((1 << 30) / (2 * 32768 + rx->notch_c_q15)); /* 1/(2+c), Q15 */
     }
     fm_demod_init(&rx->fm, cfg->invert);
     /* Default taps assume fs_in = 30.72 MHz; regenerate with tools/gen_taps.py otherwise. */
@@ -48,13 +51,13 @@ void analog_rx_process(analog_rx_t *rx, const int16_t *iq, int n)
     m = fir_decim_process(&rx->fir, rx->scratch_demod, n, rx->scratch_video);
     if (rx->notch_c_q15) {
         int k;
-        int32_t gain = 2 * 32768 + rx->notch_c_q15; /* DC gain of 1 + c z^-1 + z^-2, Q15 */
         for (k = 0; k < m; k++) {
+            /* 32-bit only (no 64-bit division on the DSP): y = (x + x2 + c*x1) * inv, inv = 1/(2+c) in Q15 */
             int32_t x = rx->scratch_video[k];
-            int32_t y = (int32_t)(((int64_t)(x + rx->notch_x2) * 32768 + (int64_t)rx->notch_c_q15 * rx->notch_x1) / gain);
+            int32_t s = x + rx->notch_x2 + ((rx->notch_c_q15 * rx->notch_x1) >> 15);
             rx->notch_x2 = rx->notch_x1;
             rx->notch_x1 = (int16_t)x;
-            rx->scratch_video[k] = (int16_t)y;
+            rx->scratch_video[k] = (int16_t)((s * rx->notch_inv_q15) >> 15);
         }
     }
     cvbs_decoder_process(&rx->cvbs, rx->scratch_video, m);
