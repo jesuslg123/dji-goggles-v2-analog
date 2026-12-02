@@ -3,7 +3,11 @@
 
 Summarise a directory written by iqloop.sh into one line per dump:
 
-  t100  up 514.6  cp 02 seq d8 m2 | 5695MHz bw4 g-36 x8 | rms 1262 | spectrum profile
+  t100  up 514.6  cp 02 seq d8 m2 | 5695MHz bw4 g-36 x8 | rms 1262 | frz   0% dsch 0/0 | spectrum profile
+
+  frz            share of the buffer tail (from +24 KB) identical to the previous dump. ~0 % when the
+                 buffer is being refreshed; ~100 % when it is frozen (seen only with a VTX on).
+  dsch           dschNum/dschErr from the last radio stats line (0/0 in the VTX-off baseline).
 
 Classifying the IQ head by the profile: edge bands (0, 1, 14, 15) at ~0 dB over a noise reference
 mean front-end samples (the channel filter's skirts are present); edge bands 70 dB over mean
@@ -108,7 +112,11 @@ def load_dump(dirpath, t, kb):
     st = read(p('FFFC0000.bin'))
     rf = read(p('F8000000.bin'))
     iq = read(p('FAD40000.bin'))
+    lg = read(p('log.txt'))
+    ds = re.findall(rb'dschNum (\d+), dschErr (\d+)', lg) if lg else []
     out = {'t': t, 'up': up.split()[0].decode() if up else '?',
+           'dsch': ('%s/%s' % (ds[-1][0].decode(), ds[-1][1].decode())) if ds else '-/-',
+           'tail': iq[IQ_OFF + 24 * 1024:] if iq else None,
            'cp': ('%02x seq %02x m%d' % (st[0x111D], st[0x111E], st[0x1130])) if st and len(st) > 0x1130 else '-- --- --',
            'recs': rf_records(rf) if rf else [], 'z': None}
     if iq and len(iq) > IQ_OFF + kb * 1024:
@@ -177,8 +185,17 @@ def main():
     print('profile: %d bands of %.2f MHz, band 0 = %.1f MHz offset%s'
           % (BANDS, FS_MHZ / BANDS, (-0.5 + 0.5 / BANDS) * FS_MHZ,
              ', dB over reference' if (ref_prof or refs) else ', dB'))
+    prev_tail = None
     for t in dump_ids(a.dir):
         dm = load_dump(a.dir, t, a.head)
+        frz = '  --'
+        if dm['tail'] and prev_tail:
+            nchunk = min(len(dm['tail']), len(prev_tail)) // 1024
+            if nchunk:
+                same = sum(1 for k in range(nchunk)
+                           if dm['tail'][k * 1024:(k + 1) * 1024] == prev_tail[k * 1024:(k + 1) * 1024])
+                frz = '%3d%%' % (100 * same // nchunk)
+        prev_tail = dm['tail']
         recs = dm['recs']
         if recs:
             common = Counter(recs).most_common(3)
@@ -206,7 +223,8 @@ def main():
                 vals = ' '.join('%3.0f' % (x - (rp[i] if rp else 0)) for i, x in enumerate(prof))
         else:
             rr, vals = 'no IQ dump', ''
-        print('t%-4d up %7s  cp %s | %-46s | %s | %s' % (t, dm['up'], dm['cp'], lo, rr, vals))
+        print('t%-4d up %7s  cp %s | %-46s | %s | frz %s dsch %-5s | %s'
+              % (t, dm['up'], dm['cp'], lo, rr, frz, dm['dsch'], vals))
 
 
 if __name__ == '__main__':

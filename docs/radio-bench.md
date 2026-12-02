@@ -159,6 +159,24 @@ adb -s SERIAL shell 'i=0; while [ $i -lt 300 ]; do busybox devmem 0xFFFC111E 8; 
 
 Cada iteración vuelca ~0,6 MB y tarda ~2,5 s, así que un paso de 20 iteraciones son ~50 s y 12 MB. Borrar los directorios de `/blackbox` al terminar cada prueba.
 
+## 7b. Resultados de P2 (VTX en A7 = 5745 MHz, antena puesta, 2026‑12‑02)
+
+Un VTX, dron fijo a unos centímetros/metros de las gafas (distancia no medida). Cada paso: `iqloop.sh 20 2`, resumido con `benchsum.py --ref-dir captures/p0`. Las capturas crudas quedan en local (git-ignorado); aquí solo lo medido.
+
+| Paso | VTX | Volcados | Qué se ve |
+|---|---|---|---|
+| s0 | apagado (tras reinicio) | 20 | 10 modo estrecho, 10 front-end a +0,2 dB (máx. 0,3) de la referencia; cola congelada 0 %; dsch 0/0 **[C]** |
+| s1 | A7, «mínima» (mW **sin medir**) | 20 | 7 modo estrecho (1,4 MHz, igual que sin VTX), 6 a 5839 MHz, 7 a 5745 MHz **[C]** |
+
+Paso s1, a 5745 MHz (el canal del VTX), 20 MHz **[C]**:
+- 5 de 7 volcados salen con índice de ganancia −40…−45 (en s0 y P0 siempre era 60) y rms de cabecera 2 (−31…−36 dB frente a la referencia) en las 12 bandas centrales; las 4 bandas de los bordes siguen en ≈ −1 dB.
+- 2 de 7 tienen el anillo mezclado: g −2/−26 (rms 138, +3,4 dB, joroba de +6…+10 dB en las bandas 6–9, es decir ≈ −3…+5 MHz del centro) y g −25/+5 (rms 8). Es decir, el AGC se mueve dentro del anillo de 10 registros.
+- Cola congelada 0 % y `dschNum/dschErr` 0/0 en todos: **las señales «específicas de VTX» de P0 (cola congelada, dsch 1/1) no aparecieron con la potencia mínima**.
+
+A 5839 MHz **[C]**: 5 de 6 volcados a +0,3…+0,6 dB de la referencia (normal). t103 (rms 1779, +22,5 dB, joroba de +22…+31 dB en bandas 6–10, pico estrecho a +0,57 MHz del centro) es mayor que cualquier ráfaga de la línea base (+16 dB máx.). **[?]** el VTX está a 94 MHz de ese LO, así que lo más probable es una portadora ambiente o espuria; no se ha determinado.
+
+Lectura **[I]** (no verificada): con el VTX a esa distancia y su potencia mínima, la señal ya sobrepasa el rango de la AGC del front-end (la ganancia baja ~100 puntos de índice) y deja de entregar un espectro «de ruido plano» en el centro; el paso útil para medir la relación ganancia↔potencia no es seguir subiendo potencia, sino alejar el VTX o probar canales vecinos (P3). Qué unidades tiene el índice de ganancia sigue sin saberse **[?]**.
+
 ## 8. Reglas
 
 - Solo leer las regiones de `sdrs_log` (`F8000000`, `F8800000`, `F9000000`, `FAC52000`, `FAD40000`, `FFFC0000`, y las de DDR `0B6DA000`, `118FF000`, `11A00000`, `11F00000`).
