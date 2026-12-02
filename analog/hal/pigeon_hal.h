@@ -84,7 +84,8 @@ int hal_rf_set_gain_index(int index);
  *   [C] Hardware test 2026-12-02: /dev/dmi_display_tx is held exclusively by the GUI
  *       (dji_gls_wm150_original). With the GUI stopped (setprop dji.glasses_wm150_service 0),
  *       test_disp opens the display, acquires the video plane and registers the frame-cycle
- *       callback, but panel_set_power fails and push_frame returns -1001 / blocks.
+ *       callback, but panel_set_power fails and push_frame returns -1001 / blocks; the
+ *       panels keep showing the last GUI frame (frozen), no test colour appears.
  *       Video plane 1440x1520; pixfmt enum: 0 YUV8 SP420 (NV12), 1 YUV10 SP420, 2 YUV8 SP422,
  *       3 YUV10 SP422, 4 YUV8 P444, 5 YUV10 P444, 6 RGBA8888, 7 RGB101010, 8 RAW8, 9 RGB8888,
  *       10 BGR888_I32, 11 ABGR8_I32.

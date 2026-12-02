@@ -103,7 +103,7 @@ Todo está detallado en `hal/pigeon_hal.h`. Resumen:
 4. **Salida de imagen.** **[C]** Linux ya tiene una API para empujar cuadros al servicio de pantalla del R7: `duss_hal_display_*` en `libduml_hal.so` (reservar plano, fijar fuente, `push_frame`, callbacks de ciclo de cuadro, memoria ion), sobre los canales `dmi_display_tx/rx`. **[C]** `bin/test_disp` la usa para mostrar cuadros leídos de un fichero (YUV420/422, ARGB). **[C] (prueba en hardware, 2026‑12‑02)**:
    - `/dev/dmi_display_tx` lo tiene abierto en exclusiva el interfaz (`dji_gls_wm150_original`).
    - Con el interfaz parado (`setprop dji.glasses_wm150_service 0`; se restaura con `1`), `test_disp` abre la pantalla, reserva el plano de vídeo (1440 × 1520) y registra el callback de cuadro.
-   - Pero `panel power on` falla y `push_frame` devuelve −1001 o se bloquea. **No se ha conseguido pintar nada.**
+   - Pero `panel power on` falla y `push_frame` devuelve −1001 o se bloquea. **No se ha conseguido pintar nada**: con el interfaz parado, la pantalla se queda congelada en la última imagen y no aparece el color de prueba (observado por el usuario). Al restaurar, solo se reinicia el interfaz; las gafas no se reinician (uptime continuo).
    - Formatos de píxel: 0 = NV12, 2 = YUV 4:2:2, 6 = RGBA8888, 9 = RGB8888, entre otros.
 
    **[I]** La pantalla necesita un estado que prepara el interfaz (encendido del panel, temporización). El camino de salida más prometedor es un **mod de wtfos dentro de `dji_gls_wm150`** que use la sesión de pantalla que ese proceso ya tiene abierta, como hizo el mod low‑band. **[?]** Cómo usa el interfaz su manejador y planos, y qué región de memoria compartida puede alcanzar el DSP.
