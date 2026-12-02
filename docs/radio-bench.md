@@ -37,7 +37,7 @@ Notas:
 
 | Escenario | Estado CP (`0x111D`) | Registros RF | Log |
 |---|---|---|---|
-| **Sin enlace** (buscando) | `0x00` «no trabaja» en los 300 volcados de P0 (943 s) y en P1; contador `0x111E` **+2,00/s**; nunca `7` | alterna **5745 y 5839 MHz** (20 MHz, ganancia 60; la AGC baja a 37–59 a ratos) y hace **fases largas a 5766 MHz en 1,4 MHz** | `sync 0`, `DlFreq 0`, `dschNum 0` |
+| **Sin enlace** (buscando) | `0x00` «no trabaja» en los 300 volcados de P0 (943 s) y en P1; contador `0x111E` **+2,00/s**; nunca `7` | **ciclo fijo de 3,07 s** (P0b): 5 saltos de 0,33 s entre **5745 y 5839 MHz** (20 MHz, ganancia 60; la AGC baja a 37–59 a ratos) + **1,40 s a 5766 MHz en 1,4 MHz** | `sync 0`, `DlFreq 0`, `dschNum 0` |
 | **Con enlace** (5735 MHz, MCS 22) | `0x02` «normal»; contador `0xd8`, `0xd8`, `0xd9` | 5735 MHz, 20 MHz, ganancia 20–21 | `sync 1`, SINR 11, `RSSI0 − Noise0 = 12` |
 | **Pérdida de enlace** | no volcado | deja el canal en ≤ 3 s y vuelve a saltar 5839 / 5745 | `DlFreq` congelado |
 | **VTX analógico fuerte cerca** (R3, F6; pruebas del 29‑11) | no volcado | **cola del búfer congelada** con el vídeo del VTX dentro. La cabeza a rms ~2 y el modo de 1,4 MHz (5766 MHz, ganancia −10) **también salen sin VTX** (P0), así que no son efecto suyo | `dschNum 1`, `dschErr 1` (en P0 nunca: 0 de 3000 líneas), SINR −6 |
@@ -55,7 +55,7 @@ Los estados «con enlace» y «pérdida de enlace» salen de los volcados del 29
 1. **Unidades y calibración de `RSSI`/`Noise`/`RSRP`.** Con enlace `RSSI0 − Noise0 = 12` frente a `fSINR 11`, lo que sugiere ~1 dB por unidad **[I]**. Pero los valores absolutos (−1835, −1847) y el salto a −8689 con ganancia 60 no tienen interpretación **[?]**. Necesita una fuente de potencia absoluta conocida: **con un solo VTX no se puede**.
 2. **Ganancia ↔ potencia de entrada.** Índice 20–21 con enlace, 60 con solo ruido, −10 en modo estrecho **[C]**. La curva en dB absolutos necesita fuente calibrada; la **relativa** sí se puede sacar con los pasos de potencia del VTX (prueba P2).
 3. **Banda pasante y desplazamiento real.** Filtro de ~19 MHz sin enlace **[C]**. Dónde cae una señal respecto a la frecuencia nominal **[?]**: se mide moviendo el VTX por sus canales (prueba P3).
-4. **Salto 5745/5839:** alterna en casi cada volcado de P0, pero el tiempo de permanencia **no se puede deducir** con un muestreo de ~3,15 s (cualquier ciclo de ~6,3 s, 2,1 s, 1,3 s… da la misma alternancia) **[?]** (prueba P0b).
+4. **Salto 5745/5839:** resuelto (P0b): 5 saltos de 0,334 s por ciclo de 3,069 s, alternando, con 1,40 s a 5766 MHz en modo estrecho entre cada 5 saltos **[C]**. Falta saber qué lo decide y si cambia con el estado **[?]**.
 5. **Estado del CP durante la búsqueda:** resuelto, es `0x00` todo el tiempo y nunca `7` **[C]** (P0). `cp_report` no sirve para detectar la búsqueda.
 6. **Contador `0x111E`:** resuelto sin enlace, es un latido de ~2 Hz **[C]** (P1). Falta ver si con enlace va igual.
 7. **Informe de intensidad por canal:** si funciona sin enlace y qué escala usa **[?]**.
@@ -79,9 +79,9 @@ Condiciones: gafas recién arrancadas (uptime 240 s al empezar P0), **VTX y Vist
 |---|---|
 | **Latido:** `0x111E` sube a **2,00/s** con regularidad: 1886 ticks en 943 s (P0) y 2,01/s en 43 s (P1), intervalos entre 0,41 y 0,63 s, sin saltos | [C] |
 | `cp_report` (`0x111D`) vale `0x00` y el modo `2` en **los 300 volcados** y en las 300 lecturas de P1; **nunca `7`** («búsqueda») aunque la radio salta de frecuencia | [C] |
-| En los primeros ~225 volcados la frecuencia **alterna 5745 / 5839 MHz** en casi cada volcado (204 de 225 rachas son de 1 volcado; la más larga, 12 volcados ≈ 37 s) | [C] |
-| Desde el volcado 326 aparecen **fases largas a 5766 MHz en modo de 1,4 MHz** (rachas de 17, 9 y 9 volcados = 54, 29 y 29 s; 36 de 300 en total), con índice de ganancia −10, −5, −4 y +10 y la **cabeza del búfer a rms ~2**. Sin VTX ni Vista | [C] |
-| Por tanto ese modo, esos índices de ganancia y esa cabeza a rms ~2 son parte del **ciclo normal de búsqueda**, no una reacción a un VTX. Qué los dispara **[?]** | [C] / [?] |
+| En los primeros ~225 volcados la frecuencia **alterna 5745 / 5839 MHz** en casi cada volcado (204 de 225 rachas de 1 volcado). **Es un efecto del muestreo**: la radio cambia de frecuencia cada 0,33 s (P0b) | [C] observación y causa |
+| Desde el volcado 326 aparecen rachas de 17, 9 y 9 volcados (54, 29 y 29 s; 36 de 300 en total) a **5766 MHz en modo de 1,4 MHz**, con índice de ganancia −10, −5, −4 y +10 y la cabeza del búfer a rms ~2. Sin VTX ni Vista. **También es aliasing:** ese estado es el 46 % de cada ciclo de búsqueda (P0b) y el bucle de P0, con periodo de ~3,05–3,07 s (casi el del ciclo), lo muestreaba en fase casi fija con un batido lento | [C] |
+| Por tanto el modo de 1,4 MHz, esos índices de ganancia y la cabeza a rms ~2 son parte del **ciclo normal de búsqueda**, no una reacción a un VTX; y no hace falta ningún «cambio de fase» a los ~935 s: **un único horario periódico explica el 88,7 % de los 300 volcados** (92,9 % antes del volcado 326 y 75,7 % después) | [C] |
 | La **cola** del búfer (a partir de +24 KB) **nunca está congelada** en la línea base: 0 de 299 pares consecutivos con bloques iguales; en las fases de 1,4 MHz tiene ruido normal (rms 94–109) sin estructura de línea de vídeo. En las pruebas con VTX (R3, F6) sí estaba congelada y con su vídeo. **El congelado es específico de la presencia del VTX** | [C] |
 | `dschNum 1`, `dschErr 1` **nunca** aparece en la línea base (0 de 3000 líneas de estadísticas: todas `dschNum 0, dschErr 0, sync 0, DlFreq 0, fSINR 0`); sí apareció con el VTX encendido | [C] |
 | Anillo RF uniforme en 257 de 300 volcados; los 43 no uniformes son pasos de la AGC en 20 MHz (22 índices distintos entre −10 y 60) | [C] |
@@ -91,23 +91,36 @@ Condiciones: gafas recién arrancadas (uptime 240 s al empezar P0), **VTX y Vist
 | **Eventos ambientales** (rms por encima de la referencia): a 5745 MHz **+5,3 dB** (volcado 178); a 5839 MHz **+8,1, +14,1 y +15,6 dB** (volcados 133, 199, 209); unos 3 % de los volcados. Son emisores externos en 5,8 GHz | [C] nivel / [S] origen |
 | Registros y búfer no siempre van sincronizados: 8 de 203 volcados uniformes a 20 MHz y ganancia 60 tienen la cabeza a −34…−38 dB | [C] |
 
+
+**P0b: el ciclo de búsqueda** (4473 muestras en 180 s, ~25 Hz, resolución ±40 ms; `hoploop.sh` + `hopsum.py`; datos en [`captures/p0b/`](../analog/probe/captures/p0b/)):
+
+| Hecho | Certeza |
+|---|---|
+| Cada ciclo dura **3,069 s** (σ 24 ms, 59 fases estrechas): **1,40 s a 5766 MHz en modo de 1,4 MHz** (1,36–1,45 s) y **5 saltos de 0,334 s** (σ 26 ms; 0,25–0,41 s) entre 5745 y 5839 MHz | [C] |
+| **Siempre 5 saltos** entre dos fases estrechas (58 de 58), y la alternancia **continúa a través de la fase estrecha** (5839 → 5766 → 5745 y 5745 → 5766 → 5839, 29 veces cada una). El patrón completo se repite cada 2 ciclos = 6,14 s | [C] |
+| Reparto del tiempo por ciclo: 5766 MHz ≈ 46 %; 5745 MHz y 5839 MHz ≈ 27 % cada una | [I] calculado |
+| El periodo del ajuste de P0 (3,068 s) coincide con el medido en P0b (3,069 s), tomados con ~35 min de diferencia: el horario no cambió | [C] |
+| Anillo RF uniforme en 4390 de 4473 muestras (98 %) | [C] |
+| Qué decide estas frecuencias y cuándo pasa la radio al modo de enlace | [?] |
+
 **Qué corrige de lo escrito antes:**
 
 - «Con un VTX fuerte cerca la radio pasa al modo de 1,4 MHz / 5766 MHz / ganancia −10 y deja de capturar» (probe README, radio-rx-chain §6.4): ese modo sale solo. Lo específico del VTX es la **cola congelada** y `dschNum 1`.
 - «Con el contador fijo en `0x8e`, el test de serie fallaría sin enlace»: falso; es un latido de 2/s (§4).
-- «La radio sin enlace salta entre 5745 y 5839»: incompleto; también hace fases largas a 5766 MHz en 1,4 MHz.
+- «La radio sin enlace salta entre 5745 y 5839»: incompleto; el ciclo incluye 1,40 s a 5766 MHz en 1,4 MHz (§6, P0b).
+- «Las fases a 5766 MHz empiezan a los ~935 s» (versión previa de este apartado): era aliasing del bucle de volcado de P0 con el ciclo de 3,07 s; esa fase está en todos los ciclos.
 
 
 ## 7. Banco con un solo VTX analógico (solo recepción)
 
 **Qué da un VTX:** pasos de **frecuencia** (su tabla de canales, nominal; el error real del VTX es **[?]**, probablemente de unos MHz), pasos **relativos** de potencia (sus niveles: 25 → 200 mW son 9 dB si la salida real sigue la tabla, **[S]**) y la **distancia** (duplicarla ≈ −6 dB en espacio libre; en interior hay multitrayecto, **[S]**). **Qué no da:** nivel absoluto. Las medidas serán relativas.
 
-**Montaje común:** gafas en modo normal, **Vista apagada** (salvo P4), VTX en un dron fijo a 1–2 m con la misma orientación de antena en todas las pruebas, **nunca encender el VTX sin antena**. Cambiar canal y potencia desde el OSD de Betaflight, como en uso normal. **Ojo:** en P0 el modo de 1,4 MHz (cabeza del búfer a rms ~2, inutilizable) empezó a los 935 s de uptime (volcado 326) y ocupó ~12 % de los volcados en rachas de 29–54 s; en cada paso conviene tomar suficientes volcados (≥ 20) y trabajar con la mediana, y quitar los que caigan en esa fase o en un evento ambiental.
+**Montaje común:** gafas en modo normal, **Vista apagada** (salvo P4), VTX en un dron fijo a 1–2 m con la misma orientación de antena en todas las pruebas, **nunca encender el VTX sin antena**. Cambiar canal y potencia desde el OSD de Betaflight, como en uso normal. **Ojo:** el modo de 1,4 MHz ocupa el 46 % de cada ciclo de búsqueda (1,40 s de 3,07 s) y deja la cabeza del búfer a rms ~2, así que ~46 % de los volcados caerán en él y hay que descartarlos (`benchsum.py` los marca). **No muestrear con un periodo fijo cercano a 3,07 s**: el bucle de P0 lo hacía y se enganchó en fase; `iqloop.sh` ahora añade 0–1 s aleatorios a cada periodo. Tomar ≥ 20 volcados por paso y trabajar con la mediana, descartando también los eventos ambientales.
 
 | Prueba | VTX | Qué se hace | Qué se obtiene |
 |---|---|---|---|
 | **P0. Línea base** | apagado | `iqloop.sh 300 2` (~15 min: cada paso tarda ~3,15 s) | **Hecho** (§6): referencia de ruido por frecuencia, ritmo de búsqueda, estado del CP |
-| **P0b. Ritmo del salto** | apagado | variante de `iqloop.sh` que solo vuelque `F8000000` a ~10 Hz durante 60 s (hay que añadirla) | Tiempo de permanencia y orden de 5745 / 5839 / 5766 |
+| **P0b. Ritmo del salto** | apagado | `hoploop.sh 180` (8 KB de `F8000000` a ~25 Hz, 3 min) | **Hecho** (§6): ciclo de 3,069 s |
 | **P1. Latido** | apagado (y con la Vista enlazada si se puede) | leer `0x111E` a 10 Hz durante 30 s | Si el contador es un latido y si el test de serie fallaría sin enlace. **Hecho sin enlace:** latido de 2,01/s, el test pasa |
 | **P2. Umbral y ganancia relativa** | canal más cercano a una frecuencia de búsqueda (F6 5840 para 5839, A7 5745 para 5745) | subir la potencia paso a paso desde la mínima; en cada paso `iqloop.sh 20 2` | A qué paso aparece la cola congelada, o cambian `dschNum`/ganancia/clase (el modo estrecho **no** sirve de señal: sale solo); si el exceso espectral crece ~ como los pasos de potencia (**linealidad relativa**) |
 | **P3. Banda pasante** | con una potencia **por debajo** del umbral de P2 | recorrer los canales a ±20 MHz de cada frecuencia de búsqueda; `iqloop.sh 10 2` en cada uno | Forma del filtro (cuánto cae hacia ±9,5 MHz), y dónde cae la señal frente a la frecuencia nominal |

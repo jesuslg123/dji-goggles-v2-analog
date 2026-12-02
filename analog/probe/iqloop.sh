@@ -3,7 +3,9 @@
 #   0xFFFC0000  16 KB   CP status words (state, counter, mode, versions)
 #   0xF8000000  64 KB   RF config records (tuned frequency, bandwidth, gain)
 #   0xFAD40000 512 KB   region holding the IQ buffer (0xFAD76780)
-# plus uptime and the last radio stats line from logcat. Only regions that bin/sdrs_log itself
+# plus uptime and the last radio stats line from logcat. A random 0-1 s is added to every period: the
+# radio's search cycle lasts 3.07 s, and a sampler with a steady period close to that locks onto one
+# phase of it (P0 did, and never saw part of the cycle for minutes). Only regions that bin/sdrs_log itself
 # dumps are read. Summarise the result on the PC with benchsum.py.
 #
 # Usage: iqloop.sh [count=45] [period_s=2] [outdir=/blackbox/iqloop]
@@ -25,5 +27,6 @@ while [ $i -lt $COUNT ]; do
     logcat -d | grep "V5 fSINR" | tail -1 > $OUT/t${t}_log.txt
     i=$((i + 1))
     sleep $PERIOD
+    usleep $(( RANDOM % 1000 * 1000 ))   # 0-1 s jitter: the radio's search cycle is 3.07 s, a steady period near it locks the phase
 done
 echo done > $OUT/DONE

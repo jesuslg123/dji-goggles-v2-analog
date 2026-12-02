@@ -32,3 +32,4 @@ iq = [complex(v[2 * k], v[2 * k + 1]) for k in range(len(v) // 2)]
 | `p0.tar.xz.part-aa`, `p0.tar.xz.part-ab` (27,0 + 23,8 MB) | P0, 2026‑12‑02: 1500 ficheros (176 MiB) de 300 volcados de `FFFC0000`, `F8000000` y `FAD40000` cada ~3,15 s con VTX y Vista apagados (`iqloop.sh 300 2`), comprimidos con xz. Extraer con `cat p0.tar.xz.part-* \| tar -xJ` desde esta carpeta: crea `p0/`, que git ignora |
 | [`p0.sha256`](p0.sha256) | SHA‑256 de los 1500 ficheros ya extraídos (`cd p0 && shasum -a 256 -c ../p0.sha256`). El ciclo comprimir → partir → extraer se comprobó fichero a fichero |
 | [`p0_summary.txt`](p0_summary.txt) | Salida de `benchsum.py p0 --ref-dir p0`: una línea por volcado y la referencia de ruido por frecuencia |
+| [`p0b/`](p0b/) | P0b, 2026‑12‑02: 4473 muestras de 8 KB de `F8000000` (anillo RF) en 180 s (`hoploop.sh 180`): `times.txt`, `slices.bin.gz` (1 MB) y `hopsum.txt` con el resumen. `python3 hopsum.py captures/p0b` |

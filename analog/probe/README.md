@@ -76,7 +76,7 @@ La primera prueba no podía funcionar: el VTX estaba en **Raceband R7 = 5880 MHz
 
 Pendiente (hecho más abajo): repetir con el VTX apagado y luego encendido a potencia normal.
 
-> **Corrección (2026‑12‑02, línea base P0 sin VTX ni Vista, 300 volcados):** el modo de 1,4 MHz a 5766 MHz con ganancia −10…+10 y la cabeza del búfer a rms ~2 aparecen **solos** durante la búsqueda, en rachas de 29–54 s. Las filas de esta sección y de las dos siguientes que los atribuyen al VTX están tachadas o corregidas. Lo que sí es específico del VTX: la **cola** del búfer congelada con su vídeo, y `dschNum 1 / dschErr 1` en el log. Detalle en [`docs/radio-bench.md`](../../docs/radio-bench.md) §6.
+> **Corrección (2026‑12‑02, línea base P0 sin VTX ni Vista, 300 volcados):** el modo de 1,4 MHz a 5766 MHz con ganancia −10…+10 y la cabeza del búfer a rms ~2 aparecen **solos** durante la búsqueda: son 1,40 s de cada ciclo de 3,07 s (P0b). Las filas de esta sección y de las dos siguientes que los atribuyen al VTX están tachadas o corregidas. Lo que sí es específico del VTX: la **cola** del búfer congelada con su vídeo, y `dschNum 1 / dschErr 1` en el log. Detalle en [`docs/radio-bench.md`](../../docs/radio-bench.md) §6.
 
 ### VTX en R3 a potencia normal (2026‑11‑29 16:54)
 

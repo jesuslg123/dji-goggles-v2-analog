@@ -14,7 +14,7 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
 | Espectro | no reflejado (I/Q no cruzados) | [I] |
 | Búfer IQ | `0xFAD76780` (≥ 294 KB), solo con IQ temporal en algunos estados; con enlace o señal DJI guarda datos procesados | [C] hardware |
 | Registros RF | `0xF8000000`: frecuencia, ancho de banda, ganancia en vivo (`analog/probe/rfcfg.py`) | [C] |
-| Búsqueda sin enlace | salta entre **5745 y 5839 MHz**, fijados en el código del R7 | [C] |
+| Búsqueda sin enlace | ciclo fijo de 3,07 s: 5 saltos de 0,33 s alternando **5745 / 5839 MHz** (20 MHz) + 1,40 s a **5766 MHz** en modo de 1,4 MHz | [C] hardware (P0b) |
 | Tras perder el enlace | abandona el canal en ≤ 3 s | [C] hardware |
 | Lectura de memoria | segura en las regiones de `sdrs_log`; leer `0x10420000` **reinicia las gafas** | [C] hardware |
 | Receptor `analog_rx` | FM + vídeo compuesto PAL/NTSC en C entero; funciona con señal sintética; **sin validar con señal real** | [C] |

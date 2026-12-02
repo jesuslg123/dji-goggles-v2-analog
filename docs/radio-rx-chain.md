@@ -276,7 +276,7 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 - **[C]** En `0xF8000000` hay registros de configuración RF: `nf`, índice de ancho de banda (4), `30720`/`61440` kHz y 4 valores de ganancia (60 con ruido, 20–21 con enlace, **[I]** índice de ganancia). Junto a ellos, la tabla LTE de frecuencias de muestreo (1920…61440 kHz) y tamaños de FFT (128…4096).
 - **[I]** fs = 30,72 Msps, con alta confianza: lo dicen la tabla y la medida del periodo de línea.
 - **[C]** Mientras busca, la radio salta de frecuencia (5745 y 5839 MHz vistos). El `DlFreq` del log se queda congelado tras perder el enlace y no refleja la frecuencia real.
-- **[C]** Con el VTX en F6 (5840 MHz) los registros estaban a 1,4 MHz (1920 kHz), 5766 MHz y ganancia −10. Ese estado **también ocurre sin VTX ni Vista** (P0: 36 de 300 volcados, en rachas de 29–54 s), así que **no** es una reacción a la interferencia **[C]**; **[I]** es parte del ciclo de búsqueda.
+- **[C]** Con el VTX en F6 (5840 MHz) los registros estaban a 1,4 MHz (1920 kHz), 5766 MHz y ganancia −10. Ese estado **también ocurre sin VTX ni Vista** (P0b: son 1,40 s de cada ciclo de búsqueda de 3,07 s, el 46 % del tiempo), así que **no** es una reacción a la interferencia **[C]**; **[I]** es parte del ciclo de búsqueda.
 - Detalle y siguientes experimentos: `analog/probe/README.md`.
 
 ## 6.5 Cómo manda el R7 la sintonía a L1 (desensamblado, 2026‑11‑29)
