@@ -73,6 +73,15 @@ Lo que estas pruebas **no** demuestran:
 ## Captura real
 
 `make build/run_capture` compila una herramienta que pasa una captura IQ real (`probe/captures/`) por el pipeline e informa del enganche horizontal. Con la única captura de VTX disponible **no engancha**: la excursión FM quedaba casi entera fuera de la banda pasante de la radio **[I]** (ver `probe/README.md`). El receptor sigue sin estar validado con señal real.
+## Posición del canal dentro de la ventana de la radio (modelo, 2026‑12‑02)
+
+Medido en el banco ([docs/radio-bench.md](../docs/radio-bench.md) §7b): la radio entrega 20 MHz alrededor del LO (5745 o 5839 MHz) y un VTX a 5740 MHz aparece a −5…−6 MHz del centro **[C]**.
+
+En el Mac, el pipeline actual (sin filtro previo) decodifica una señal sintética con la portadora desplazada de −10 a +6 MHz; solo falla a ±8 MHz o más por solapamiento en el discriminador (fs/2 = 15,36 MHz) **[C, sintético]**. Un offset de −5 MHz entra en `make test` (`offset_m5mhz`, PSNR 35,7 dB).
+
+Si se aplica antes un paso banda que imita la ventana de la radio (paso bajo simétrico de 9,6 MHz en I y Q, ver `BANDSWEEP=1 build/test_analog_rx`), la decodificación pasa a depender del offset de forma irregular, sin relación con el ruido (C/N 25, 40 o 60 dB dan lo mismo): con 40 dB decodifica con la portadora en −8, −6, +2 y +4 MHz y falla en −10, −4, −2, 0, +6, +8 y +10 MHz **[C, modelo]**. Es determinista, así que parece un efecto del recorte de bandas laterales sobre el discriminador (clics por ceros de envolvente) **[I]**, no ruido. El modelo del filtro es mío, no la respuesta real de la radio (que sí se midió: −6 dB a ±9,6 MHz) **[S]**, así que **no se debe concluir todavía qué canal es mejor** ni que el receptor falle con señal real; falta la señal real de un VTX con enlace.
+
+Qué hay que probar con señal real antes de tocar el discriminador: ¿decodifica la captura de F1 (`probe/captures/p2_s4/`, buffer de unos 2,4 ms)? Eso solo da enganche de líneas, no cuadro completo.
 
 ## Rendimiento
 

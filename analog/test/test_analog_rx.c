@@ -138,6 +138,46 @@ static void write_pgm(const char *path, const struct capture *c)
     fclose(f);
 }
 
+/*
+ * Model of the radio's passband: a symmetric low-pass applied to I and Q is a band-pass centred on
+ * the LO. Measured -6 dB skirts at +-9.6 MHz (docs/radio-bench.md); 0 disables it.
+ */
+#define BL_TAPS 63
+static double bandlimit_hz;
+static double bl_h[BL_TAPS];
+static int16_t bl_hist[2][BL_TAPS];
+
+static void bandlimit_init(double fc, double fs)
+{
+    int i;
+    double sum = 0;
+    bandlimit_hz = fc;
+    memset(bl_hist, 0, sizeof(bl_hist));
+    for (i = 0; i < BL_TAPS; i++) {
+        double x = i - (BL_TAPS - 1) / 2.0;
+        double sinc = x == 0 ? 2 * fc / fs : sin(2 * M_PI * fc / fs * x) / (M_PI * x);
+        bl_h[i] = sinc * (0.54 - 0.46 * cos(2 * M_PI * i / (BL_TAPS - 1)));
+        sum += bl_h[i];
+    }
+    for (i = 0; i < BL_TAPS; i++)
+        bl_h[i] /= sum;
+}
+
+static void bandlimit(int16_t *iq, int n)
+{
+    int k, c, i;
+    for (k = 0; k < n; k++) {
+        for (c = 0; c < 2; c++) {
+            double acc = 0;
+            memmove(&bl_hist[c][1], &bl_hist[c][0], (BL_TAPS - 1) * sizeof(int16_t));
+            bl_hist[c][0] = iq[2 * k + c];
+            for (i = 0; i < BL_TAPS; i++)
+                acc += bl_h[i] * bl_hist[c][i];
+            iq[2 * k + c] = (int16_t)(acc > 32767 ? 32767 : acc < -32768 ? -32768 : acc);
+        }
+    }
+}
+
 static analog_rx_t rx;   /* large: keep off the stack */
 static struct capture cap;
 
@@ -174,6 +214,8 @@ static void run_pipeline(const char *name, double snr_db, double offset_hz, int 
     while (done < total) {
         int n = 4096;
         gen_iq(&g, iq, n);
+        if (bandlimit_hz > 0)
+            bandlimit(iq, n);
         analog_rx_process(&rx, iq, n);
         done += n;
     }
@@ -197,8 +239,25 @@ static void run_pipeline(const char *name, double snr_db, double offset_hz, int 
     }
 }
 
+/*
+ * Exploratory (not part of `make test`): BANDSWEEP=1 build/test_analog_rx sweeps the VTX carrier
+ * offset through the modelled radio passband and prints which offsets still decode.
+ */
+static int band_sweep(void)
+{
+    int o;
+    bandlimit_init(9.6e6, 30.72e6);
+    for (o = -10; o <= 10; o += 2) {
+        printf("### offset %d MHz\n", o);
+        run_pipeline("sweep", 40, o * 1e6, 0, 0, 1, 0.2, 0, 1, 0);
+    }
+    return 0;
+}
+
 int main(void)
 {
+    if (getenv("BANDSWEEP"))
+        return band_sweep();
     test_cordic();
     test_fast_atan2();
     test_fm_tone();
@@ -206,6 +265,7 @@ int main(void)
     run_pipeline("clean", 40, 300e3, 0, 0, 1, 0.2, 28, 1, 0);
     run_pipeline("noisy", 15, 300e3, 0, 0, 1, 0.2, 20, 1, 0);
     run_pipeline("offset_1mhz", 25, 1e6, 0, 0, 1, 0.2, 25, 1, 0);
+    run_pipeline("offset_m5mhz", 25, -5e6, 0, 0, 1, 0.2, 25, 1, 0);
     run_pipeline("inverted_tx", 25, 300e3, 1, 1, 1, 0.2, 25, 1, 0);
     run_pipeline("wrong_polarity_fixed", 25, 300e3, 1, 0, 0, 0.2, 0, 0, 0);
     run_pipeline("wrong_polarity_auto", 25, 300e3, 1, 0, 1, 0.4, 25, 1, 0);
