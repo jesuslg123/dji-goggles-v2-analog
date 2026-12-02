@@ -107,6 +107,38 @@ Solo se prepara el código del receptor. La carga y la firma de la imagen del DS
 
 **Lo que puede hacer el DSP mejor que Linux [I]:** leer el buffer con su propio reloj de producción evita las costuras de la copia desde Linux, si es que las costuras vienen de eso. El decodificador ya re-engancha tras un salto de fase de unas 400 muestras, así que tolera algunas costuras.
 
+## Cargar en el DSP: todo lo que queda listo en local (2026‑12‑02)
+
+Objetivo: imagen en tiempo real. Lo que sigue está hecho y probado en el Mac; lo que no se puede probar sin el chip está marcado.
+
+| Pieza | Fichero | Estado |
+|---|---|---|
+| Receptor (FM, crominancia, CVBS NTSC, re-enganche) | `src/` | **[C]** `make test` |
+| Programa del DSP: bucle IQ → receptor → cuadros | `hal/dsp_main.c` | **[C]** ejecutado entero en el Mac contra una radio falsa (`make dsp-loop-test`: 9 cuadros en 0,3 s = 30 fps, PSNR 36,4 dB con la portadora a −5 MHz) |
+| HAL del DSP | `hal/pigeon_hal.c` | compila con una configuración de prueba; **sin tu configuración, el build se para con un mensaje** (no inventa direcciones) |
+| Valores que solo tú puedes dar | `hal/target_config.h` | plantilla comentada (copiar a `target_config_local.h`) |
+| Buzón de cuadros DSP → Linux | `include/frame_mailbox.h` | **[C]** prueba con hilo escritor y lector, 0 cuadros rotos (`make mailbox-test`) |
+| Visor en las gafas (modo vivo) | `view/analog_view.c` | compila (NDK); **[?]** el modo vivo todavía no probado en las gafas |
+| Radio falsa para probar el visor sin DSP | `view/mailbox_feed.c` | compila para Mac y gafas; **[?]** sin probar en las gafas |
+
+**Qué hay que rellenar en `target_config_local.h` [?]:**
+1. `ANALOG_MAILBOX_BASE`: dirección (vista desde el DSP) de un bloque de 0xCD000 bytes (820 KB) dentro de 0x0B6DA000 (5120 KB), 0x11A00000 (4100 KB) o 0x11F00000 (4096 KB), alineada a 4 KB. Son regiones que `sdrs_log` vuelca; el visor rechaza cualquier otra. No sé si son libres para una imagen propia ni si el DSP las ve en la misma dirección.
+2. `ANALOG_IQ_BASE`, `ANALOG_IQ_BYTES` y `ANALOG_IQ_WAIT(off,len)`: el buffer de IQ visto desde el DSP (Linux lo ve en 0xFAD76780) y cómo esperar al siguiente bloque.
+3. Opcional: `ANALOG_RF_TUNE`, `ANALOG_RF_SET_GAIN`. Por defecto no se envía nada y se supone que el X1643 original sigue sintonizando y con su AGC **[S]**. Ojo: sin enviar nada, la radio sigue con su ciclo de búsqueda (5745/5839 MHz a 20 MHz y 1,4 s en modo estrecho), y solo en 5745/5839 hay señal útil, según §6 de `docs/radio-bench.md`.
+
+**Compilar para el DSP:** necesita el toolchain de CEVA (no lo tengo). Los fuentes ya compilan en modo independiente (`-ffreestanding`, solo enteros, sin memoria dinámica). El programa es `hal/dsp_main.c` + `hal/pigeon_hal.c` + `src/*.c`, con `-DANALOG_TARGET_CONFIG='"target_config_local.h"' -Iinclude -Isrc -Ihal`.
+
+**Cuerpo de los 415 KB del cuadro:** `static analog_rx_t rx` ocupa 440 KB; hay que ponerlo en DDR, no en la RAM local del DSP **[?]** (¿tiene sitio?).
+
+**Ver la imagen:** `view/build.sh` genera `dist/libanalog_view.so`. Para el modo vivo, escribir la dirección del buzón (hex) en `/blackbox/analog_view.mailbox` y arrancar el visor como en `view/README.md`; parar con `touch /blackbox/analog_view.stop`. El registro en `/blackbox/analog_view.log` muestra cada 2 s los cuadros vistos, el latido de la radio (marca STALLED si se para) y los contadores del decodificador.
+
+**Prueba sin DSP del camino de pantalla [pendiente]:** `view/mailbox_feed` (en las gafas) crea un buzón en un fichero y publica un patrón con una barra en movimiento; con `/blackbox/analog_view.mailbox` = `file:/blackbox/fake_mailbox.bin`, el visor debería mostrarlo a ~25 cuadros por segundo. Requiere parar el interfaz de las gafas, como en las pruebas del visor.
+
+**Lo que no sé si funcionará en tiempo real [?]:**
+- Con el DSP leyendo el IQ en continuo no deberían aparecer las costuras de los volcados, pero no lo sabemos.
+- Un cuadro NTSC completo sale por cada dos campos (30 por segundo); si falla el sincronismo vertical no se publica nada y la pantalla se queda en el último cuadro. El latido del buzón permite distinguir «DSP parado» de «sin cuadros».
+- El decodificador solo publica cuadros con campos válidos; con relaciones de ruido bajas puede tardar.
+
 ## Rendimiento
 
 Medido en un Apple M4, C escalar `-O2`, coste por muestra compleja de entrada (tiempo real a 30,72 Msps = 32,55 ns):

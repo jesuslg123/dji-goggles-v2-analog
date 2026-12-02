@@ -107,4 +107,8 @@ int hal_frame_out(const uint8_t *luma, int width, int height);
  *   [?] Their addresses and format. */
 void hal_log(const char *msg);
 
+/* Decoder counters and a liveness tick for the Linux side (see include/frame_mailbox.h). */
+void hal_report(uint32_t lines_rendered, uint32_t coasted_lines, uint32_t relocks, uint32_t lock_losses);
+void hal_heartbeat(void);
+
 #endif

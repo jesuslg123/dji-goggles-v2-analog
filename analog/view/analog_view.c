@@ -17,6 +17,11 @@
  * Build: view/build.sh (Android NDK, armv7). Log: /blackbox/analog_view.log
  */
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+
+#include "frame_mailbox.h"
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -255,6 +260,94 @@ static uint8_t *make_pattern(int *w, int *h)
     return img;
 }
 
+
+/* ---- live frames from the radio (frame mailbox) ---- */
+
+#define MAILBOX_PATH "/blackbox/analog_view.mailbox" /* "HEXADDR" (modem DDR) or "file:/path" (test) */
+#define STOP_PATH "/blackbox/analog_view.stop"
+
+/* Regions of the modem DDR that bin/sdrs_log itself dumps; the only physical memory read here. */
+static const struct { uint32_t base, bytes; } allowed[] = {
+    {0x0B6DA000u, 5120u * 1024u}, {0x11A00000u, 4100u * 1024u}, {0x11F00000u, 4096u * 1024u}};
+
+static const uint8_t *mailbox_open(void)
+{
+    char s[256] = {0};
+    FILE *f = fopen(MAILBOX_PATH, "r");
+    void *p;
+    int fd;
+    if (!f)
+        return NULL;
+    if (fscanf(f, "%255s", s) != 1)
+        s[0] = 0;
+    fclose(f);
+    if (!strncmp(s, "file:", 5)) {
+        fd = open(s + 5, O_RDONLY);
+        if (fd < 0) {
+            logf_("analog_view: mailbox file %s: cannot open", s + 5);
+            return NULL;
+        }
+        p = mmap(NULL, FM_TOTAL_BYTES, PROT_READ, MAP_SHARED, fd, 0);
+    } else {
+        unsigned long base = strtoul(s, NULL, 16);
+        unsigned i;
+        int ok = 0;
+        for (i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++)
+            if (base >= allowed[i].base && base + FM_TOTAL_BYTES <= (unsigned long)allowed[i].base + allowed[i].bytes)
+                ok = 1;
+        if (!ok || (base & 0xfff)) {
+            logf_("analog_view: mailbox address %s refused (outside the sdrs_log regions or unaligned)", s);
+            return NULL;
+        }
+        fd = open("/dev/mem", O_RDONLY | O_SYNC);
+        if (fd < 0) {
+            logf_("analog_view: /dev/mem cannot be opened");
+            return NULL;
+        }
+        p = mmap(NULL, FM_TOTAL_BYTES, PROT_READ, MAP_SHARED, fd, (off_t)base);
+    }
+    if (p == MAP_FAILED) {
+        logf_("analog_view: mailbox mmap failed");
+        return NULL;
+    }
+    logf_("analog_view: mailbox %s mapped", s);
+    return (const uint8_t *)p;
+}
+
+/* Copy the newest mailbox frame into the displayed luma plane until the stop file appears. */
+static void live_loop(const uint8_t *box, uint8_t *dst, mem_sync_fn sync, duss_hal_mem_handle_t mem)
+{
+    static uint8_t tmp[FM_WIDTH * FM_HEIGHT];
+    const fm_header_t *h = (const fm_header_t *)box;
+    uint32_t seq = 0, frames = 0, last_beat = 0, last_log_seq = 0;
+    int idle_ms = 0, ms = 0, y;
+    for (;;) {
+        if (access(STOP_PATH, F_OK) == 0)
+            return;
+        if (fm_valid(box) && fm_read_latest(box, tmp, &seq)) {
+            for (y = 0; y < FM_HEIGHT; y++)
+                memcpy(dst + (size_t)y * YUV_STRIDE, tmp + (size_t)y * FM_WIDTH, FM_WIDTH);
+            sync(mem, 1);
+            frames++;
+            idle_ms = 0;
+        }
+        usleep(8000);
+        idle_ms += 8;
+        ms += 8;
+        if (ms >= 2000) {
+            ms = 0;
+            logf_("analog_view: live seq %u (shown %u), radio heartbeat %u%s, lines %u coasted %u relocks %u losses %u",
+                  (unsigned)h->seq, frames, (unsigned)h->heartbeat,
+                  h->heartbeat == last_beat ? " (STALLED)" : "", (unsigned)h->lines_rendered,
+                  (unsigned)h->coasted_lines, (unsigned)h->relocks, (unsigned)h->lock_losses);
+            if (h->seq == last_log_seq && idle_ms > 2000)
+                logf_("analog_view: no new frame for %d ms", idle_ms);
+            last_beat = h->heartbeat;
+            last_log_seq = h->seq;
+        }
+    }
+}
+
 /* ---- display thread ---- */
 
 static void *view_thread(void *arg)
@@ -267,6 +360,7 @@ static void *view_thread(void *arg)
     char dev[PROP_VALUE_MAX] = {0};
     int v2, i, w = 0, h = 0, waited = 0, mode, yuv;
     uint8_t *img;
+    const uint8_t *box;
     phys_fn get_phys = (phys_fn)hal_sym("duss_hal_mem_get_phys_addr");
     blending_fn set_blending = (blending_fn)hal_sym("duss_hal_display_plane_blending_set");
     mem_map_fn mem_map = (mem_map_fn)hal_sym("duss_hal_mem_map");
@@ -305,7 +399,8 @@ static void *view_thread(void *arg)
         logf_("analog_view: blending failed");
         return NULL;
     }
-    mode = read_mode();
+    box = mailbox_open();
+    mode = box ? MODE_NV12 : read_mode(); /* live frames are 720x576 luma: NV12 window */
     yuv = mode != MODE_RGBA;
     if (yuv) {
         /* 720x576 picture centred in the 1440x810 window, no scaling. */
@@ -370,7 +465,14 @@ static void *view_thread(void *arg)
     mem_sync(mem[0], 1);
     logf_("analog_view: push_frame -> %d", push(g_disp, plane, &fb[0]));
 
-    sleep(ANALOG_VIEW_SECONDS);
+    if (box) {
+        /* keep the plane up and follow the radio; frames are written straight into the displayed buffer */
+        unlink(STOP_PATH);
+        logf_("analog_view: live mode, stop with: touch %s", STOP_PATH);
+        live_loop(box, va[0], mem_sync, mem[0]);
+    } else {
+        sleep(ANALOG_VIEW_SECONDS);
+    }
     pb.is_enable = 0; /* hide the plane again; it stays acquired */
     logf_("analog_view: done, plane disabled -> %d", set_blending(g_disp, plane, &pb));
     return NULL;

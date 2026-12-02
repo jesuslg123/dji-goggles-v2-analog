@@ -7,5 +7,8 @@ BIN=$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)
 [ -x "$BIN/armv7a-linux-androideabi23-clang" ] || { echo "Android NDK not found (set NDK=...)"; exit 1; }
 mkdir -p dist
 "$BIN/armv7a-linux-androideabi23-clang" -shared -fPIC -O2 -Wall -Wextra -Wl,-s \
-    -o dist/libanalog_view.so analog_view.c -ldl
+    -I../include -o dist/libanalog_view.so analog_view.c -ldl
 echo "built dist/libanalog_view.so"
+"$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
+    -o dist/mailbox_feed mailbox_feed.c
+echo "built dist/mailbox_feed"
