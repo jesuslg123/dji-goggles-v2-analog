@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 
 #include "frame_mailbox.h"
+#include "analog_rx.h"
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -270,6 +271,8 @@ static uint8_t *make_pattern(int *w, int *h)
 static const struct { uint32_t base, bytes; } allowed[] = {
     {0x0B6DA000u, 5120u * 1024u}, {0x11A00000u, 4100u * 1024u}, {0x11F00000u, 4096u * 1024u}};
 
+static int g_snap;
+
 static const uint8_t *mailbox_open(void)
 {
     char s[256] = {0};
@@ -281,6 +284,10 @@ static const uint8_t *mailbox_open(void)
     if (fscanf(f, "%255s", s) != 1)
         s[0] = 0;
     fclose(f);
+    if (!strcmp(s, "snap")) {
+        g_snap = 1;
+        return (const uint8_t *)1; /* no mailbox: snapshot mode */
+    }
     if (!strncmp(s, "file:", 5)) {
         fd = open(s + 5, O_RDONLY);
         if (fd < 0) {
@@ -327,7 +334,8 @@ static void live_loop(const uint8_t *box, uint8_t *dst, mem_sync_fn sync, duss_h
         if (fm_valid(box) && fm_read_latest(box, tmp, &seq)) {
             for (y = 0; y < FM_HEIGHT; y++)
                 memcpy(dst + (size_t)y * YUV_STRIDE, tmp + (size_t)y * FM_WIDTH, FM_WIDTH);
-            sync(mem, 1);
+            if (access("/blackbox/analog_view.nosync", F_OK) != 0)
+                sync(mem, 1); /* test switch: the file disables the per-frame cache sync */
             frames++;
             idle_ms = 0;
         }
@@ -346,6 +354,92 @@ static void live_loop(const uint8_t *box, uint8_t *dst, mem_sync_fn sync, duss_h
             last_log_seq = h->seq;
         }
     }
+}
+
+/* ---- snapshot mode: decode the IQ buffer on the ARM, a strip at a time ---- */
+
+/*
+ * Reads the IQ buffer (0xFAD76780, 294 KB: the radio rewrites it every 2.4 ms) with 4 KB reads from /dev/fmem,
+ * decodes it with analog_rx on the ARM (about 17 ms for the 74k samples) and paints the ~34 decoded lines at a
+ * rolling vertical position, so the picture is a mosaic of strips refreshed a few times a second. Not video:
+ * the ARM cannot follow 123 MB/s (that needs the DSP), and each snapshot has phase jumps from the copy.
+ * Only the 0xFAD40000 region (512 KB) that bin/sdrs_log itself dumps is read.
+ */
+#define SNAP_BASE 0xFAD40000u
+#define SNAP_IQ_OFF 0x36780u
+#define SNAP_BYTES (0x80000u - SNAP_IQ_OFF)
+
+static analog_rx_t snap_rx;
+static uint8_t snap_buf[SNAP_BYTES];
+
+static int snap_read(int fd)
+{
+    uint32_t off;
+    for (off = 0; off < SNAP_BYTES; off += 4096) {
+        uint32_t n = SNAP_BYTES - off < 4096 ? SNAP_BYTES - off : 4096;
+        if (pread64(fd, snap_buf + off, n, (off64_t)SNAP_BASE + SNAP_IQ_OFF + off) /* 64-bit: 0xFAD40000 > 2 GB */ != (ssize_t)n)
+            return -1;
+    }
+    return 0;
+}
+
+/* Decode the snapshot; returns the number of lines rendered (rows 0,2,4... of snap_rx.cvbs.frame). */
+static int snap_decode(void)
+{
+    analog_rx_config_t cfg;
+    int n = (int)(SNAP_BYTES / 4u), k, forced = 0;
+    analog_rx_default_config(&cfg);
+    cfg.standard = CVBS_NTSC;
+    cfg.auto_polarity = 0;
+    if (analog_rx_init(&snap_rx, &cfg) != 0)
+        return 0;
+    memset(snap_rx.cvbs.frame, 0, sizeof(snap_rx.cvbs.frame));
+    for (k = 0; k < n; k += 1024) {
+        int m = n - k < 1024 ? n - k : 1024;
+        analog_rx_process(&snap_rx, (const int16_t *)(snap_buf + (size_t)k * 4), m);
+        if (snap_rx.cvbs.locked && snap_rx.cvbs.field == 0 && !forced) {
+            snap_rx.cvbs.field = 1; /* a snapshot holds no usable vertical sync: draw from the first locked line */
+            snap_rx.cvbs.first_k[0] = 0;
+            snap_rx.cvbs.cur_k = 0;
+            forced = 1;
+        }
+    }
+    return snap_rx.cvbs.locked ? (int)snap_rx.cvbs.lines_rendered : 0;
+}
+
+static void snap_loop(uint8_t *dst)
+{
+    int fd = open("/dev/fmem", O_RDONLY), roll = 0, ms = 0, strips = 0, tries = 0, y, i;
+    if (fd < 0) {
+        logf_("analog_view: snapshot: /dev/fmem cannot be opened");
+        return;
+    }
+    memset(dst, 0, (size_t)YUV_STRIDE * YUV_H);
+    memset(dst + (size_t)YUV_STRIDE * YUV_H, 128, (size_t)YUV_STRIDE * YUV_H / 2);
+    for (;;) {
+        int lines;
+        if (access(STOP_PATH, F_OK) == 0)
+            break;
+        tries++;
+        if (snap_read(fd) == 0 && (lines = snap_decode()) >= 10) {
+            if (lines > 40)
+                lines = 40;
+            for (i = 0; i < lines; i++) {
+                const uint8_t *src = &snap_rx.cvbs.frame[(size_t)(2 * i) * CVBS_OUT_WIDTH];
+                for (y = 0; y < 2; y++)
+                    memcpy(dst + (size_t)((roll + 2 * i + y) % YUV_H) * YUV_STRIDE, src, YUV_W);
+            }
+            roll = (roll + 2 * lines) % YUV_H;
+            strips++;
+        }
+        usleep(150000);
+        ms += 150;
+        if (ms >= 3000) {
+            ms = 0;
+            logf_("analog_view: snapshot: %d strips painted of %d tries", strips, tries);
+        }
+    }
+    close(fd);
 }
 
 /* ---- display thread ---- */
@@ -468,8 +562,11 @@ static void *view_thread(void *arg)
     if (box) {
         /* keep the plane up and follow the radio; frames are written straight into the displayed buffer */
         unlink(STOP_PATH);
-        logf_("analog_view: live mode, stop with: touch %s", STOP_PATH);
-        live_loop(box, va[0], mem_sync, mem[0]);
+        logf_("analog_view: %s mode, stop with: touch %s", g_snap ? "snapshot" : "live", STOP_PATH);
+        if (g_snap)
+            snap_loop(va[0]);
+        else
+            live_loop(box, va[0], mem_sync, mem[0]);
     } else {
         sleep(ANALOG_VIEW_SECONDS);
     }

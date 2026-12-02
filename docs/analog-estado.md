@@ -68,6 +68,12 @@ Detalle y etiquetas **[C]/[I]/[?]** en `docs/radio-bench.md` §6–7b. Resumen:
 - **Pendiente [?]:** potencia absoluta (sin generador ni atenuadores no se puede), causa de los reinicios espontáneos de las gafas, ráfagas a 5839 MHz.
 - **Consecuencia para C [I]:** el receptor propio deberá trabajar sobre el IQ de 20 MHz del LO y centrar el canal con un desplazamiento digital; la AGC de la radio ya mueve la ganancia, así que el DSP de demodulación no debería asumir un nivel fijo.
 
+## 3c. Estado del receptor y del visor (2026‑12‑02)
+
+- **Hecho [C]:** el receptor propio engancha vídeo real de un VTX (NTSC), se ven zonas de imagen en los volcados (confirmado por la persona que los mira). El programa del DSP y su HAL pasan una prueba completa en el Mac contra una radio simulada (`make test` en `analog/`).
+- **No hecho:** imagen en vivo en las gafas. Falta (a) cargar el DSP, que haces tú, y (b) un visor en las gafas que no las deje inestables: en 4 sesiones se congelaron. Detalle y lista ordenada en `analog/README.md`, «Estado final del visor en las gafas y lo que falta».
+- **Para subir a GitHub:** solo las ramas `analog-dsp` y `main`; el remoto debe seguir privado.
+
 ## 4. Archivos y herramientas
 
 | Ruta | Qué es |

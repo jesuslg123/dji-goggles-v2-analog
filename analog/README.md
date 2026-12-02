@@ -144,6 +144,21 @@ Objetivo: imagen en tiempo real. Lo que sigue está hecho y probado en el Mac; l
 - Un cuadro NTSC completo sale por cada dos campos (30 por segundo); si falla el sincronismo vertical no se publica nada y la pantalla se queda en el último cuadro. El latido del buzón permite distinguir «DSP parado» de «sin cuadros».
 - El decodificador solo publica cuadros con campos válidos; con relaciones de ruido bajas puede tardar.
 
+## Estado final del visor en las gafas y lo que falta (2026‑12‑02)
+
+**Verificado en las gafas [C]:** el mod se carga dentro del interfaz y muestra una imagen estática (carta de ajuste); en modo vivo con el buzón falso se vio «una línea que se movía de izquierda a derecha sobre los cuadros» (usuario). En `view/README.md` están los pasos.
+
+**No verificado / falla [C]:** en 4 sesiones seguidas con el mod en modo vivo o de instantáneas, a los pocos segundos la pantalla se quedó congelada o solo mostró el logo y adb desapareció, y hubo que reiniciar las gafas. También se perdió adb sin tocar nada (una vez con el interfaz normal) **[C]**. La causa **no está identificada [?]**. Lo que ya se descartó: el volumen de escritura en disco (el buzón falso en `/tmp`, en RAM, falló igual), la sincronización de caché por cuadro (`/blackbox/analog_view.nosync`) y la CPU de la radio falsa (14 % en 4 s). Sospecha sin comprobar **[?]**: arrancar `dji_gls_wm150_original` a mano tras `setprop dji.glasses_wm150_service 0` deja el sistema inestable; el visor debería cargarse como lo hace msp-osd (por el cargador de mods de wtfos al arrancar el servicio), no a mano.
+
+**Modo de instantáneas (`echo snap > /blackbox/analog_view.mailbox`):** la lectura de 294 KB con `pread64` desde `/dev/fmem` y la decodificación en el ARM están escritas pero **no han llegado a pintar nada en las gafas [?]**; la primera versión tenía un fallo de 32 bits (corregido: `pread64`), y la sesión siguiente se cayó antes de poder comprobar. El mismo cálculo en el Mac sí funciona: `probe/mosaic.py DIR OUT.pgm` apila las franjas decodificadas de un directorio de volcados.
+
+**Lo que falta, ordenado:**
+1. Cargar el visor por el cargador de mods de wtfos en vez de a mano, y repetir la prueba con la radio falsa (descarta o confirma la sospecha de arriba).
+2. Que el DSP escriba el buzón: necesita tu imagen del DSP con `hal/pigeon_hal.c` y las direcciones de `hal/target_config.h` ([S] marcadas allí).
+3. Comprobar en el chip que el anillo de IQ se comporta como el modelo de `include/iq_ring.h`.
+4. Velocidad: el visor copia 415 KB al búfer ion por cuadro; con sincronización de caché va a ~8 cuadros/s, sin ella a ~23 cuadros/s **[C]**. NTSC solo llena 480 filas de 576 (el resto del buzón queda a 0) **[I]**.
+5. Audio, color y OSD no están: solo luma.
+
 ## Rendimiento
 
 Medido en un Apple M4, C escalar `-O2`, coste por muestra compleja de entrada (tiempo real a 30,72 Msps = 32,55 ns):

@@ -89,3 +89,16 @@ Pendiente **[?]**: qué dirección de la DDR del módem usará el firmware propi
 ## Siguiente paso
 
 Conectarlo con el receptor siguiendo el diseño de arriba en cuanto haya código de radio que escriba cuadros.
+
+## Modos con el receptor (2026‑12‑02)
+
+`/blackbox/analog_view.mailbox` elige de dónde salen los cuadros:
+
+| Contenido del fichero | Modo | Estado |
+|---|---|---|
+| (no existe) | cuadro estático de `/blackbox/analog_view.pgm` o patrón de prueba, 45 s | **[C]** funciona |
+| `HEXADDR` (0x0B6DA000, 0x11A00000 o 0x11F00000, alineada a 4 KB) | vivo: copia el cuadro más reciente del buzón del DSP (`include/frame_mailbox.h`) | compila; sin DSP no se puede probar **[?]** |
+| `file:/ruta` | vivo desde un fichero (con `dist/mailbox_feed` como radio falsa) | se vio moverse la línea; luego las gafas se colgaron **[C]** |
+| `snap` | instantáneas: lee el buffer de IQ, decodifica en el ARM y pinta franjas rotando | sin verificar **[?]** |
+
+Parar: `touch /blackbox/analog_view.stop`. Registro: `/blackbox/analog_view.log` (cada 2–3 s). `touch /blackbox/analog_view.nosync` desactiva la sincronización de caché por cuadro (más rápido). Ver el estado de fiabilidad en `analog/README.md`, «Estado final del visor».
