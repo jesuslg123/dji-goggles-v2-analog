@@ -8,8 +8,8 @@
  *
  * Design (all [S], chosen here, nothing of it comes from the stock firmware):
  *   - header + 2 frame slots; the writer always fills the slot that is NOT the latest one, then
- *     makes it the latest and bumps `seq`, so a reader copying the latest slot is only disturbed if the
- *     writer finishes two whole frames during one copy (the reader checks `seq` before and after);
+ *     makes it the latest and bumps `seq`. A reader copying the latest slot is only disturbed if the writer
+ *     STARTS two more frames during the copy (`begun`, checked after the copy);
  *   - 8-bit luma, 720 x 576 (the decoder's output size), stride = width;
  *   - a few counters from the decoder and a small text log, so the Linux side can see what the radio does.
  */
@@ -38,7 +38,8 @@ typedef struct {
     uint32_t heartbeat;   /* incremented by fm_beat(); shows the radio side is alive even with no picture */
     uint32_t lines_rendered, coasted_lines, relocks, lock_losses;
     uint32_t log_head;    /* next write offset into log[] */
-    uint32_t reserved[17];
+    uint32_t begun;       /* number of frames whose write has started (>= seq); lets a reader detect being overtaken */
+    uint32_t reserved[16];
     char log[FM_LOG_BYTES];
 } fm_header_t;
 
@@ -80,6 +81,8 @@ static inline int fm_publish(void *base, const uint8_t *luma, int width, int hei
     if (width != FM_WIDTH || height > FM_HEIGHT)
         return -1;
     next = h->latest ^ 1u;
+    h->begun = h->begun + 1;
+    fm_barrier();
     memcpy(FM_SLOT(base, next), luma, (size_t)width * (size_t)height);
     fm_barrier();
     h->latest = next;
@@ -119,16 +122,20 @@ static inline int fm_read_latest(const void *base, uint8_t *dst, uint32_t *last_
     const volatile fm_header_t *h = (const volatile fm_header_t *)base;
     int tries;
     for (tries = 0; tries < 4; tries++) {
-        uint32_t s1 = h->seq, slot, s2;
+        uint32_t s1 = h->seq, slot, b2;
         if (s1 == *last_seq)
             return 0;
         fm_barrier();
         slot = h->latest & 1u;
         memcpy(dst, FM_SLOT(base, slot), (size_t)FM_WIDTH * FM_HEIGHT);
         fm_barrier();
-        s2 = h->seq;
-        if (s2 - s1 < 2u) { /* the writer did not lap us: the slot we read stayed intact */
-            *last_seq = s2;
+        b2 = h->begun;
+        /*
+         * The slot we copied held frame s1 (or a newer one). The writer fills the other slot first, so it only
+         * touches ours again when it STARTS frame s1+2. If it has not started that one, the copy is intact.
+         */
+        if (b2 - s1 <= 1u) {
+            *last_seq = s1;
             return 1;
         }
     }

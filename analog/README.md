@@ -117,7 +117,7 @@ Objetivo: imagen en tiempo real. Lo que sigue está hecho y probado en el Mac; l
 | Programa del DSP: bucle IQ → receptor → cuadros | `hal/dsp_main.c` | **[C]** ejecutado entero en el Mac contra una radio falsa (`make dsp-loop-test`: 9 cuadros en 0,3 s = 30 fps, PSNR 36,4 dB con la portadora a −5 MHz) |
 | HAL del DSP | `hal/pigeon_hal.c` | compila con una configuración de prueba; **sin tu configuración, el build se para con un mensaje** (no inventa direcciones) |
 | Valores que solo tú puedes dar | `hal/target_config.h` | plantilla comentada (copiar a `target_config_local.h`) |
-| Buzón de cuadros DSP → Linux | `include/frame_mailbox.h` | **[C]** prueba con hilo escritor y lector, 0 cuadros rotos (`make mailbox-test`) |
+| Buzón de cuadros DSP → Linux | `include/frame_mailbox.h` | **[C]** prueba con hilo escritor y lector, 0 cuadros rotos en 11 ejecuciones (`make mailbox-test`). La primera versión tenía una carrera (2 de 3000 cuadros rotos); la prueba la encontró y se corrigió con el contador `begun` |
 | Visor en las gafas (modo vivo) | `view/analog_view.c` | compila (NDK); **[?]** el modo vivo todavía no probado en las gafas |
 | Radio falsa para probar el visor sin DSP | `view/mailbox_feed.c` | compila para Mac y gafas; **[?]** sin probar en las gafas |
 
