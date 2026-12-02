@@ -89,10 +89,12 @@ int hal_rf_set_gain_index(int index);
  *       Video plane 1440x1520; pixfmt enum: 0 YUV8 SP420 (NV12), 1 YUV10 SP420, 2 YUV8 SP422,
  *       3 YUV10 SP422, 4 YUV8 P444, 5 YUV10 P444, 6 RGBA8888, 7 RGB101010, 8 RAW8, 9 RGB8888,
  *       10 BGR888_I32, 11 ABGR8_I32.
- *   [I] The display needs state the GUI sets up (panel power/timing). Output path for the
- *       receiver: a wtfos mod inside dji_gls_wm150 using its live display session, fed by the
- *       DSP through shared DDR. [?] the GUI's display handle/plane usage, the ion region the
- *       DSP can reach.
+ *   [C] Working output path (view/analog_view.c, msp-osd method): code loaded inside
+ *       dji_gls_wm150 interposes duss_hal_mem_alloc / duss_hal_display_aquire_plane to get the
+ *       GUI's ion + display handles, acquires plane 6 (mode 6 on V2), 2 ion buffers of
+ *       1440x810 RGBA (pixfmt 20012, bytes B,G,R,~A), push_frame once, then update in place.
+ *       Verified on hardware 2026-12-02 (receiver test card visible).
+ *   [?] Shared memory region reachable by both the radio DSP and Linux.
  */
 int hal_frame_out(const uint8_t *luma, int width, int height);
 

@@ -8,6 +8,7 @@ Firmware experimental para recibir vídeo FPV analógico (FM, 5,8 GHz) con la ra
 |---|---|
 | Procesado de señal (`src/`) | Escrito y **probado en el Mac** con señal sintética (ver "Pruebas"). |
 | Capa de hardware (`hal/pigeon_hal.h`) | Interfaz definida. Cada función anota qué se sabe y qué falta. |
+| Salida de imagen (`view/`) | **Probada en hardware**: un mod dentro del interfaz muestra en las gafas un cuadro decodificado por `analog_rx`. |
 | Implementación para el chip (`hal/pigeon_hal.c`) | **No escrita a propósito**: se para con `#error`. Faltan direcciones y formatos que no conocemos ([?]); rellenarlos a ciegas tocaría registros al azar. |
 | Compilación para CEVA | No hecha. Requiere el toolchain de CEVA, que no es público. |
 | Prueba en hardware | Ninguna. |
@@ -106,7 +107,7 @@ Todo está detallado en `hal/pigeon_hal.h`. Resumen:
    - Pero `panel power on` falla y `push_frame` devuelve −1001 o se bloquea. **No se ha conseguido pintar nada**: con el interfaz parado, la pantalla se queda congelada en la última imagen y no aparece el color de prueba (observado por el usuario). Al restaurar, solo se reinicia el interfaz; las gafas no se reinician (uptime continuo).
    - Formatos de píxel: 0 = NV12, 2 = YUV 4:2:2, 6 = RGBA8888, 9 = RGB8888, entre otros.
 
-   **[I]** La pantalla necesita un estado que prepara el interfaz (encendido del panel, temporización). El camino de salida más prometedor es un **mod de wtfos dentro de `dji_gls_wm150`** que use la sesión de pantalla que ese proceso ya tiene abierta, como hizo el mod low‑band. **[?]** Cómo usa el interfaz su manejador y planos, y qué región de memoria compartida puede alcanzar el DSP.
+   **[C] Resuelto con un mod dentro del interfaz** (`view/`, método de msp-osd): intercepta los manejadores de pantalla e ion del interfaz, reserva un plano propio de 1440 × 810 RGBA y empuja cuadros. **Probado en hardware: la carta de ajuste decodificada por `analog_rx` se ve en las gafas** (2026‑12‑02). Detalle en [`view/README.md`](view/README.md). **[?]** Qué región de memoria compartida pueden ver a la vez la radio y Linux.
 
    **Cuidado:** `test_disp` atrapa las señales normales y no termina con `timeout`; hay que matarlo con `kill -9` y volver a arrancar el interfaz.
 5. **[?] Arranque:** qué núcleo carga los DSP, qué formato de imagen espera y qué mensaje de configuración inicial espera cada XC4500 (`DSP[%d] recv cpu cfg msg` **[C]**).

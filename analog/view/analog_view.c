@@ -1,0 +1,305 @@
+/*
+ * analog_view: show a picture on the DJI Goggles V2 screens from inside the stock GUI process.
+ *
+ * Output-path test for the analog receiver: the receiver will hand frames to this code.
+ * For now it shows /blackbox/analog_view.pgm (8-bit grey P5, e.g. a frame decoded by
+ * analog_rx) or a test pattern if the file is missing, for ANALOG_VIEW_SECONDS, then
+ * makes the plane transparent again.
+ *
+ * Method (as used by fpv-wtf/msp-osd, reimplemented here):
+ *   - be loaded into dji_gls_wm150_original (LD_PRELOAD for a manual test),
+ *   - interpose duss_hal_mem_alloc / duss_hal_display_aquire_plane to learn the GUI's
+ *     ion handle and display instance (the GUI owns /dev/dmi_display_tx exclusively),
+ *   - acquire an extra plane, set per-pixel-alpha blending, allocate two ion buffers,
+ *     push buffer 0 once and then update it in place.
+ * V2 pixel layout: bytes B, G, R, A with A inverted (0 = opaque, 255 = transparent).
+ *
+ * Build: view/build.sh (Android NDK, armv7). Log: /blackbox/analog_view.log
+ */
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/system_properties.h>
+#include <time.h>
+#include <unistd.h>
+
+/* ---- minimal libduml_hal declarations (layouts from public reverse engineering) ---- */
+
+typedef int32_t duss_result_t;
+typedef struct duss_hal_obj *duss_hal_obj_handle_t;
+typedef struct duss_hal_mem_buf *duss_hal_mem_handle_t;
+typedef struct duss_disp_instance duss_disp_instance_t; /* opaque here */
+typedef int8_t duss_disp_plane_id_t;
+
+struct duss_object_s {
+    int ref_count; /* missing this shifted every field: push_frame read the pixel format as the buffer */
+    void *lock;
+    void (*on_released)(struct duss_object_s *);
+};
+
+struct duss_frame_plane_s {
+    int32_t bytes_per_line;
+    int32_t offset;
+    int32_t plane_height;
+    int32_t bytes_written;
+};
+
+struct __attribute__((__packed__)) duss_frame_buffer_s {
+    struct duss_object_s obj;
+    duss_hal_mem_handle_t buffer;
+    int32_t pixel_format;
+    uint32_t unknown;
+    int64_t time_stamp;
+    int32_t width;
+    int32_t height;
+    struct duss_frame_plane_s planes[4];
+    int32_t plane_count;
+    uint32_t frame_id;
+};
+
+struct __attribute__((__packed__)) duss_plane_blending_s {
+    uint8_t is_enable;
+    uint8_t glb_alpha_en;
+    uint8_t pad0[2];
+    int32_t glb_alpha_val;
+    uint8_t blending_alg;
+    int8_t order;
+    uint8_t pad1[2];
+    int32_t hoffset;
+    int32_t voffset;
+};
+
+#define PIXFMT_RGBA8888 20002
+#define PIXFMT_RGBA8888_GOGGLES_V2 20012
+
+typedef duss_result_t (*mem_alloc_fn)(duss_hal_obj_handle_t, duss_hal_mem_handle_t *, uint32_t,
+                                      uint32_t, uint32_t, uint32_t);
+typedef duss_result_t (*aquire_plane_fn)(duss_disp_instance_t *, uint8_t, duss_disp_plane_id_t *);
+typedef duss_result_t (*blending_fn)(duss_disp_instance_t *, duss_disp_plane_id_t,
+                                     struct duss_plane_blending_s *);
+typedef duss_result_t (*mem_map_fn)(duss_hal_mem_handle_t, void **);
+typedef duss_result_t (*mem_sync_fn)(duss_hal_mem_handle_t, uint32_t);
+typedef duss_result_t (*push_frame_fn)(duss_disp_instance_t *, duss_disp_plane_id_t,
+                                       struct duss_frame_buffer_s *);
+
+/* ---- settings ---- */
+
+#define FB_W 1440
+#define FB_H 810
+#define FB_BYTES (FB_W * FB_H * 4) /* 0x473100 */
+#define PLANE_ID 6
+#define VOFFSET 575 /* value msp-osd uses for the injected plane */
+#define ANALOG_VIEW_SECONDS 90
+#define IMAGE_PATH "/blackbox/analog_view.pgm"
+#define LOG_PATH "/blackbox/analog_view.log"
+
+static void *g_hal;
+static mem_alloc_fn real_mem_alloc;
+static aquire_plane_fn real_aquire_plane;
+static duss_hal_obj_handle_t g_ion;
+static duss_disp_instance_t *g_disp;
+
+static void logf_(const char *fmt, ...)
+{
+    FILE *f = fopen(LOG_PATH, "a");
+    va_list ap;
+    if (!f)
+        return;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static void *hal_sym(const char *name)
+{
+    void *p = dlsym(RTLD_NEXT, name);
+    if (p)
+        return p;
+    if (!g_hal)
+        g_hal = dlopen("/system/lib/libduml_hal.so", RTLD_NOW);
+    return g_hal ? dlsym(g_hal, name) : NULL;
+}
+
+/* Interposed: the first call tells us the GUI's ion handle. */
+duss_result_t duss_hal_mem_alloc(duss_hal_obj_handle_t h, duss_hal_mem_handle_t *m, uint32_t size,
+                                 uint32_t a, uint32_t b, uint32_t c)
+{
+    if (!real_mem_alloc)
+        real_mem_alloc = (mem_alloc_fn)hal_sym("duss_hal_mem_alloc");
+    if (!real_mem_alloc)
+        return -1;
+    if (!g_ion)
+        g_ion = h;
+    return real_mem_alloc(h, m, size, a, b, c);
+}
+
+/* Interposed: the GUI acquiring its plane 5 tells us its display instance. */
+duss_result_t duss_hal_display_aquire_plane(duss_disp_instance_t *disp, uint8_t type,
+                                            duss_disp_plane_id_t *plane_id)
+{
+    if (!real_aquire_plane)
+        real_aquire_plane = (aquire_plane_fn)hal_sym("duss_hal_display_aquire_plane");
+    if (!real_aquire_plane)
+        return -1;
+    if (!g_disp && plane_id && *plane_id == 5)
+        g_disp = disp;
+    return real_aquire_plane(disp, type, plane_id);
+}
+
+/* ---- picture ---- */
+
+/* Reads a binary PGM (P5, maxval 255). Returns a malloc'd buffer or NULL. */
+static uint8_t *read_pgm(const char *path, int *w, int *h)
+{
+    FILE *f = fopen(path, "rb");
+    char magic[3] = {0};
+    int maxv = 0;
+    uint8_t *buf;
+    if (!f)
+        return NULL;
+    if (fscanf(f, "%2s %d %d %d", magic, w, h, &maxv) != 4 || strcmp(magic, "P5") || maxv != 255 ||
+        *w <= 0 || *h <= 0 || *w > 4096 || *h > 4096) {
+        fclose(f);
+        return NULL;
+    }
+    fgetc(f); /* single whitespace after header */
+    buf = malloc((size_t)*w * *h);
+    if (buf && fread(buf, 1, (size_t)*w * *h, f) != (size_t)*w * *h) {
+        free(buf);
+        buf = NULL;
+    }
+    fclose(f);
+    return buf;
+}
+
+/* Fit the grey picture to the 1440x810 plane (aspect kept, centred); outside is transparent. */
+static void draw_grey(uint8_t *fb, const uint8_t *img, int w, int h)
+{
+    int dh = FB_H, dw = (int)((int64_t)w * FB_H / h), x0, y, x;
+    if (dw > FB_W) {
+        dw = FB_W;
+        dh = (int)((int64_t)h * FB_W / w);
+    }
+    x0 = (FB_W - dw) / 2;
+    memset(fb, 0xFF, FB_BYTES); /* transparent */
+    for (y = 0; y < dh; y++) {
+        const uint8_t *src = img + (size_t)(y * h / dh) * w;
+        uint8_t *dst = fb + ((size_t)(y + (FB_H - dh) / 2) * FB_W + x0) * 4;
+        for (x = 0; x < dw; x++) {
+            uint8_t g = src[x * w / dw];
+            dst[4 * x] = g;     /* B */
+            dst[4 * x + 1] = g; /* G */
+            dst[4 * x + 2] = g; /* R */
+            dst[4 * x + 3] = 0; /* inverted alpha: opaque */
+        }
+    }
+}
+
+static void draw_pattern(uint8_t *fb)
+{
+    static uint8_t img[576][720];
+    int x, y;
+    for (y = 0; y < 576; y++)
+        for (x = 0; x < 720; x++)
+            img[y][x] = y < 288 ? (uint8_t)(x / 90 * 255 / 7) : ((x / 40 + y / 40) & 1) ? 255 : 0;
+    draw_grey(fb, &img[0][0], 720, 576);
+}
+
+/* ---- display thread ---- */
+
+static void *view_thread(void *arg)
+{
+    struct duss_frame_buffer_s fb[2];
+    struct duss_plane_blending_s pb;
+    duss_hal_mem_handle_t mem[2];
+    void *va[2];
+    duss_disp_plane_id_t plane = PLANE_ID;
+    char dev[PROP_VALUE_MAX] = {0};
+    int v2, i, w = 0, h = 0, waited = 0;
+    uint8_t *img;
+    blending_fn set_blending = (blending_fn)hal_sym("duss_hal_display_plane_blending_set");
+    mem_map_fn mem_map = (mem_map_fn)hal_sym("duss_hal_mem_map");
+    mem_sync_fn mem_sync = (mem_sync_fn)hal_sym("duss_hal_mem_sync");
+    push_frame_fn push = (push_frame_fn)hal_sym("duss_hal_display_push_frame");
+    (void)arg;
+
+    __system_property_get("ro.product.device", dev);
+    v2 = strcmp(dev, "pigeon_wm170_gls") == 0;
+    logf_("analog_view: start, device %s (v2=%d)", dev, v2);
+    if (!set_blending || !mem_map || !mem_sync || !push) {
+        logf_("analog_view: missing HAL symbols");
+        return NULL;
+    }
+    while ((!g_ion || !g_disp) && waited < 120000) {
+        usleep(100000);
+        waited += 100;
+    }
+    if (!g_ion || !g_disp) {
+        logf_("analog_view: GUI handles not seen (ion %p disp %p)", (void *)g_ion, (void *)g_disp);
+        return NULL;
+    }
+    sleep(3); /* let the GUI finish its own display setup */
+    logf_("analog_view: ion %p disp %p after %d ms", (void *)g_ion, (void *)g_disp, waited);
+
+    if (duss_hal_display_aquire_plane(g_disp, v2 ? 6 : 0, &plane)) {
+        logf_("analog_view: acquire plane failed");
+        return NULL;
+    }
+    memset(&pb, 0, sizeof(pb));
+    pb.is_enable = 1;
+    pb.blending_alg = 1;
+    pb.order = 2;
+    pb.voffset = VOFFSET;
+    if (set_blending(g_disp, plane, &pb)) {
+        logf_("analog_view: blending failed");
+        return NULL;
+    }
+    for (i = 0; i < 2; i++) {
+        if (duss_hal_mem_alloc(g_ion, &mem[i], FB_BYTES, 0x400, 0, 0x17) || mem_map(mem[i], &va[i])) {
+            logf_("analog_view: ion buffer %d failed", i);
+            return NULL;
+        }
+        memset(&fb[i], 0, sizeof(fb[i]));
+        fb[i].buffer = mem[i];
+        fb[i].pixel_format = v2 ? PIXFMT_RGBA8888_GOGGLES_V2 : PIXFMT_RGBA8888;
+        fb[i].frame_id = (uint32_t)i;
+        fb[i].width = FB_W;
+        fb[i].height = FB_H;
+        fb[i].plane_count = 1;
+        fb[i].planes[0].bytes_per_line = FB_W * 4;
+        fb[i].planes[0].plane_height = FB_H;
+        fb[i].planes[0].bytes_written = FB_BYTES;
+    }
+
+    img = read_pgm(IMAGE_PATH, &w, &h);
+    if (img) {
+        draw_grey(va[1], img, w, h);
+        logf_("analog_view: showing %s (%dx%d)", IMAGE_PATH, w, h);
+        free(img);
+    } else {
+        draw_pattern(va[1]);
+        logf_("analog_view: %s not found, showing test pattern", IMAGE_PATH);
+    }
+    memcpy(va[0], va[1], FB_BYTES);
+    mem_sync(mem[0], 1);
+    logf_("analog_view: push_frame -> %d", push(g_disp, plane, &fb[0]));
+
+    sleep(ANALOG_VIEW_SECONDS);
+    memset(va[0], 0xFF, FB_BYTES); /* back to transparent, plane stays acquired */
+    mem_sync(mem[0], 1);
+    logf_("analog_view: done, plane transparent");
+    return NULL;
+}
+
+__attribute__((constructor)) static void analog_view_init(void)
+{
+    pthread_t t;
+    pthread_create(&t, NULL, view_thread, NULL);
+    pthread_detach(t);
+}

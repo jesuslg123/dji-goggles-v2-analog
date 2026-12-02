@@ -1,0 +1,11 @@
+#!/bin/sh
+# Build libanalog_view.so for the DJI Goggles V2 (Android NDK, armv7, API 23).
+set -e
+cd "$(dirname "$0")"
+NDK="${NDK:-$(ls -d "$HOME"/Library/Android/sdk/ndk/* "$HOME"/Android/Sdk/ndk/* 2>/dev/null | tail -1)}"
+BIN=$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)
+[ -x "$BIN/armv7a-linux-androideabi23-clang" ] || { echo "Android NDK not found (set NDK=...)"; exit 1; }
+mkdir -p dist
+"$BIN/armv7a-linux-androideabi23-clang" -shared -fPIC -O2 -Wall -Wextra -Wl,-s \
+    -o dist/libanalog_view.so analog_view.c -ldl
+echo "built dist/libanalog_view.so"
