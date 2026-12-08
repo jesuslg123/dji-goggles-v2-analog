@@ -229,6 +229,12 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
     row = 2 * (k - first) + (d->field - 1);
     if (row < 0 || row >= d->height)
         return;
+    if (d->have_gap && (int32_t)(d->last_gap_t - (start_q8 >> 8)) >= 0) {
+        /* Line overlaps a stream gap: keep the previous field's pixels for this row. */
+        d->rows_written++;
+        d->lines_rendered++;
+        return;
+    }
 
     if (d->levels_valid) {
         blank = d->blank;
@@ -338,8 +344,10 @@ static void line_start(cvbs_decoder_t *d, uint32_t s_q8, int measured)
             d->line_len_q8 += (period - d->line_len_q8) >> 4;
         d->coast_cnt = 0;
     } else {
-        d->coast_cnt++;
-        d->coasted_lines++;
+        if (!d->in_gap) { /* coasting through a known stream gap does not count toward unlock */
+            d->coast_cnt++;
+            d->coasted_lines++;
+        }
     }
 
     d->line_q8 = s_q8;
@@ -497,44 +505,56 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
 
         d->ring[t & RING_MASK] = (int16_t)x;
 
-        /* Coarse level trackers: fast attack, slow release (~1 ms). In low-latency mode they are
-         * only read while levels_valid == 0 (which never resets there), so skip them after. */
-        if (!(d->low_latency && d->levels_valid)) {
-            if (x < d->mn)
-                d->mn += (x - d->mn) >> 3;
-            else
-                d->mn += (x - d->mn) >> 14;
-            if (x > d->mx)
-                d->mx += (x - d->mx) >> 3;
-            else
-                d->mx += (x - d->mx) >> 14;
-        }
-
-        if (d->levels_valid) {
-            thr = d->thr;
-            hyst = d->hyst;
-        } else {
-            /* Sync tip -> white spans 1.0 V; mid-sync is ~15 % above the tip. */
-            thr = d->mn + (((d->mx - d->mn) * 38) >> 8);
-            hyst = (d->mx - d->mn) >> 5;
-        }
-
-        if (!d->low) {
-            if (x < thr) {
-                int32_t pv = d->prev_v;
-                int32_t frac = (pv > x) ? ((pv - thr) << 8) / (pv - x) : 0;
-                if (frac < 0)
-                    frac = 0;
-                if (frac > 255)
-                    frac = 255;
-                d->fall_q8 = ((t - 1) << 8) + (uint32_t)frac;
-                d->low = 1;
-                on_fall(d, d->fall_q8);
-            }
-        } else if (x > thr + hyst) {
-            int32_t width = (int32_t)((t << 8) - d->fall_q8) >> 8;
+        if (x == CVBS_GAP_SAMPLE) {
+            /* Stream gap filler (radio capture pause): no slicing, no level tracking; abandon any
+             * pulse in progress so the gap is never measured as a broad (VSYNC) pulse. The
+             * flywheel below keeps counting lines so the picture geometry survives the gap. */
+            d->in_gap = 1;
+            d->have_gap = 1;
+            d->last_gap_t = t;
             d->low = 0;
-            on_rise(d, d->fall_q8, width);
+            x = d->prev_v;
+        } else {
+            d->in_gap = 0;
+            /* Coarse level trackers: fast attack, slow release (~1 ms). In low-latency mode they are
+             * only read while levels_valid == 0 (which never resets there), so skip them after. */
+            if (!(d->low_latency && d->levels_valid)) {
+                if (x < d->mn)
+                    d->mn += (x - d->mn) >> 3;
+                else
+                    d->mn += (x - d->mn) >> 14;
+                if (x > d->mx)
+                    d->mx += (x - d->mx) >> 3;
+                else
+                    d->mx += (x - d->mx) >> 14;
+            }
+
+            if (d->levels_valid) {
+                thr = d->thr;
+                hyst = d->hyst;
+            } else {
+                /* Sync tip -> white spans 1.0 V; mid-sync is ~15 % above the tip. */
+                thr = d->mn + (((d->mx - d->mn) * 38) >> 8);
+                hyst = (d->mx - d->mn) >> 5;
+            }
+
+            if (!d->low) {
+                if (x < thr) {
+                    int32_t pv = d->prev_v;
+                    int32_t frac = (pv > x) ? ((pv - thr) << 8) / (pv - x) : 0;
+                    if (frac < 0)
+                        frac = 0;
+                    if (frac > 255)
+                        frac = 255;
+                    d->fall_q8 = ((t - 1) << 8) + (uint32_t)frac;
+                    d->low = 1;
+                    on_fall(d, d->fall_q8);
+                }
+            } else if (x > thr + hyst) {
+                int32_t width = (int32_t)((t << 8) - d->fall_q8) >> 8;
+                d->low = 0;
+                on_rise(d, d->fall_q8, width);
+            }
         }
 
         /* Flywheel: no edge inside the window -> coast on the prediction. */

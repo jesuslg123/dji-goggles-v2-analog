@@ -230,13 +230,16 @@ static long analog_iq_read(void *filp, char *user_buf, size_t count, long long *
  * The producer sleeps with usleep_range() between slot edges (it only polls ~150 us around each
  * 1 ms edge) and idles completely when nobody has read for FM_IDLE_NS.
  */
-#define FM_RING_SLOTS   64U                      /* 64 ms of FM int16 (491,520 B at 3.84 Msps) */
+#define FM_RING_SLOTS   128U                     /* 128 ms of FM int16 (983,040 B at 3.84 Msps) */
 #define FM_RING_MASK    (FM_RING_SLOTS - 1U)
 #define FM_POS_SHIFT    14                       /* f_pos = ((seq + 1) << 14) | byte-in-slot */
 #define FM_THREAD_PRIO  70                       /* above irq threads (50), below watchdog (99) */
 #define FM_IDLE_NS      300000000ULL             /* stop following the DMA 300 ms after last read */
 #define FM_EDGE_LEAD_NS 850000U                  /* sleep until ~150 us before the next edge */
 #define FM_GAP_NS       5000000ULL               /* no edge for 5 ms -> radio gap, resync */
+#define FM_PAUSE_WAKE_NS 3850000U                /* radio pause: edge resumes ~4 ms after the last */
+#define FM_MAX_FILL_SLOTS 4U                     /* fill up to 4 ms of radio pause with gap samples */
+#define FM_GAP_FILL     0x80008000U              /* two CVBS_GAP_SAMPLE (-32768) int16 values */
 #define SCHED_FIFO      1
 
 struct task_struct;
@@ -255,6 +258,11 @@ static volatile uint32_t g_fm_discont;           /* producer resyncs (stream dis
 static volatile uint32_t g_fm_missed;            /* slots lost (late wake-ups) */
 static volatile uint32_t g_fm_overruns;          /* reader lapped by the producer */
 static volatile unsigned long long g_fm_last_read_ns;
+/* Diagnostics, printed every 30 s while streaming: time between detected slot edges and how late
+ * the producer noticed each edge (poll/wake latency), plus resync causes. */
+static uint32_t g_st_edge_hist[6];  /* <0.8, 0.8-1.2, 1.2-1.8, 1.8-2.5, 2.5-5, >=5 ms */
+static uint32_t g_st_late_hist[4];  /* noticed <100 us, <300 us, <1 ms, >=1 ms after expected */
+static uint32_t g_st_gap_resync, g_st_sync_fail, g_st_published, g_st_fill;
 static struct task_struct *g_fm_task;
 
 static inline void dmb_ish(void)
@@ -305,6 +313,48 @@ static void fm_publish_slot(const uint8_t *src, uint32_t *prev_z, int prev_valid
     demod_slot_diff_fm((const uint32_t *)src, dst, prev_z);
     dmb_ish(); /* samples visible before the sequence number */
     g_fm_wr_seq++;
+    g_st_published++;
+}
+
+static void fm_stats_maybe_print(void)
+{
+    static unsigned long long t_last;
+    unsigned long long now = sched_clock();
+    if (now - t_last < 30000000000ULL)
+        return;
+    t_last = now;
+    if (!g_st_published && !g_st_sync_fail)
+        return;
+    printk("analog_fm: 30s pub=%u fill=%u missed=%u discont=%u gap_resync=%u sync_fail=%u ovr=%u | "
+           "edge ms <.8:%u .8-1.2:%u 1.2-1.8:%u 1.8-2.5:%u 2.5-5:%u >5:%u | "
+           "late <.1:%u <.3:%u <1:%u >1:%u\n",
+           g_st_published, g_st_fill, g_fm_missed, g_fm_discont, g_st_gap_resync, g_st_sync_fail,
+           g_fm_overruns, g_st_edge_hist[0], g_st_edge_hist[1], g_st_edge_hist[2],
+           g_st_edge_hist[3], g_st_edge_hist[4], g_st_edge_hist[5], g_st_late_hist[0],
+           g_st_late_hist[1], g_st_late_hist[2], g_st_late_hist[3]);
+    g_st_published = g_st_gap_resync = g_st_sync_fail = g_st_fill = 0;
+    g_fm_missed = g_fm_discont = g_fm_overruns = 0;
+    {
+        int i;
+        for (i = 0; i < 6; i++)
+            g_st_edge_hist[i] = 0;
+        for (i = 0; i < 4; i++)
+            g_st_late_hist[i] = 0;
+    }
+}
+
+/* Publish n slots of gap filler (-32768, never produced by the demod: |atan2 Q14| <= 16384). */
+static void fm_publish_gap(uint32_t n)
+{
+    while (n--) {
+        uint32_t *d32 = (uint32_t *)g_fm_ring[g_fm_wr_seq & FM_RING_MASK];
+        uint32_t i;
+        for (i = 0; i < FM_SLOT_SAMPLES / 2U; i++)
+            d32[i] = FM_GAP_FILL;
+        dmb_ish();
+        g_fm_wr_seq++;
+        g_st_fill++;
+    }
 }
 
 static int fm_thread_fn(void *data)
@@ -326,8 +376,10 @@ static int fm_thread_fn(void *data)
             continue;
         }
         cur = fm_sync_edge(slot_ptr, saved);
-        if (cur < 0)
+        if (cur < 0) {
+            g_st_sync_fail++;
             continue;
+        }
         t_edge = sched_clock();
 
         /* Phase-locked: DMA is writing `cur`; when it enters cur+1, `cur` is complete and stays
@@ -339,8 +391,12 @@ static int fm_thread_fn(void *data)
             uint32_t since = (uint32_t)(now - t_edge);
             int ch1, ch2;
 
-            if (now - t_edge > FM_GAP_NS)
+            fm_stats_maybe_print();
+
+            if (now - t_edge > FM_GAP_NS) {
+                g_st_gap_resync++;
                 break; /* radio gap: resync */
+            }
             if (since < FM_EDGE_LEAD_NS) {
                 sleep_ns(FM_EDGE_LEAD_NS - since);
                 continue;
@@ -348,22 +404,47 @@ static int fm_thread_fn(void *data)
             ch1 = slot_head_changed(slot_ptr[next], saved[next]);
             ch2 = slot_head_changed(slot_ptr[next2], saved[next2]);
             if (!ch1 && !ch2) {
-                usleep_range(20, 40);
+                if (since > 1300000U && since < FM_PAUSE_WAKE_NS)
+                    sleep_ns(FM_PAUSE_WAKE_NS - since); /* radio pause: next edge at ~4 ms */
+                else
+                    usleep_range(20, 40);
                 continue;
             }
-            t_edge = sched_clock();
-            if (ch2) {
-                /* Woke up late: DMA already in cur+2. `cur` is about to be overwritten, but
-                 * `next` is complete and safe; publish it after a discontinuity. */
-                g_fm_missed++;
-                fm_publish_slot(slot_ptr[next], &prev_z, 0);
+            {
+                unsigned long long tn = sched_clock();
+                uint32_t dt = (uint32_t)(tn - t_edge);
+                uint32_t k = ch2 ? 2U : 1U;                  /* slots the DMA advanced */
+                uint32_t n_ms = (dt + 500000U) / 1000000U;   /* real time elapsed, in slots */
+                int b = dt < 800000U ? 0 : dt < 1200000U ? 1 : dt < 1800000U ? 2 :
+                        dt < 2500000U ? 3 : dt < 5000000U ? 4 : 5;
+                uint32_t late = dt > 1000000U ? dt - 1000000U : 0;
+                g_st_edge_hist[b]++;
+                g_st_late_hist[late < 100000U ? 0 : late < 300000U ? 1 : late < 1000000U ? 2 : 3]++;
+                t_edge = tn;
+
+                /* `cur` was being written and is now complete in every case. */
+                fm_publish_slot(slot_ptr[cur], &prev_z, prev_valid);
                 prev_valid = 1;
-                cur = (int)next2;
-                continue;
+                if (n_ms <= k) {
+                    /* Normal cadence; if we noticed late (k == 2), `next` is complete too. */
+                    if (k == 2U) {
+                        g_fm_missed++;
+                        fm_publish_slot(slot_ptr[next], &prev_z, 1);
+                    }
+                } else {
+                    /*
+                     * Radio capture pause (measured on the Goggles V2: 3 ms every ~20 ms, after
+                     * which the DMA restarts at slot 0). Slots between `cur` and the restart slot
+                     * hold stale data. Fill the missing time with CVBS_GAP samples so the stream
+                     * stays time-continuous and the decoder keeps its line count.
+                     */
+                    uint32_t fill = n_ms - 1U;
+                    if (fill <= FM_MAX_FILL_SLOTS)
+                        fm_publish_gap(fill);
+                    prev_valid = 0;
+                }
+                cur = (int)((uint32_t)(cur + (int)k) % IQ_NUM_SLOTS);
             }
-            fm_publish_slot(slot_ptr[cur], &prev_z, prev_valid);
-            prev_valid = 1;
-            cur = (int)next;
         }
     }
     return 0;

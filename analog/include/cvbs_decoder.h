@@ -21,6 +21,12 @@
 
 #define CVBS_OUT_WIDTH 720
 #define CVBS_OUT_MAX_HEIGHT 576
+/*
+ * Stream gap filler: a sample equal to CVBS_GAP_SAMPLE means "no signal captured here" (e.g. the
+ * radio's periodic 3 ms capture pause, filled in by analog_dma.ko to keep time continuous). The
+ * decoder coasts through it without slicing and leaves those rows untouched.
+ */
+#define CVBS_GAP_SAMPLE (-32768)
 #define CVBS_UP_SRC_MAX 512 /* fast renderer: max input samples per active line */
 #define CVBS_RING_BITS 12 /* 4096-sample history; must hold > 2 lines */
 
@@ -78,6 +84,9 @@ typedef struct {
     uint32_t freerun_next_q8; /* next synthetic line start when unlocked in low_latency mode */
     int have_broad;
     int rows_written;
+    int in_gap;           /* current sample is CVBS_GAP_SAMPLE */
+    int have_gap;         /* last_gap_t is valid */
+    uint32_t last_gap_t;  /* sample time of the most recent gap sample */
     int good_fields;      /* bit0: last field 1 valid, bit1: last field 2 valid */
 
     uint32_t t; /* absolute sample counter (wraps) */
