@@ -6,9 +6,10 @@ NDK="${NDK:-$(ls -d "$HOME"/Library/Android/sdk/ndk/* "$HOME"/Android/Sdk/ndk/* 
 BIN=$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)
 [ -x "$BIN/armv7a-linux-androideabi23-clang" ] || { echo "Android NDK not found (set NDK=...)"; exit 1; }
 mkdir -p dist
-"$BIN/armv7a-linux-androideabi23-clang" -shared -fPIC -O2 -Wall -Wextra -Wl,-s \
+NEON_FLAGS="-mcpu=cortex-a7 -mfpu=neon -mfloat-abi=softfp -O3 -ftree-vectorize -Wall -Wextra -Wl,-s"
+"$BIN/armv7a-linux-androideabi23-clang" -shared -fPIC $NEON_FLAGS \
     -I../include -I../src -o dist/libanalog_view.so analog_view.c ../src/fm_demod.c ../src/fir_decim.c ../src/cvbs_decoder.c ../src/analog_rx.c -ldl
-echo "built dist/libanalog_view.so"
+echo "built dist/libanalog_view.so (NEON)"
 "$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
     -o dist/mailbox_feed mailbox_feed.c
 echo "built dist/mailbox_feed"
@@ -18,6 +19,6 @@ echo "built dist/analog_tune"
 "$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
     -o dist/r7_poke_test ../probe/r7_poke_test.c
 echo "built dist/r7_poke_test"
-"$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
+"$BIN/armv7a-linux-androideabi23-clang" $NEON_FLAGS -I../include \
     -o dist/stream_consumer stream_consumer.c ../src/cvbs_decoder.c
-echo "built dist/stream_consumer"
+echo "built dist/stream_consumer (NEON)"

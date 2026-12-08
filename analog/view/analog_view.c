@@ -19,6 +19,7 @@
  */
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <linux/input.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -556,6 +557,79 @@ static void snap_loop(disp_ctx_t *dc)
         close(fmem_fd);
 }
 
+/* ---- 5D joystick (/dev/input/event0) channel selector ---- */
+
+/* DJI Goggles V2 gpio_keys codes (verified via `getevent -p /dev/input/event0`) */
+#define V2_KEY_UP    0xCA
+#define V2_KEY_DOWN  0xCB
+#define V2_KEY_LEFT  0xCC
+#define V2_KEY_RIGHT 0xCD
+
+static volatile int g_joy_stop = 0;
+
+static void *joystick_thread(void *arg)
+{
+    int fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+    int band_idx = 4; /* default Raceband 'R' */
+    int ch_idx = 0;   /* default channel 1 (R1) */
+    (void)arg;
+
+    if (fd < 0)
+        return NULL;
+
+    /* Initialize band/ch from /blackbox/analog_view.ch if present */
+    {
+        FILE *f = fopen(CHANNEL_PATH, "r");
+        char ch[16] = {0};
+        if (f) {
+            if (fscanf(f, "%15s", ch) == 1 && ch[0] && ch[1] >= '1' && ch[1] <= '8') {
+                size_t b;
+                char up = (char)toupper((unsigned char)ch[0]);
+                for (b = 0; b < FPV_NUM_BANDS; b++) {
+                    if (FPV_BANDS[b].band == up) {
+                        band_idx = (int)b;
+                        ch_idx = ch[1] - '1';
+                        break;
+                    }
+                }
+            }
+            fclose(f);
+        }
+    }
+
+    while (!g_joy_stop && access(STOP_PATH, F_OK) != 0) {
+        struct input_event ev;
+        ssize_t r = read(fd, &ev, sizeof(ev));
+        if (r == (ssize_t)sizeof(ev) && ev.type == EV_KEY && ev.value == 1) {
+            int changed = 0;
+            if (ev.code == V2_KEY_RIGHT) {
+                ch_idx = (ch_idx + 1) & 7;
+                changed = 1;
+            } else if (ev.code == V2_KEY_LEFT) {
+                ch_idx = (ch_idx + 7) & 7;
+                changed = 1;
+            } else if (ev.code == V2_KEY_UP) {
+                band_idx = (band_idx + 1) % (int)FPV_NUM_BANDS;
+                changed = 1;
+            } else if (ev.code == V2_KEY_DOWN) {
+                band_idx = (band_idx + (int)FPV_NUM_BANDS - 1) % (int)FPV_NUM_BANDS;
+                changed = 1;
+            }
+            if (changed) {
+                FILE *f = fopen(CHANNEL_PATH, "w");
+                if (f) {
+                    fprintf(f, "%c%d\n", FPV_BANDS[band_idx].band, ch_idx + 1);
+                    fclose(f);
+                }
+            }
+        } else {
+            usleep(30000);
+        }
+    }
+    close(fd);
+    return NULL;
+}
+
 /* ---- display thread ---- */
 
 static void *view_thread(void *arg)
@@ -683,13 +757,18 @@ static void *view_thread(void *arg)
     free(img);
 
     if (src != SRC_STATIC) {
+        pthread_t joy_th;
+        g_joy_stop = 0;
         unlink(STOP_PATH);
+        if (pthread_create(&joy_th, NULL, joystick_thread, NULL) == 0)
+            pthread_detach(joy_th);
         if (src == SRC_VRING)
             vring_loop(src_map, &dc);
         else if (src == SRC_MAILBOX)
             mailbox_loop((const uint8_t *)src_map, &dc);
         else if (src == SRC_SNAP)
             snap_loop(&dc);
+        g_joy_stop = 1;
     } else {
         sleep(ANALOG_VIEW_SECONDS);
     }

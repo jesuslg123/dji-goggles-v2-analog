@@ -1,5 +1,9 @@
 #include "cvbs_decoder.h"
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
+
 #define RING_SIZE (1 << CVBS_RING_BITS)
 #define RING_MASK (RING_SIZE - 1)
 #define LOCK_EDGES 5      /* consecutive well-spaced hsyncs needed to lock */
@@ -166,6 +170,41 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
     frac0 = (int32_t)((start_q8 & 0xff) << 8) + (d->act_start_q8 << 8);
     out = &d->frame[row * CVBS_OUT_WIDTH];
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    {
+        int32x4_t v_blank = vdupq_n_s32(blank);
+        int32_t pos = frac0;
+        int32_t step = d->step_q16;
+        for (x = 0; x + 8 <= CVBS_OUT_WIDTH; x += 8) {
+            int32_t tmp[8];
+            int j;
+            for (j = 0; j < 8; j++) {
+                uint32_t idx = base + (uint32_t)(pos >> 16);
+                int32_t f = (pos & 0xffff) >> 1;
+                int32_t a = d->ring[idx & RING_MASK];
+                int32_t b = d->ring[(idx + 1) & RING_MASK];
+                tmp[j] = a + (((b - a) * f) >> 15);
+                pos += step;
+            }
+            {
+                int32x4_t v0 = vshrq_n_s32(vmulq_n_s32(vsubq_s32(vld1q_s32(tmp), v_blank), gain_q16), 16);
+                int32x4_t v1 = vshrq_n_s32(vmulq_n_s32(vsubq_s32(vld1q_s32(tmp + 4), v_blank), gain_q16), 16);
+                int16x8_t v16 = vcombine_s16(vqmovn_s32(v0), vqmovn_s32(v1));
+                vst1_u8(out + x, vqmovun_s16(v16));
+            }
+        }
+        for (; x < CVBS_OUT_WIDTH; x++) {
+            uint32_t idx = base + (uint32_t)(pos >> 16);
+            int32_t f = (pos & 0xffff) >> 1;
+            int32_t a = d->ring[idx & RING_MASK];
+            int32_t b = d->ring[(idx + 1) & RING_MASK];
+            int32_t v = a + (((b - a) * f) >> 15);
+            int32_t y = ((v - blank) * gain_q16) >> 16;
+            out[x] = (uint8_t)(y < 0 ? 0 : (y > 255 ? 255 : y));
+            pos += step;
+        }
+    }
+#else
     for (x = 0; x < CVBS_OUT_WIDTH; x++) {
         int32_t pos = frac0 + x * d->step_q16; /* Q16 offset from base */
         uint32_t idx = base + (uint32_t)(pos >> 16);
@@ -176,6 +215,7 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
         int32_t y = ((v - blank) * gain_q16) >> 16; /* |v-blank| < 2^16 -> no overflow */
         out[x] = (uint8_t)(y < 0 ? 0 : (y > 255 ? 255 : y));
     }
+#endif
     if (d->low_latency && d->on_line)
         d->on_line(row, out, CVBS_OUT_WIDTH, d->user);
     if (d->low_latency && (d->progressive || d->fields == 0)) {

@@ -19,6 +19,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
+
 #define VRING_MAGIC 0x5652494Eu /* "VRIN" */
 #define VRING_VERSION 1u
 #define VRING_HEADER_BYTES 4096u
@@ -139,9 +143,35 @@ static inline uint32_t vring_consumer_pull_i16(video_ring_consumer_t *c, int16_t
     }
 
     take = avail < max_samples ? avail : max_samples;
-    for (i = 0; i < take; i++) {
-        int8_t s = c->data[(c->read_pos + i) & VRING_DATA_MASK];
-        out_q15[i] = (int16_t)((int16_t)s << 8);
+    {
+        uint32_t idx = c->read_pos & VRING_DATA_MASK;
+        uint32_t first = VRING_DATA_BYTES - idx;
+        uint32_t n1 = take < first ? take : first;
+        uint32_t n2 = take - n1;
+        const int8_t *src1 = (const int8_t *)(c->data + idx);
+        const int8_t *src2 = (const int8_t *)c->data;
+
+        i = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        for (; i + 8u <= n1; i += 8u) {
+            int8x8_t s8 = vld1_s8(src1 + i);
+            vst1q_s16(out_q15 + i, vshll_n_s8(s8, 8));
+        }
+#endif
+        for (; i < n1; i++)
+            out_q15[i] = (int16_t)((int16_t)src1[i] << 8);
+
+        if (n2 > 0) {
+            uint32_t j = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+            for (; j + 8u <= n2; j += 8u) {
+                int8x8_t s8 = vld1_s8(src2 + j);
+                vst1q_s16(out_q15 + n1 + j, vshll_n_s8(s8, 8));
+            }
+#endif
+            for (; j < n2; j++)
+                out_q15[n1 + j] = (int16_t)((int16_t)src2[j] << 8);
+        }
     }
     c->read_pos += take;
     return take;
