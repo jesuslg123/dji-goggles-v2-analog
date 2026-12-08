@@ -79,6 +79,31 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
 ### Qué falta para vídeo continuo en vivo (60/50 fps)
 1. **Aceleración de captura IQ → Linux (DMA Linux o Fase 4):** bien mediante el experimento de **DesignWare AXI‑DMA (`dw_axi_dmac`) / `ioremap_wc`** en un módulo `.ko` de Linux (sin parchear la radio), o bien mediante el productor *freestanding* [r7_fm_bridge.c](../analog/hal/r7_fm_bridge.c) escribiendo `video_ring_t` (7,68 MB/s) en `0x0B6DA000` (el visor `analog_view` ya está listo en modo `vring:0B6DA000`).
 
+## 2c. Estado actual del pipeline continuo 100 % Linux AP (2026‑12‑08, rama `analog-dsp` @ `1384b10`)
+
+Sin parchear `cp.img` ni ejecutar código en Cortex‑R7/CEVA, ya funciona de extremo a extremo la recepción analógica nativa 5,8 GHz desde **"Built‑in AV"** en el menú superior:
+
+### Logros verificados en hardware [C]
+- **Geometría exacta del anillo IQ hardware (`analog/probe/ring_period.c`):** `0xFAD76780..0xFADD0780` = **`368,640 B` (`0x5A000`, `3 × 1,000 ms`)** a `30,72 Msps × 4 B`.
+- **Módulo de kernel `analog_dma.ko` (`analog/kmod/analog_dma.c`):**
+  - `ioremap_cache` + `v7_flush_kern_dcache_area` alcanza **`388,1 MB/s`** en kernel (**`196,4 MB/s`** en `/dev/analog_iq` vía `arm_copy_to_user` con bracketing DACR `CONFIG_CPU_SW_DOMAIN_PAN`, 30× más rápido que `/dev/fmem`).
+  - `kthread` `SCHED_FIFO 70` sigue los 3 slots de `1,000 ms` con `usleep_range`, demodula FM en kernel con SIMD ARMv7 de 1 ciclo (`SHADD16` + `SMUAD` + `SMUSDX`) + `fast_atan2_q14` con `SDIV` hardware (inmune a saltos de AGC) y publica en un anillo FM continuo (`/dev/analog_fm`) de `64 ms` a **`5,12 Msps` (`FM_DECIM=6`, `10,24 MB/s`)**.
+  - **Pausas periódicas de la radio (`~3 ms` cada `~20 ms`) [C]:** el hardware deja de escribir el último slot ~150 µs antes de cada pausa (dejando muestras de hace 3 ms con desfase `-30` muestras). Se blanquean las últimas `200 µs` (`FM_PAUSE_TAIL_BLANK`) con `CVBS_GAP_SAMPLE (-32768)`, se rellena la pausa hasta `16 ms` (`FM_GAP_NS=18 ms`) y se vigilan los 3 slots al reiniciar (fix `cur==0`). En captura continua de 3,0 s (`docs/img/r1_3s_50fps.gif`): **148/149 campos dentro de ±1 px vertical y 149/149 dentro de ±1 px horizontal (`lock_losses=0`, `false_vs=0`)**.
+  - **Squelch por potencia IQ en origen (`mag < [128, 512]`):** enmascara caídas muertas del LNA (`IQ RMS = 2..10`) antes de `atan2`.
+- **Visor `analog_view` (`analog/view/analog_view.c`) y decodificador CVBS (`analog/src/cvbs_decoder.c`):**
+  - Hilos separados decode (`nice -12`) y present (`nice -4`), 3 buffers ION NV12, render NEON rápido y presentación a **1 paridad (`25 FPS` PAL / `30 FPS` NTSC)** para evitar overruns del anillo en el único núcleo Cortex‑A7 (`rate=10,24/10,24 MB/s`, `dropped=0`, `skipped=0`, `losses=0`).
+  - Autodetección PAL/NTSC por periodo crudo de VSYNC pre‑puerta (`raw_vs_period`), preservando niveles `tip/blank/thr` al conmutar; offset LO por defecto **`0 MHz`** (`analog/probe/analog_tune.c`) para evitar *phase‑wrap* en cámaras luminosas reales (verificado con dron AIR65 NTSC y dron PAL).
+
+### Por qué la calidad aún es mala comparada con unas gafas analógicas dedicadas (cuellos de botella abiertos)
+1. **Inestabilidad del AGC del X1643 (`analog/probe/agc_sweep.c`) [C]:** en modo `SILENT_IND=1`, el AGC conmuta el LNA ~30 dB y desploma el `IQ RMS` de `~3200` a `2–6` durante **`30–65 ms` el 24–39 % del tiempo** en todos los offsets probados (`-6..+10 MHz`). Esto congela zonas del cuadro, provoca parpadeos y limita drásticamente la fluidez en movimiento.
+2. **Pausa de captura de la radio (`3 ms` cada `20 ms`) [C]:** ~15 % del vídeo nunca se captura en `0xFAD76780` (debe interpolarse/congelarse desde el campo anterior).
+3. **Techo de CPU de 1 solo núcleo Cortex‑A7 [C]:** a `7,68 Msps` (`FM_DECIM=4`) la CPU se satura (`skipped > 0`, overruns); a `5,12 Msps` (`FM_DECIM=6`) no hay overruns pero solo quedan ~270 muestras activas/línea, se pierde nitidez en OSD/escena fina y la subportadora de color (`3,58 / 4,43 MHz`) hace aliasing (tramado diagonal).
+4. **Sin decodificación de color ni filtros de vídeo:** solo luminancia (blanco y negro), sin filtro notch/peine de croma ni de‑énfasis FM, y en cámaras reales luminosas (AIR65 NTSC) aún aparecen `relocks` residuales (~20–40/s en vivo) y líneas sueltas degradadas.
+5. **Vías pendientes de investigar (sin romper firma de `cp.img`):**
+   - Comprobar si existen comandos oficiales/fábrica (`dji_hg_wm150`, `sdrs_log_cmd`, `amt_test_cmd`, tags TLV adicionales de `SET_VT_CONFIG_INFO`) que desactiven el AGC o la pausa de 3 ms en RX‑only, o si hay una segunda cadena RX / búfer IQ alternativo en `0xFAB00000..0xFADD1000`.
+   - Optimizar el demodulador en kernel (NEON en kernel con `kernel_neon_begin()` o `dw_axi_dmac` para liberar CPU de lectura SRAM) para poder subir a `7,68–15,36 Msps` con filtrado paso‑bajo / notch de croma + de‑énfasis + decodificación de color PAL/NTSC.
+   - Analizar por qué en vivo `analog_view` tiene más `relocks` que `dd` + decodificación offline sobre el mismo `/dev/analog_fm` (latencia de `read()`, contención de bus con `duss_disp` / `mem_sync`, o variaciones de nivel en el AIR65).
+
 ## 3. Qué tienes que hacer tú
 
 1. **Subir el trabajo a GitHub** (nada está subido aún):
