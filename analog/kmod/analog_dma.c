@@ -222,6 +222,19 @@ static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *pre
             out[k] = (int16_t)-32768;
         g_st_squelch += FM_SLOT_SAMPLES;
     } else {
+        /* 3-sample median despiker: erases 1-sample FM click sparkles without blurring edges */
+        int16_t p0 = out[0];
+        for (k = 1; k + 1U < FM_SLOT_SAMPLES; k++) {
+            int16_t cur = out[k];
+            int16_t nxt = out[k + 1U];
+            if (cur != (int16_t)-32768 && p0 != (int16_t)-32768 && nxt != (int16_t)-32768) {
+                int16_t lo = p0 < nxt ? p0 : nxt;
+                int16_t hi = p0 < nxt ? nxt : p0;
+                int16_t med = cur < lo ? lo : (cur > hi ? hi : cur);
+                out[k] = med;
+            }
+            p0 = cur;
+        }
         g_st_squelch += slot_sq;
     }
 
