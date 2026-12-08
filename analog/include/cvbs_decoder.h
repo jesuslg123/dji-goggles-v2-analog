@@ -21,6 +21,13 @@
 
 #define CVBS_OUT_WIDTH 720
 #define CVBS_OUT_MAX_HEIGHT 576
+/*
+ * Stream gap filler: a sample equal to CVBS_GAP_SAMPLE means "no signal captured here" (e.g. the
+ * radio's periodic 3 ms capture pause, filled in by analog_dma.ko to keep time continuous). The
+ * decoder coasts through it without slicing and leaves those rows untouched.
+ */
+#define CVBS_GAP_SAMPLE (-32768)
+#define CVBS_UP_SRC_MAX 512 /* fast renderer: max input samples per active line */
 #define CVBS_RING_BITS 12 /* 4096-sample history; must hold > 2 lines */
 
 typedef enum {
@@ -50,6 +57,8 @@ typedef struct {
     int32_t mn, mx;     /* coarse trackers used before lock */
     int32_t tip, blank; /* measured levels */
     int levels_valid;
+    int alt_cnt;              /* consistent out-of-range level measurements (see update_levels) */
+    int32_t alt_tip, alt_blank;
     int32_t thr, hyst;
     int low;
     int16_t prev_v;
@@ -77,10 +86,24 @@ typedef struct {
     uint32_t freerun_next_q8; /* next synthetic line start when unlocked in low_latency mode */
     int have_broad;
     int rows_written;
+    int skip_render;      /* caller-set load shedding: keep sync/flywheel, draw no lines */
+    int in_gap;           /* current sample is CVBS_GAP_SAMPLE */
+    int have_gap;         /* last_gap_t is valid */
+    uint32_t gap_start_t; /* sample time of the first sample of the most recent gap run */
+    uint32_t last_gap_t;  /* sample time of the most recent gap sample */
     int good_fields;      /* bit0: last field 1 valid, bit1: last field 2 valid */
 
     uint32_t t; /* absolute sample counter (wraps) */
     int16_t ring[1 << CVBS_RING_BITS];
+
+    /*
+     * Fast line renderer (NEON): levels/gain are applied on the input sample grid, then each group
+     * of 8 output pixels takes its two neighbours from a 16-byte window with vtbl2 and blends them
+     * (same single linear interpolation as the generic path). up_ok = 0 -> generic path.
+     */
+    int up_ok;
+    int up_src_n;                                   /* input samples per active line (+2) */
+    int32_t up_xstep[CVBS_OUT_WIDTH];               /* x * step_q16 */
 
     uint8_t frame[CVBS_OUT_WIDTH * CVBS_OUT_MAX_HEIGHT];
     int height;
@@ -94,6 +117,17 @@ typedef struct {
     uint32_t lines_rendered;
     uint32_t coasted_lines;
     uint32_t lock_losses;
+    uint32_t false_vsyncs; /* VSYNCs rejected by the field-timing gate */
+    int32_t field_q8;      /* nominal field period, q8 samples */
+    uint32_t vs_cand_q8;   /* last rejected VSYNC (re-phase candidate) */
+    int vs_cand_ok;
+    uint32_t noise_until;  /* RF dropout: treat samples before this time as a gap */
+    uint32_t unlocked_lines; /* lines since the last accepted level measurement */
+    uint32_t relearns;       /* sync levels dropped after a long unlock */
+    uint32_t last_jump_t;  /* time of the last implausible sample-to-sample jump */
+    int16_t prev_raw;      /* previous input sample, before gap/noise substitution */
+    uint32_t noise_samples; /* out-of-range (below sync tip) samples seen */
+    int len_k[2];          /* measured field length (lines) per parity, flywheel close point */
     uint32_t relocks;      /* re-locks to a shifted line phase (capture glitches) */
     uint32_t bad_fields;
 } cvbs_decoder_t;

@@ -1,9 +1,10 @@
 /*
  * analog_dma.c: Out-of-tree Linux 4.9.130 kernel module exposing:
  *   - /dev/analog_iq : raw baseband SRAM IQ ring (0xFAD76780..0xFADD0780, 368,640 B = 3.000 ms)
- *   - /dev/analog_fm : continuous 7.68 Msps int16 FM baseband stream (15,360 B per 1.000 ms slot)
- *                      demodulated in-kernel across the exact 3-slot (3 x 1.000 ms) hardware ring
- *                      with zero dropped samples and zero radio firmware patches.
+ *   - /dev/analog_fm : continuous 3.84 Msps int16 FM baseband stream (7,680 B per 1.000 ms slot).
+ *                      A SCHED_FIFO kthread follows the 3-slot hardware ring, demodulates every
+ *                      slot and appends it to a 64 ms ring; read() copies from that ring, so
+ *                      user-space decode/present time no longer creates gaps in the signal.
  *
  * Uses ioremap_cache() + v7_flush_kern_dcache_area() (~388 MB/s fresh-IQ throughput) and
  * ARMv7 CONFIG_CPU_SW_DOMAIN_PAN DACR uaccess bracketing for arm_copy_to_user().
@@ -34,9 +35,14 @@ extern int printk(const char *fmt, ...);
 #define IQ_NUM_SLOTS   3U
 #define IQ_DATA_BYTES  (IQ_SLOT_BYTES * IQ_NUM_SLOTS) /* 368,640 B = 0x5A000 B */
 
-#define FM_SLOT_SAMPLES 7680U       /* 1.000 ms @ 7.68 Msps (decim 4 from 30.72 Msps) */
-#define FM_SLOT_BYTES   (FM_SLOT_SAMPLES * sizeof(int16_t)) /* 15,360 B */
-#define FM_MAX_SLOTS    40U         /* up to 40 ms per read() */
+/*
+ * FM output rate: 30.72 Msps / FM_DECIM. 8 -> 3.84 Msps (3,840 samples / 7,680 B per 1 ms slot).
+ * The Goggles V2 has a single Linux core: at 7.68 Msps the kernel demod (~67 % CPU) plus the CVBS
+ * decoder (~1.8x real time) could not keep up. 3.84 Msps halves both.
+ */
+#define FM_DECIM        8U
+#define FM_SLOT_SAMPLES (30720U / FM_DECIM)
+#define FM_SLOT_BYTES   (FM_SLOT_SAMPLES * sizeof(int16_t))
 
 #define MISC_DYNAMIC_MINOR 255
 #define EAGAIN 11
@@ -71,7 +77,6 @@ struct __attribute__((aligned(64))) kernel_module_stub {
 };
 
 static uint8_t *g_iq_map;
-static int16_t g_fm_slot[FM_SLOT_SAMPLES]; /* 15,360 B scratch for 1 ms FM output */
 
 extern struct kernel_module_stub __this_module;
 
@@ -118,7 +123,7 @@ static inline void slot_head_snapshot(uint8_t *slot_ptr, uint32_t saved[8])
 
 /*
  * Amplitude-invariant fast atan2 in Q14 ([-16384, +16384] == [-pi, +pi]).
- * Uses Cortex-A7 hardware SDIV (1 division per 7.68 Msps sample) and is
+ * Uses Cortex-A7 hardware SDIV (1 division per output FM sample) and is
  * 100% immune to baseband AGC gain steps across 1 ms subframes.
  */
 static inline int16_t fast_atan2_q14(int32_t y, int32_t x)
@@ -147,35 +152,72 @@ static inline int16_t fast_atan2_q14(int32_t y, int32_t x)
     }
 }
 
+static uint32_t g_mag_ref;     /* slow-decaying carrier power reference for IQ squelch */
+static uint32_t g_sq_hold;     /* edge-blanking holdover samples after LNA dropout */
+static uint32_t g_st_squelch;  /* samples masked to CVBS_GAP_SAMPLE due to RF dropout */
+
 /*
- * Ultra-fast ARMv7 SIMD 30.72 Msps IQ -> 7.68 Msps int16 FM baseband:
- *   - SHADD16 computes 2-sample boxcar LPF -> 15.36 Msps complex (1 cycle)
- *   - SMUSDX(prev, cur) = pI*Q - pQ*I = Im(z * conj(prev)) (1 cycle)
- *   - SMUAD(prev, cur)  = pI*I + pQ*Q = Re(z * conj(prev)) (1 cycle)
- *   - Coherent 2-sample vector sum + fast_atan2_q14 -> 7.68 Msps AGC-invariant FM!
+ * ARMv7 SIMD 30.72 Msps IQ -> int16 FM baseband at 30.72 / FM_DECIM Msps:
+ *   - SHADD16 averages IQ pairs -> 15.36 Msps complex (2-sample boxcar LPF)
+ *   - SMUAD(prev, cur)  = Re(cur * conj(prev)), SMUSDX(prev, cur) = Im(cur * conj(prev))
+ *   - The FM_DECIM/2 phase-difference vectors of one output sample are summed coherently.
+ *   - Hardware IQ-power squelch: when |xs|+|ys| collapses (X1643 LNA dropout, IQ RMS 2..6),
+ *     emits CVBS_GAP_SAMPLE (-32768) directly at the source before atan2 can generate FM clicks.
  */
 static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *prev_z_io)
 {
     uint32_t prev = *prev_z_io;
-    uint32_t k;
+    uint32_t k, j;
+    uint32_t slot_peak = 0;
+    uint32_t sq_thr = 0;
+    uint32_t hold = g_sq_hold;
 
-    for (k = 0; k < FM_SLOT_SAMPLES; k++) {
-        const uint32_t *s = iq32 + (k << 2);
-        uint32_t a0 = s[0], a1 = s[1], a2 = s[2], a3 = s[3];
-        uint32_t z0, z1;
-        int32_t x0, y0, x1, y1;
-
-        __asm__("shadd16 %0, %1, %2" : "=r"(z0) : "r"(a0), "r"(a1));
-        __asm__("shadd16 %0, %1, %2" : "=r"(z1) : "r"(a2), "r"(a3));
-        __asm__("smuad   %0, %1, %2" : "=r"(x0) : "r"(prev), "r"(z0));
-        __asm__("smusdx  %0, %1, %2" : "=r"(y0) : "r"(prev), "r"(z0));
-        __asm__("smuad   %0, %1, %2" : "=r"(x1) : "r"(z0),   "r"(z1));
-        __asm__("smusdx  %0, %1, %2" : "=r"(y1) : "r"(z0),   "r"(z1));
-
-        out[k] = fast_atan2_q14((y0 >> 1) + (y1 >> 1), (x0 >> 1) + (x1 >> 1));
-        prev = z1;
+    /* Decay carrier reference (~350 ms half-life) so empty channels still show snow */
+    g_mag_ref -= (g_mag_ref >> 9);
+    if (g_mag_ref >= 4096U) {
+        sq_thr = g_mag_ref >> 10;
+        if (sq_thr < 256U)
+            sq_thr = 256U;
+        else if (sq_thr > 1024U)
+            sq_thr = 1024U;
     }
 
+    for (k = 0; k < FM_SLOT_SAMPLES; k++) {
+        const uint32_t *s = iq32 + k * FM_DECIM;
+        int32_t xs = 0, ys = 0;
+        uint32_t mag;
+
+        for (j = 0; j < FM_DECIM; j += 2) {
+            uint32_t z;
+            int32_t x, y;
+            __asm__("shadd16 %0, %1, %2" : "=r"(z) : "r"(s[j]), "r"(s[j + 1]));
+            __asm__("smuad   %0, %1, %2" : "=r"(x) : "r"(prev), "r"(z));
+            __asm__("smusdx  %0, %1, %2" : "=r"(y) : "r"(prev), "r"(z));
+            xs += x >> 2; /* 4 terms (FM_DECIM 8): >> 2 keeps the sum within int32 */
+            ys += y >> 2;
+            prev = z;
+        }
+
+        mag = (uint32_t)(xs < 0 ? -xs : xs) + (uint32_t)(ys < 0 ? -ys : ys);
+        if (mag > slot_peak)
+            slot_peak = mag;
+
+        if (sq_thr && mag < sq_thr) {
+            out[k] = (int16_t)-32768; /* CVBS_GAP_SAMPLE: clean RF dropout mask */
+            hold = 8U;
+            g_st_squelch++;
+        } else if (hold) {
+            out[k] = (int16_t)-32768; /* blank LNA snap-back edge transient (~2 us) */
+            hold--;
+            g_st_squelch++;
+        } else {
+            out[k] = fast_atan2_q14(ys, xs);
+        }
+    }
+
+    if (slot_peak > g_mag_ref)
+        g_mag_ref = slot_peak;
+    g_sq_hold = hold;
     *prev_z_io = prev;
 }
 
@@ -214,91 +256,365 @@ static long analog_iq_read(void *filp, char *user_buf, size_t count, long long *
 }
 
 /*
- * /dev/analog_fm read(): captures N consecutive 1.000 ms subframes seamlessly from the
- * 3-slot hardware IQ ring, demodulates each slot in-kernel to 7,680 int16 FM samples
- * (15,360 B @ 7.68 Msps), and copies them to user_buf.
+ * ---- Continuous FM producer (kthread) ----
+ *
+ * The hardware IQ ring is only 3 ms deep, so any gap in reading it loses signal. Instead of
+ * capturing bursts inside read(), a SCHED_FIFO kthread follows the DMA slot by slot, demodulates
+ * every completed 1 ms slot and appends it to a 64 ms FM ring (g_fm_ring). read() just copies
+ * from that ring, so user space can decode/present at its own pace without dropping samples
+ * (as long as it stays < ~60 ms behind).
+ *
+ * The producer sleeps with usleep_range() between slot edges (it only polls ~150 us around each
+ * 1 ms edge) and idles completely when nobody has read for FM_IDLE_NS.
+ */
+#define FM_RING_SLOTS   128U                     /* 128 ms of FM int16 (983,040 B at 3.84 Msps) */
+#define FM_RING_MASK    (FM_RING_SLOTS - 1U)
+#define FM_POS_SHIFT    14                       /* f_pos = ((seq + 1) << 14) | byte-in-slot */
+#define FM_THREAD_PRIO  70                       /* above irq threads (50), below watchdog (99) */
+#define FM_IDLE_NS      300000000ULL             /* stop following the DMA 300 ms after last read */
+#define FM_EDGE_LEAD_NS 850000U                  /* sleep until ~150 us before the next edge */
+#define FM_GAP_NS       18000000ULL              /* no edge for 18 ms -> resync (keeps 6-15 ms pauses continuous) */
+#define FM_PAUSE_WAKE_NS 3850000U                /* radio pause: edge resumes ~4 ms after the last */
+#define FM_MAX_FILL_SLOTS 16U                    /* fill up to 16 ms of radio pause with gap samples */
+#define FM_PAUSE_TAIL_BLANK 768U                 /* last 200 us of pre-pause slot holds 3 ms-old stale IQ */
+#define FM_GAP_FILL     0x80008000U              /* two CVBS_GAP_SAMPLE (-32768) int16 values */
+#define SCHED_FIFO      1
+
+struct task_struct;
+struct k_sched_param { int sched_priority; };
+extern struct task_struct *kthread_create_on_node(int (*fn)(void *data), void *data, int node,
+                                                  const char namefmt[], ...);
+extern int wake_up_process(struct task_struct *p);
+extern int kthread_stop(struct task_struct *k);
+extern int kthread_should_stop(void);
+extern int sched_setscheduler(struct task_struct *p, int policy, const struct k_sched_param *param);
+extern void usleep_range(unsigned long min, unsigned long max);
+
+static int16_t g_fm_ring[FM_RING_SLOTS][FM_SLOT_SAMPLES];
+static volatile uint32_t g_fm_wr_seq;            /* slots published so far */
+static volatile uint32_t g_fm_discont;           /* producer resyncs (stream discontinuities) */
+static volatile uint32_t g_fm_missed;            /* slots lost (late wake-ups) */
+static volatile uint32_t g_fm_overruns;          /* reader lapped by the producer */
+static volatile unsigned long long g_fm_last_read_ns;
+/* Diagnostics, printed every 30 s while streaming: time between detected slot edges and how late
+ * the producer noticed each edge (poll/wake latency), plus resync causes. */
+static uint32_t g_st_edge_hist[6];  /* <0.8, 0.8-1.2, 1.2-1.8, 1.8-2.5, 2.5-5, >=5 ms */
+static uint32_t g_st_late_hist[4];  /* noticed <100 us, <300 us, <1 ms, >=1 ms after expected */
+static uint32_t g_st_gap_resync, g_st_sync_fail, g_st_published, g_st_fill;
+static struct task_struct *g_fm_task;
+
+static inline void dmb_ish(void)
+{
+    __asm__ volatile("dmb ish" : : : "memory");
+}
+
+static inline int fm_readers_active(void)
+{
+    return sched_clock() - g_fm_last_read_ns < FM_IDLE_NS;
+}
+
+static void sleep_ns(uint32_t ns)
+{
+    uint32_t us = ns / 1000U;
+    if (us < 20U)
+        us = 20U;
+    usleep_range(us, us + 30U);
+}
+
+/* Wait for the DMA to enter any slot; returns the slot index or -1 (stop / idle). */
+static int fm_sync_edge(uint8_t *slot_ptr[IQ_NUM_SLOTS], uint32_t saved[IQ_NUM_SLOTS][8])
+{
+    unsigned long long deadline = sched_clock() + 15000000ULL;
+    uint32_t s;
+
+    for (s = 0; s < IQ_NUM_SLOTS; s++)
+        slot_head_snapshot(slot_ptr[s], saved[s]);
+    while (!kthread_should_stop() && sched_clock() < deadline) {
+        for (s = 0; s < IQ_NUM_SLOTS; s++)
+            if (slot_head_changed(slot_ptr[s], saved[s]))
+                return (int)s;
+        usleep_range(40, 60);
+    }
+    return -1;
+}
+
+static void fm_publish_slot(const uint8_t *src, uint32_t *prev_z, int prev_valid, uint32_t tail_blank)
+{
+    int16_t *dst = g_fm_ring[g_fm_wr_seq & FM_RING_MASK];
+
+    v7_flush_kern_dcache_area((void *)src, IQ_SLOT_BYTES);
+    if (!prev_valid) {
+        const uint32_t *iq32 = (const uint32_t *)src;
+        __asm__("shadd16 %0, %1, %2" : "=r"(*prev_z) : "r"(iq32[0]), "r"(iq32[1]));
+        g_fm_discont++;
+    }
+    demod_slot_diff_fm((const uint32_t *)src, dst, prev_z);
+    if (tail_blank > 0U && tail_blank <= FM_SLOT_SAMPLES) {
+        uint32_t i;
+        for (i = FM_SLOT_SAMPLES - tail_blank; i < FM_SLOT_SAMPLES; i++)
+            dst[i] = (int16_t)-32768;
+    }
+    dmb_ish(); /* samples visible before the sequence number */
+    g_fm_wr_seq++;
+    g_st_published++;
+}
+
+static void fm_stats_maybe_print(void)
+{
+    static unsigned long long t_last;
+    unsigned long long now = sched_clock();
+    if (now - t_last < 30000000000ULL)
+        return;
+    t_last = now;
+    if (!g_st_published && !g_st_sync_fail)
+        return;
+    printk("analog_fm: 30s pub=%u fill=%u sq_ms=%u missed=%u discont=%u gap_resync=%u sync_fail=%u ovr=%u | "
+           "edge ms <.8:%u .8-1.2:%u 1.2-1.8:%u 1.8-2.5:%u 2.5-5:%u >5:%u | "
+           "late <.1:%u <.3:%u <1:%u >1:%u\n",
+           g_st_published, g_st_fill, g_st_squelch / FM_SLOT_SAMPLES, g_fm_missed, g_fm_discont,
+           g_st_gap_resync, g_st_sync_fail,
+           g_fm_overruns, g_st_edge_hist[0], g_st_edge_hist[1], g_st_edge_hist[2],
+           g_st_edge_hist[3], g_st_edge_hist[4], g_st_edge_hist[5], g_st_late_hist[0],
+           g_st_late_hist[1], g_st_late_hist[2], g_st_late_hist[3]);
+    g_st_published = g_st_gap_resync = g_st_sync_fail = g_st_fill = g_st_squelch = 0;
+    g_fm_missed = g_fm_discont = g_fm_overruns = 0;
+    {
+        int i;
+        for (i = 0; i < 6; i++)
+            g_st_edge_hist[i] = 0;
+        for (i = 0; i < 4; i++)
+            g_st_late_hist[i] = 0;
+    }
+}
+
+/* Publish n slots of gap filler (-32768, never produced by the demod: |atan2 Q14| <= 16384). */
+static void fm_publish_gap(uint32_t n)
+{
+    while (n--) {
+        uint32_t *d32 = (uint32_t *)g_fm_ring[g_fm_wr_seq & FM_RING_MASK];
+        uint32_t i;
+        for (i = 0; i < FM_SLOT_SAMPLES / 2U; i++)
+            d32[i] = FM_GAP_FILL;
+        dmb_ish();
+        g_fm_wr_seq++;
+        g_st_fill++;
+    }
+}
+
+static int fm_thread_fn(void *data)
+{
+    uint8_t *slot_ptr[IQ_NUM_SLOTS];
+    uint32_t saved[IQ_NUM_SLOTS][8];
+    uint32_t s, prev_z = 0;
+    (void)data;
+
+    for (s = 0; s < IQ_NUM_SLOTS; s++)
+        slot_ptr[s] = g_iq_map + IQ_DATA_OFF + s * IQ_SLOT_BYTES;
+
+    while (!kthread_should_stop()) {
+        int cur, prev_valid = 0;
+        unsigned long long t_edge;
+
+        if (!fm_readers_active()) {
+            usleep_range(10000, 20000);
+            continue;
+        }
+        cur = fm_sync_edge(slot_ptr, saved);
+        if (cur < 0) {
+            g_st_sync_fail++;
+            continue;
+        }
+        t_edge = sched_clock();
+
+        /* Phase-locked: DMA is writing `cur`; when it enters cur+1, `cur` is complete and stays
+         * intact for ~2 ms (until the DMA wraps around to it again). */
+        while (!kthread_should_stop() && fm_readers_active()) {
+            uint32_t next = ((uint32_t)cur + 1U) % IQ_NUM_SLOTS;
+            uint32_t next2 = ((uint32_t)cur + 2U) % IQ_NUM_SLOTS;
+            unsigned long long now = sched_clock();
+            uint32_t since = (uint32_t)(now - t_edge);
+            int ch1, ch2;
+
+            fm_stats_maybe_print();
+
+            if (now - t_edge > FM_GAP_NS) {
+                g_st_gap_resync++;
+                break; /* radio gap: resync */
+            }
+            if (since < FM_EDGE_LEAD_NS) {
+                sleep_ns(FM_EDGE_LEAD_NS - since);
+                continue;
+            }
+            ch1 = slot_head_changed(slot_ptr[next], saved[next]);
+            ch2 = slot_head_changed(slot_ptr[next2], saved[next2]);
+            if (!ch1 && !ch2) {
+                if (since > 1300000U) {
+                    /*
+                     * Radio capture pause detected (no edge at 1.0 ms): `cur` is finished (with
+                     * its ~150 us stale tail). Publish `cur` NOW before DMA restarts and possibly
+                     * overwrites `cur` (when cur == 0), then wait for ANY of the 3 slots to start.
+                     */
+                    int restarted = -1;
+                    uint32_t s_i;
+
+                    fm_publish_slot(slot_ptr[cur], &prev_z, prev_valid, FM_PAUSE_TAIL_BLANK);
+                    prev_valid = 0;
+                    for (s_i = 0; s_i < IQ_NUM_SLOTS; s_i++)
+                        slot_head_snapshot(slot_ptr[s_i], saved[s_i]);
+
+                    while (!kthread_should_stop() && fm_readers_active()) {
+                        unsigned long long tn = sched_clock();
+                        uint32_t dt = (uint32_t)(tn - t_edge);
+                        if (dt > FM_GAP_NS)
+                            break;
+                        if (dt < FM_PAUSE_WAKE_NS) {
+                            sleep_ns(FM_PAUSE_WAKE_NS - dt);
+                            continue;
+                        }
+                        for (s_i = 0; s_i < IQ_NUM_SLOTS; s_i++) {
+                            if (slot_head_changed(slot_ptr[s_i], saved[s_i])) {
+                                restarted = (int)s_i;
+                                break;
+                            }
+                        }
+                        if (restarted >= 0) {
+                            uint32_t n_ms = (dt + 500000U) / 1000000U;
+                            uint32_t fill = n_ms > 1U ? n_ms - 1U : 0U;
+                            int b = dt < 800000U ? 0 : dt < 1200000U ? 1 : dt < 1800000U ? 2 :
+                                    dt < 2500000U ? 3 : dt < 5000000U ? 4 : 5;
+                            g_st_edge_hist[b]++;
+                            g_st_late_hist[3]++;
+                            t_edge = tn;
+                            if (fill > 0U && fill <= FM_MAX_FILL_SLOTS)
+                                fm_publish_gap(fill);
+                            cur = restarted;
+                            break;
+                        }
+                        usleep_range(20, 40);
+                    }
+                    if (restarted < 0) {
+                        g_st_gap_resync++;
+                        break;
+                    }
+                    continue;
+                }
+                usleep_range(20, 40);
+                continue;
+            }
+            {
+                unsigned long long tn = sched_clock();
+                uint32_t dt = (uint32_t)(tn - t_edge);
+                uint32_t k = ch2 ? 2U : 1U;                  /* slots the DMA advanced */
+                uint32_t n_ms = (dt + 500000U) / 1000000U;   /* real time elapsed, in slots */
+                int b = dt < 800000U ? 0 : dt < 1200000U ? 1 : dt < 1800000U ? 2 :
+                        dt < 2500000U ? 3 : dt < 5000000U ? 4 : 5;
+                uint32_t late = dt > 1000000U ? dt - 1000000U : 0;
+                g_st_edge_hist[b]++;
+                g_st_late_hist[late < 100000U ? 0 : late < 300000U ? 1 : late < 1000000U ? 2 : 3]++;
+                t_edge = tn;
+
+                if (n_ms <= k) {
+                    /* Normal cadence; if we noticed late (k == 2), `next` is complete too. */
+                    fm_publish_slot(slot_ptr[cur], &prev_z, prev_valid, 0U);
+                    prev_valid = 1;
+                    if (k == 2U) {
+                        g_fm_missed++;
+                        fm_publish_slot(slot_ptr[next], &prev_z, 1, 0U);
+                    }
+                } else {
+                    /*
+                     * Radio capture pause (measured on the Goggles V2: 3 ms every ~20 ms, after
+                     * which the DMA restarts at slot 0). The hardware stops writing `cur` ~150 us
+                     * before the end of the slot, leaving 3 ms-old stale IQ (-30 sample phase shift)
+                     * in its tail: blank the tail with CVBS_GAP_SAMPLE so cvbs_decoder never relocks
+                     * to the stale phase, then fill the missing time with CVBS_GAP_SAMPLE.
+                     */
+                    uint32_t fill = n_ms - 1U;
+                    fm_publish_slot(slot_ptr[cur], &prev_z, prev_valid, FM_PAUSE_TAIL_BLANK);
+                    if (fill <= FM_MAX_FILL_SLOTS)
+                        fm_publish_gap(fill);
+                    prev_valid = 0;
+                }
+                cur = (int)((uint32_t)(cur + (int)k) % IQ_NUM_SLOTS);
+            }
+        }
+    }
+    return 0;
+}
+
+/*
+ * /dev/analog_fm read(): continuous int16 FM stream (30.72 / FM_DECIM Msps). Each open file keeps
+ * its own position in f_pos (virtual: ((seq + 1) << 14) | byte offset within the slot).
+ * Blocks (polling) until at least one new slot is available, then returns everything available
+ * up to `count`. First read starts at the newest slot. If the reader falls more than
+ * FM_RING_SLOTS - 4 slots behind, it jumps to the newest slot (counted in g_fm_overruns).
  */
 static long analog_fm_read(void *filp, char *user_buf, size_t count, long long *ppos)
 {
-    uint32_t n_slots, done;
-    uint32_t saved[IQ_NUM_SLOTS][8];
-    uint8_t *slot_ptr[IQ_NUM_SLOTS];
-    uint32_t w_slot = 0, s;
-    unsigned long long t0, deadline;
-    uint32_t prev_z = 0;
-    int found = 0;
+    uint32_t seq, off, wr, done = 0;
+    unsigned long long t0;
     (void)filp;
-    (void)ppos;
 
-    if (!g_iq_map)
+    if (!g_iq_map || !g_fm_task)
         return -ENODEV;
-
-    n_slots = (uint32_t)(count / FM_SLOT_BYTES);
-    if (n_slots == 0)
+    if (!ppos || count == 0)
         return -EINVAL;
-    if (n_slots > FM_MAX_SLOTS)
-        n_slots = FM_MAX_SLOTS;
 
-    for (s = 0; s < IQ_NUM_SLOTS; s++) {
-        slot_ptr[s] = g_iq_map + IQ_DATA_OFF + s * IQ_SLOT_BYTES;
-        slot_head_snapshot(slot_ptr[s], saved[s]);
+    g_fm_last_read_ns = sched_clock();
+    wr = g_fm_wr_seq;
+    if (*ppos <= 0) {
+        seq = wr;
+        off = 0;
+    } else {
+        seq = (uint32_t)((unsigned long long)*ppos >> FM_POS_SHIFT) - 1U;
+        off = (uint32_t)*ppos & ((1U << FM_POS_SHIFT) - 1U);
+        if (off >= FM_SLOT_BYTES)
+            off = 0;
     }
 
-    /* Step 1: Lock onto the next slot boundary (<= 1.0 ms wait, 10 ms safety timeout) */
+    /* Wait (up to 100 ms) for data; the producer may need to wake from idle and resync. */
     t0 = sched_clock();
-    deadline = t0 + 10000000ULL; /* 10 ms */
-    while (sched_clock() < deadline) {
-        for (s = 0; s < IQ_NUM_SLOTS; s++) {
-            if (slot_head_changed(slot_ptr[s], saved[s])) {
-                w_slot = s;
-                found = 1;
-                break;
-            }
-        }
-        if (found)
-            break;
+    while ((int32_t)(g_fm_wr_seq - seq) <= 0) {
+        if (sched_clock() - t0 > 100000000ULL)
+            return -EAGAIN;
+        usleep_range(250, 500);
+        g_fm_last_read_ns = sched_clock();
     }
-    if (!found)
-        return -EAGAIN;
+    dmb_ish();
+    wr = g_fm_wr_seq;
+    if (wr - seq > FM_RING_SLOTS - 4U) {
+        g_fm_overruns++;
+        seq = wr - 1U;
+        off = 0;
+    }
 
-    /* Step 2: Stream n_slots consecutive 1.000 ms subframes */
-    for (done = 0; done < n_slots; done++) {
-        /* When DMA just entered w_slot, (w_slot + 2) % 3 just finished 100% cleanly */
-        uint32_t ready = (w_slot + IQ_NUM_SLOTS - 1U) % IQ_NUM_SLOTS;
-        uint8_t *src = slot_ptr[ready];
+    while (done < count && (int32_t)(wr - seq) > 0) {
+        uint32_t n = FM_SLOT_BYTES - off;
         unsigned long dacr, rem;
 
-        v7_flush_kern_dcache_area(src, IQ_SLOT_BYTES);
-        if (done == 0) {
-            const uint32_t *iq32 = (const uint32_t *)src;
-            __asm__("shadd16 %0, %1, %2" : "=r"(prev_z) : "r"(iq32[0]), "r"(iq32[1]));
-        }
-        demod_slot_diff_fm((const uint32_t *)src, g_fm_slot, &prev_z);
-
+        if (n > count - done)
+            n = (uint32_t)(count - done);
         dacr = uaccess_save_and_enable();
-        rem = arm_copy_to_user(user_buf + (size_t)done * FM_SLOT_BYTES,
-                               g_fm_slot, FM_SLOT_BYTES);
+        rem = arm_copy_to_user(user_buf + done,
+                               (const uint8_t *)g_fm_ring[seq & FM_RING_MASK] + off, n);
         uaccess_restore(dacr);
         if (rem != 0)
-            return -EFAULT;
-
-        if (done + 1U < n_slots) {
-            uint32_t next_w = (w_slot + 1U) % IQ_NUM_SLOTS;
-            unsigned long long wait_end = sched_clock() + 15000000ULL; /* 15 ms */
-            int ok = 0;
-            while (sched_clock() < wait_end) {
-                if (slot_head_changed(slot_ptr[next_w], saved[next_w])) {
-                    w_slot = next_w;
-                    ok = 1;
-                    break;
-                }
-            }
-            if (!ok)
-                break;
+            return done ? (long)done : -EFAULT;
+        done += n;
+        off += n;
+        if (off == FM_SLOT_BYTES) {
+            off = 0;
+            seq++;
         }
     }
 
-    return (long)((size_t)done * FM_SLOT_BYTES);
+    /* If the producer lapped us during the copy, the data may be torn: skip ahead next time. */
+    dmb_ish();
+    if (g_fm_wr_seq - seq > FM_RING_SLOTS - 2U)
+        g_fm_overruns++;
+
+    *ppos = (long long)((((unsigned long long)seq + 1ULL) << FM_POS_SHIFT) | off);
+    return (long)done;
 }
 
 static const struct k_file_operations analog_iq_fops = {
@@ -346,14 +662,30 @@ int init_module(void)
         g_iq_map = NULL;
         return ret;
     }
-    printk("analog_dma: /dev/analog_iq + /dev/analog_fm ready (0x%08lx, 3x1ms=%lu B)\n",
-           IQ_MAP_BASE + IQ_DATA_OFF, IQ_DATA_BYTES);
+    g_fm_task = kthread_create_on_node(fm_thread_fn, NULL, -1, "analog_fm");
+    if ((unsigned long)g_fm_task >= (unsigned long)-4095L) {
+        printk("analog_dma: kthread_create(analog_fm) failed\n");
+        g_fm_task = NULL;
+    } else {
+        struct k_sched_param sp = { FM_THREAD_PRIO };
+        sched_setscheduler(g_fm_task, SCHED_FIFO, &sp);
+        wake_up_process(g_fm_task);
+    }
+    printk("analog_dma: /dev/analog_iq + /dev/analog_fm ready (0x%08lx, 3x1ms=%lu B, "
+           "fm ring %u ms, kthread %s)\n",
+           IQ_MAP_BASE + IQ_DATA_OFF, IQ_DATA_BYTES, FM_RING_SLOTS, g_fm_task ? "ok" : "FAILED");
     return 0;
 }
 
 void cleanup_module(void)
 {
     misc_deregister(&analog_fm_misc);
+    if (g_fm_task) {
+        kthread_stop(g_fm_task);
+        g_fm_task = NULL;
+    }
+    printk("analog_dma: fm slots=%u discont=%u missed=%u overruns=%u\n",
+           g_fm_wr_seq, g_fm_discont, g_fm_missed, g_fm_overruns);
     misc_deregister(&analog_iq_misc);
     if (g_iq_map) {
         iounmap(g_iq_map);

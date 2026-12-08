@@ -6,8 +6,8 @@
  *
  * Improvements over the prototype:
  *   - Right-sized NV12 ION buffers (768x576x1.5 = 663 KB instead of 4.66 MB).
- *   - True double-buffering (alternates fb[0] <-> fb[1] with mem_sync + push_frame,
- *     optional VSYNC wait via /blackbox/analog_view.vsync).
+ *   - Triple-buffering (rotates fb[0..2] with mem_sync + push_frame, optional VSYNC wait via
+ *     /blackbox/analog_view.vsync), driven by a dedicated present thread in /dev/analog_fm mode.
  *   - Supports three live sources via /blackbox/analog_view.mailbox:
  *       * "vring:0B6DA000"  Phase 4 7.68 MB/s int8 baseband video ring -> low-latency CVBS
  *       * "0B6DA000"        frame_mailbox_t in safe Non-Secure DDR (or "file:/path")
@@ -29,6 +29,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <sys/wait.h>
@@ -115,6 +116,7 @@ typedef duss_result_t (*wait_sync_fn)(duss_disp_instance_t *);
 #define NV12_BYTES (YUV_STRIDE * YUV_H * 3 / 2) /* 663,552 B (~648 KB) */
 
 #define PLANE_ID 6
+#define NBUF 3 /* triple-buffered ION NV12 frames: never write the buffer being scanned out */
 #define VOFFSET 575
 #define ANALOG_VIEW_SECONDS 45
 #define IMAGE_PATH "/blackbox/analog_view.pgm"
@@ -142,9 +144,9 @@ static volatile int g_analog_active = 0;
 typedef struct {
     duss_disp_instance_t *disp;
     duss_disp_plane_id_t plane;
-    struct duss_frame_buffer_s fb[2];
-    duss_hal_mem_handle_t mem[2];
-    uint8_t *va[2];
+    struct duss_frame_buffer_s fb[NBUF];
+    duss_hal_mem_handle_t mem[NBUF];
+    uint8_t *va[NBUF];
     int front;
     int use_vsync;
     mem_sync_fn mem_sync;
@@ -208,6 +210,7 @@ static int poll_channel_file(disp_ctx_t *dc)
     struct stat st;
     FILE *f;
     char ch[16] = {0};
+    char off[16] = {0}; /* optional 2nd token: LO offset in MHz for analog_tune (default -2) */
     uint16_t mhz;
 
     if (stat(CHANNEL_PATH, &st) != 0 || st.st_mtime == dc->ch_mtime)
@@ -217,7 +220,7 @@ static int poll_channel_file(disp_ctx_t *dc)
     f = fopen(CHANNEL_PATH, "r");
     if (!f)
         return 0;
-    if (fscanf(f, "%15s", ch) != 1) {
+    if (fscanf(f, "%15s %15s", ch, off) < 1) {
         fclose(f);
         return 0;
     }
@@ -228,11 +231,15 @@ static int poll_channel_file(disp_ctx_t *dc)
         mhz = (uint16_t)atoi(ch);
     if (mhz >= 5270 && mhz <= 5924) {
         snprintf(dc->osd_text, sizeof(dc->osd_text), "ANALOG %s %uMHZ", ch, (unsigned)mhz);
-        logf_("analog_view: tuning channel %s (%u MHz)", ch, (unsigned)mhz);
+        logf_("analog_view: tuning channel %s (%u MHz) LO offset %s MHz", ch, (unsigned)mhz,
+              off[0] ? off : "default");
         if (access(TUNE_BIN, X_OK) == 0) {
             pid_t pid = fork();
             if (pid == 0) {
-                execl(TUNE_BIN, TUNE_BIN, ch, (char *)NULL);
+                if (off[0])
+                    execl(TUNE_BIN, TUNE_BIN, ch, "--offset", off, (char *)NULL);
+                else
+                    execl(TUNE_BIN, TUNE_BIN, ch, (char *)NULL);
                 _exit(127);
             } else if (pid > 0) {
                 waitpid(pid, NULL, 0);
@@ -243,11 +250,11 @@ static int poll_channel_file(disp_ctx_t *dc)
     return 0;
 }
 
-/* ---- NV12 double-buffered presenter ---- */
+/* ---- NV12 triple-buffered presenter ---- */
 
 static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, int w, int h)
 {
-    int back = dc->front ^ 1;
+    int back = (dc->front + 1) % NBUF;
     uint8_t *dst = dc->va[back];
     int y, copy_w = w < YUV_W ? w : YUV_W;
     int copy_h = h < YUV_H ? h : YUV_H;
@@ -543,73 +550,286 @@ static int snap_decode_buf(const uint8_t *buf)
     return snap_rx.cvbs.locked ? (int)snap_rx.cvbs.lines_rendered : 0;
 }
 
-/* Continuous full-frame PAL/NTSC stream via /dev/analog_fm (kernel 7.68 Msps FM demod) */
-#define FM_DEV_PATH     "/dev/analog_fm"
-#define FM_BURST_MS     36u
-#define FM_BURST_SAMPS  (7680u * FM_BURST_MS)
-#define FM_BURST_BYTES  (FM_BURST_SAMPS * sizeof(int16_t))
+/*
+ * Continuous PAL/NTSC stream via /dev/analog_fm.
+ *
+ * The kernel module keeps a 64 ms FM ring filled by its own kthread, so this side never loses
+ * samples while decoding or presenting. Two threads:
+ *   - decode (this thread): small continuous reads -> CVBS decoder (state never reset between
+ *     reads) -> each finished field is "bobbed" (its rows line-doubled) into a triple-buffered
+ *     hand-off slot. Never blocks on the display.
+ *   - present: waits for the newest field (latest wins), copies it into the next ION buffer,
+ *     optional VSYNC wait, push. Display stalls can no longer stall the decoder.
+ * PAL/NTSC is auto-detected from field validity (bad_fields vs fields) and switched on the fly.
+ */
+#define FM_DEV_PATH      "/dev/analog_fm"
+#define FM_READ_MS       4u
+#define FM_FS_HZ         3840000u /* must match FM_DECIM in kmod/analog_dma.c (30.72 MHz / 8) */
+#define FM_READ_SAMPS    (FM_FS_HZ / 1000u * FM_READ_MS)
+#define FM_READ_BYTES    (FM_READ_SAMPS * sizeof(int16_t))
+#define FM_STATS_PATH    "/blackbox/analog_view.stats"
 
-static int16_t g_fm_burst[FM_BURST_SAMPS];
+typedef struct {
+    pthread_mutex_t mtx;
+    pthread_cond_t cond;
+    uint8_t img[3][CVBS_OUT_WIDTH * CVBS_OUT_MAX_HEIGHT];
+    int h[3];
+    int w_idx, ready_idx, r_idx; /* writer / newest ready / presenter-owned */
+    int fresh;                   /* ready_idx holds a field not presented yet */
+    volatile int stop;
+    disp_ctx_t *dc;
+    /* stats */
+    uint32_t published, presented, dropped;
+} field_handoff_t;
+
+static int16_t g_fm_chunk[FM_READ_SAMPS];
 static cvbs_decoder_t g_fm_cvbs;
-static volatile int g_fm_field_presented;
+static field_handoff_t g_ho;
+static uint32_t g_fm_lines_at_field;
+static uint32_t g_fm_votes_pal, g_fm_votes_ntsc; /* field period votes, per second */
+static uint32_t g_fm_t_last_field;
+static int g_fm_prev_vsync; /* previous field ended on a real VSYNC (not a free-run publish) */
+
+static void handoff_publish(field_handoff_t *ho, int h)
+{
+    int t;
+    pthread_mutex_lock(&ho->mtx);
+    ho->h[ho->w_idx] = h;
+    if (ho->fresh)
+        ho->dropped++; /* presenter did not take the previous one: latest wins */
+    t = ho->ready_idx;
+    ho->ready_idx = ho->w_idx;
+    ho->w_idx = t;
+    ho->fresh = 1;
+    ho->published++;
+    pthread_cond_signal(&ho->cond);
+    pthread_mutex_unlock(&ho->mtx);
+}
+
+/* Bob de-interlace: take only the rows of the field that just ended and line-double them. */
+/*
+ * Backlog detector for load shedding: /dev/analog_fm blocks until data is due, so a full 4 ms read
+ * that returns at once means we are behind real time. FM_BEHIND_READS such reads in a row (~40 ms
+ * of backlog, the kernel ring holds 128 ms) turn on skip_render; one read that waits turns it off.
+ */
+#define FM_BEHIND_READS 10
+static int g_fm_behind;
+static uint32_t g_fm_fast_reads, g_fm_skipped;
 
 static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
 {
-    disp_ctx_t *dc = (disp_ctx_t *)user;
-    present_nv12(dc, luma, w, h);
-    g_fm_field_presented = 1;
+    field_handoff_t *ho = (field_handoff_t *)user;
+    uint32_t new_lines = g_fm_cvbs.lines_rendered - g_fm_lines_at_field;
+    int parity = (g_fm_cvbs.field == 2) ? 1 : 0;
+    uint8_t *dst = ho->img[ho->w_idx];
+    int y;
+    (void)w;
+
+    g_fm_lines_at_field = g_fm_cvbs.lines_rendered;
+    /*
+     * Field period in input samples, independent of the standard being decoded (counting lines
+     * is not: with the wrong line length the count is ambiguous): 20.00 ms PAL, 16.68 ms NTSC.
+     * Only periods between two real VSYNCs count: a field published by the decoder's free-run
+     * after a missed VSYNC (cur_k past field_k_hi + 2) has an arbitrary length.
+     */
+    {
+        uint32_t period = g_fm_cvbs.t - g_fm_t_last_field;
+        uint32_t ntsc = FM_FS_HZ / 1000u * 16683u / 1000u, pal = FM_FS_HZ / 50u;
+        int vsync = g_fm_cvbs.cur_k <= g_fm_cvbs.field_k_hi + 2;
+        int both = vsync && g_fm_prev_vsync;
+        g_fm_t_last_field = g_fm_cvbs.t;
+        g_fm_prev_vsync = vsync;
+        if (g_fm_cvbs.locked && both) {
+            if (period > pal - pal / 25u && period < pal + pal / 25u)
+                g_fm_votes_pal++;
+            else if (period > ntsc - ntsc / 25u && period < ntsc + ntsc / 25u)
+                g_fm_votes_ntsc++;
+        }
+    }
+    /*
+     * Load shedding: a field decoded with skip_render drew nothing, so it is not published. The
+     * flag only changes here, at field boundaries, so a field is either fully drawn or not at all.
+     */
+    {
+        int skipped = g_fm_cvbs.skip_render;
+        g_fm_cvbs.skip_render = g_fm_behind;
+        if (skipped) {
+            g_fm_skipped++;
+            return;
+        }
+    }
+    /* Skip stubs (field cut short by a sync glitch); snow/free-run fields still pass. */
+    if (new_lines < (uint32_t)g_fm_cvbs.active_lines / 2u)
+        return;
+    if (h > CVBS_OUT_MAX_HEIGHT)
+        h = CVBS_OUT_MAX_HEIGHT;
+    for (y = 0; y + 1 < h; y += 2) {
+        const uint8_t *src = luma + (size_t)(y + parity) * CVBS_OUT_WIDTH;
+        memcpy(dst + (size_t)y * CVBS_OUT_WIDTH, src, CVBS_OUT_WIDTH);
+        memcpy(dst + (size_t)(y + 1) * CVBS_OUT_WIDTH, src, CVBS_OUT_WIDTH);
+    }
+    handoff_publish(ho, h);
+}
+
+static void publish_black(field_handoff_t *ho)
+{
+    memset(ho->img[ho->w_idx], 0, sizeof(ho->img[0]));
+    handoff_publish(ho, g_fm_cvbs.height);
+}
+
+static void *present_thread(void *arg)
+{
+    field_handoff_t *ho = (field_handoff_t *)arg;
+    setpriority(PRIO_PROCESS, (id_t)gettid(), -10);
+    for (;;) {
+        int idx, h;
+        pthread_mutex_lock(&ho->mtx);
+        while (!ho->fresh && !ho->stop)
+            pthread_cond_wait(&ho->cond, &ho->mtx);
+        if (ho->stop) {
+            pthread_mutex_unlock(&ho->mtx);
+            break;
+        }
+        idx = ho->ready_idx;
+        ho->ready_idx = ho->r_idx;
+        ho->r_idx = idx;
+        ho->fresh = 0;
+        h = ho->h[idx];
+        pthread_mutex_unlock(&ho->mtx);
+
+        present_nv12(ho->dc, ho->img[idx], CVBS_OUT_WIDTH, h);
+        ho->presented++;
+    }
+    return NULL;
+}
+
+static void fm_decoder_start(cvbs_standard_t std)
+{
+    cvbs_decoder_init(&g_fm_cvbs, (int32_t)FM_FS_HZ, std, on_fm_field, &g_ho);
+    cvbs_decoder_set_low_latency(&g_fm_cvbs, 1, NULL);
+    g_fm_lines_at_field = 0;
 }
 
 static int fm_stream_loop(disp_ctx_t *dc)
 {
     int fd = open(FM_DEV_PATH, O_RDONLY);
-    uint32_t frames = 0;
+    pthread_t pth;
+    cvbs_standard_t std = CVBS_PAL;
+    uint64_t bytes = 0, bytes_win = 0;
+    uint32_t reads = 0, fields_win0 = 0;
+    struct timespec t_start, t_win, t_ch;
 
     if (fd < 0)
         return -1;
 
-    cvbs_decoder_init(&g_fm_cvbs, 7680000, CVBS_PAL, on_fm_field, dc);
-    cvbs_decoder_set_low_latency(&g_fm_cvbs, 1, NULL);
-    logf_("analog_view: /dev/analog_fm continuous full-frame stream started (36 ms burst)");
+    memset(&g_ho, 0, sizeof(g_ho));
+    pthread_mutex_init(&g_ho.mtx, NULL);
+    pthread_cond_init(&g_ho.cond, NULL);
+    g_ho.w_idx = 0;
+    g_ho.ready_idx = 1;
+    g_ho.r_idx = 2;
+    g_ho.dc = dc;
+    if (pthread_create(&pth, NULL, present_thread, &g_ho) != 0) {
+        close(fd);
+        return -1;
+    }
 
-    memset(g_fm_cvbs.frame, 0, sizeof(g_fm_cvbs.frame));
-    present_nv12(dc, g_fm_cvbs.frame, CVBS_OUT_WIDTH, g_fm_cvbs.active_lines * 2);
+    setpriority(PRIO_PROCESS, (id_t)gettid(), -8);
+    fm_decoder_start(std);
+    publish_black(&g_ho);
+    logf_("analog_view: /dev/analog_fm continuous stream started (%u ms reads, decode/present split)",
+          FM_READ_MS);
+    clock_gettime(CLOCK_MONOTONIC, &t_start);
+    t_win = t_start;
+    t_ch = t_start;
 
     while (g_analog_active && access(STOP_PATH, F_OK) != 0) {
         ssize_t got;
-        struct sched_param sp_rt = { .sched_priority = 50 };
-        struct sched_param sp_norm = { .sched_priority = 0 };
+        struct timespec now;
 
-        if (poll_channel_file(dc)) {
-            memset(g_fm_cvbs.frame, 0, sizeof(g_fm_cvbs.frame));
-            g_fm_cvbs.field = 0;
-            g_fm_cvbs.locked = 0;
-            present_nv12(dc, g_fm_cvbs.frame, CVBS_OUT_WIDTH, g_fm_cvbs.active_lines * 2);
+        {
+            struct timespec r0, r1;
+            int32_t us;
+            clock_gettime(CLOCK_MONOTONIC, &r0);
+            got = read(fd, g_fm_chunk, FM_READ_BYTES);
+            clock_gettime(CLOCK_MONOTONIC, &r1);
+            if (got <= 0) {
+                usleep(5000);
+                continue;
+            }
+            us = (int32_t)((r1.tv_sec - r0.tv_sec) * 1000000 + (r1.tv_nsec - r0.tv_nsec) / 1000);
+            if (got == FM_READ_BYTES && us < 500) {
+                if (++g_fm_fast_reads >= FM_BEHIND_READS)
+                    g_fm_behind = 1;
+            } else {
+                g_fm_fast_reads = 0;
+                g_fm_behind = 0;
+            }
         }
+        bytes += (uint64_t)got;
+        bytes_win += (uint64_t)got;
+        reads++;
+        cvbs_decoder_process(&g_fm_cvbs, g_fm_chunk, (int)(got / 2));
 
-        /* Hold SCHED_FIFO only during the 36 ms kernel capture so ring tracking has zero drops */
-        sched_setscheduler(0, SCHED_FIFO, &sp_rt);
-        got = read(fd, g_fm_burst, FM_BURST_BYTES);
-        sched_setscheduler(0, SCHED_OTHER, &sp_norm);
-
-        if (got <= 0) {
-            usleep(5000);
-            continue;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - t_ch.tv_sec) * 1000 + (now.tv_nsec - t_ch.tv_nsec) / 1000000 >= 200) {
+            t_ch = now;
+            if (poll_channel_file(dc)) {
+                fm_decoder_start(std);
+                fields_win0 = 0;
+                publish_black(&g_ho);
+            }
         }
+        if (now.tv_sec - t_win.tv_sec >= 1) {
+            /* Once a second: PAL/NTSC auto-detect + stats */
+            uint32_t df = g_fm_cvbs.fields - fields_win0;
+            uint32_t vp = g_fm_votes_pal, vn = g_fm_votes_ntsc;
+            double secs = (double)(now.tv_sec - t_win.tv_sec) +
+                          (double)(now.tv_nsec - t_win.tv_nsec) * 1e-9;
+            FILE *sf;
 
-        /* Start each burst waiting for VSYNC so active lines always render cleanly top-to-bottom */
-        g_fm_cvbs.field = 0;
-        g_fm_field_presented = 0;
-        cvbs_decoder_process(&g_fm_cvbs, g_fm_burst, (int)(got / 2));
-
-        if (!g_fm_field_presented && g_fm_cvbs.locked)
-            present_nv12(dc, g_fm_cvbs.frame, CVBS_OUT_WIDTH, g_fm_cvbs.active_lines * 2);
-        frames++;
+            /* Decoding with the wrong standard still yields some votes for it, so 1.5x suffices
+             * (measured: NTSC camera decoded as PAL -> NTSC 21 / PAL 13; as NTSC -> 21 / 0). */
+            if ((std == CVBS_PAL && vn > 10 && 2 * vn > 3 * vp) ||
+                (std == CVBS_NTSC && vp > 10 && 2 * vp > 3 * vn)) {
+                std = (std == CVBS_PAL) ? CVBS_NTSC : CVBS_PAL;
+                logf_("analog_view: field length votes PAL=%u NTSC=%u -> switching to %s", vp, vn,
+                      std == CVBS_PAL ? "PAL" : "NTSC");
+                fm_decoder_start(std);
+                publish_black(&g_ho);
+                df = 0;
+            }
+            g_fm_votes_pal = g_fm_votes_ntsc = 0;
+            sf = fopen(FM_STATS_PATH, "w");
+            if (sf) {
+                fprintf(sf, "std=%s rate=%.2fMB/s (exp %.2f) fields=%.1f/s votes=%u/%u "
+                            "published=%u presented=%u dropped=%u skipped=%u relocks=%u locked=%d "
+                            "losses=%u lv=%d tip=%d blank=%d thr=%d mn=%d mx=%d\n",
+                        std == CVBS_PAL ? "PAL" : "NTSC", (double)bytes_win / secs / 1e6,
+                        FM_FS_HZ * 2.0 / 1e6,
+                        (double)df / secs, vp, vn, g_ho.published, g_ho.presented, g_ho.dropped, g_fm_skipped,
+                        g_fm_cvbs.relocks, g_fm_cvbs.locked, g_fm_cvbs.lock_losses,
+                        g_fm_cvbs.levels_valid, g_fm_cvbs.tip, g_fm_cvbs.blank, g_fm_cvbs.thr,
+                        g_fm_cvbs.mn, g_fm_cvbs.mx);
+                fclose(sf);
+            }
+            fields_win0 = g_fm_cvbs.fields; /* 0 after a decoder restart */
+            bytes_win = 0;
+            t_win = now;
+        }
     }
 
+    pthread_mutex_lock(&g_ho.mtx);
+    g_ho.stop = 1;
+    pthread_cond_signal(&g_ho.cond);
+    pthread_mutex_unlock(&g_ho.mtx);
+    pthread_join(pth, NULL);
+    pthread_cond_destroy(&g_ho.cond);
+    pthread_mutex_destroy(&g_ho.mtx);
     close(fd);
-    logf_("analog_view: /dev/analog_fm stream stopped after %u bursts (fields=%u)",
-          frames, g_fm_cvbs.fields);
+    logf_("analog_view: /dev/analog_fm stream stopped: reads=%u bytes=%llu fields=%u presented=%u "
+          "dropped=%u",
+          reads, (unsigned long long)bytes, g_fm_cvbs.fields, g_ho.presented, g_ho.dropped);
     return 0;
 }
 
@@ -913,7 +1133,7 @@ static void *view_thread(void *arg)
     pb.hoffset = (mode == MODE_NV12) ? (FB_W - YUV_W) / 2 : 0;
     pb.voffset = (mode == MODE_NV12) ? VOFFSET + (FB_H - YUV_H) / 2 : VOFFSET;
 
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < NBUF; i++) {
         void *p = NULL;
         if (duss_hal_mem_alloc(g_ion, &dc.mem[i], alloc_bytes, 0x400, 0, 0x17) ||
             mem_map(dc.mem[i], &p)) {
