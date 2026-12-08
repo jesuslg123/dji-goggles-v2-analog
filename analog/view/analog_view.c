@@ -614,6 +614,7 @@ static void handoff_publish(field_handoff_t *ho, int h)
  */
 #define FM_BEHIND_READS 10
 static int g_fm_behind;
+static int g_fm_render_div;
 static uint32_t g_fm_fast_reads, g_fm_skipped;
 
 static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
@@ -647,14 +648,17 @@ static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
         }
     }
     /*
-     * Load shedding: a field decoded with skip_render drew nothing, so it is not published. The
-     * flag only changes here, at field boundaries, so a field is either fully drawn or not at all.
+     * Render every 2nd field (25 FPS PAL / 30 FPS NTSC progressive, single parity -> zero
+     * interlace bob and ~30% lower CPU so the single Cortex-A7 core never overruns the FM ring).
+     * Sync/flywheel still runs at full 50/60 Hz on every field.
      */
     {
         int skipped = g_fm_cvbs.skip_render;
-        g_fm_cvbs.skip_render = g_fm_behind;
+        g_fm_render_div ^= 1;
+        g_fm_cvbs.skip_render = g_fm_behind || g_fm_render_div;
         if (skipped) {
-            g_fm_skipped++;
+            if (g_fm_behind)
+                g_fm_skipped++;
             return;
         }
     }
@@ -680,7 +684,7 @@ static void publish_black(field_handoff_t *ho)
 static void *present_thread(void *arg)
 {
     field_handoff_t *ho = (field_handoff_t *)arg;
-    setpriority(PRIO_PROCESS, (id_t)gettid(), -10);
+    setpriority(PRIO_PROCESS, (id_t)gettid(), -4);
     for (;;) {
         int idx, h;
         pthread_mutex_lock(&ho->mtx);
@@ -734,7 +738,7 @@ static int fm_stream_loop(disp_ctx_t *dc)
         return -1;
     }
 
-    setpriority(PRIO_PROCESS, (id_t)gettid(), -8);
+    setpriority(PRIO_PROCESS, (id_t)gettid(), -12);
     fm_decoder_start(std);
     publish_black(&g_ho);
     logf_("analog_view: /dev/analog_fm continuous stream started (%u ms reads, decode/present split)",

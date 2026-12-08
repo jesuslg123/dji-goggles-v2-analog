@@ -169,17 +169,18 @@ static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *pre
     uint32_t prev = *prev_z_io;
     uint32_t k, j;
     uint32_t slot_peak = 0;
+    uint32_t slot_sq = 0;
     uint32_t sq_thr = 0;
     uint32_t hold = g_sq_hold;
 
     /* Decay carrier reference (~350 ms half-life) so empty channels still show snow */
     g_mag_ref -= (g_mag_ref >> 9);
-    if (g_mag_ref >= 4096U) {
-        sq_thr = g_mag_ref >> 10;
-        if (sq_thr < 256U)
-            sq_thr = 256U;
-        else if (sq_thr > 1024U)
+    if (g_mag_ref >= 8192U) {
+        sq_thr = g_mag_ref >> 9;
+        if (sq_thr < 1024U)
             sq_thr = 1024U;
+        else if (sq_thr > 4096U)
+            sq_thr = 4096U;
     }
 
     for (k = 0; k < FM_SLOT_SAMPLES; k++) {
@@ -204,15 +205,24 @@ static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *pre
 
         if (sq_thr && mag < sq_thr) {
             out[k] = (int16_t)-32768; /* CVBS_GAP_SAMPLE: clean RF dropout mask */
-            hold = 8U;
-            g_st_squelch++;
+            hold = 12U;
+            slot_sq++;
         } else if (hold) {
-            out[k] = (int16_t)-32768; /* blank LNA snap-back edge transient (~2 us) */
+            out[k] = (int16_t)-32768; /* blank LNA snap-back edge transient (~3 us) */
             hold--;
-            g_st_squelch++;
+            slot_sq++;
         } else {
             out[k] = fast_atan2_q14(ys, xs);
         }
+    }
+
+    /* If >25% of this 1 ms slot was in an AGC dip, blank the whole slot to kill snow bands */
+    if (slot_sq > (FM_SLOT_SAMPLES >> 2)) {
+        for (k = 0; k < FM_SLOT_SAMPLES; k++)
+            out[k] = (int16_t)-32768;
+        g_st_squelch += FM_SLOT_SAMPLES;
+    } else {
+        g_st_squelch += slot_sq;
     }
 
     if (slot_peak > g_mag_ref)
