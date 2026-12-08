@@ -2,6 +2,11 @@
 
 Mod de prueba de la **salida de imagen** del receptor analógico. Muestra en las pantallas un cuadro en grises (PGM). Más adelante recibirá los cuadros del receptor que corra en la radio.
 
+> **Nota de revisión (2026‑12‑08):** ver [../../docs/sesion-2026-12-08-hallazgos-y-arquitectura.md](../../docs/sesion-2026-12-08-hallazgos-y-arquitectura.md).
+> - **Causa de los cuelgues/reinicios a los ~6 s identificada [C/I]:** `libduml_hal.so` / `libduml_frwk.so` abren `/dev/watchdog` (`Watchdog_Init`/`Watchdog_Feed`) y solo ceden el watchdog al kernel al salir por `SIGINT`; parar `dji_gls_wm150` y lanzar `dji_gls_wm150_original` a mano desde `adb` rompe el ciclo de watchdog y `RCCommon`. Debe cargarse siempre mediante `wtfos-modloader`.
+> - **Latencia y estabilidad de refresco:** `analog_view.c` reserva hoy `2 × 4,66 MB` pero hace `push_frame` una sola vez sobre `fb[0]` y sobreescribe `va[0]` en caliente con `mem_sync` cada 8 ms. Debe cambiarse a **double‑buffering real** (`fb[0]` ↔ `fb[1]`, `768 × 480/576` NV12 = ~550–660 KB por buffer) sincronizado con `duss_hal_display_wait_sync_signal`.
+> - **Dirección del buzón:** no usar `0x11F00000` (pisa `.data` de `XC4500 #1`); usar `0x0B6DA000`.
+
 Etiquetas: **[C]** confirmado, **[I]** inferido, **[S]** supuesto, **[?]** desconocido.
 
 ## Resultado (2026‑12‑02)

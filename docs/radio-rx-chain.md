@@ -246,12 +246,18 @@ Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TB
 
 **[S]** `dmi_display_tx` podría ser la vía para mostrar imagen sin tocar el R7: el DSP deja el cuadro en DDR compartida, Linux lo recoge y lo envía por ese canal. Sin verificar.
 
-### 6.3 Acceso a memoria física desde Linux
+### 6.3 Acceso a memoria física, TZASC, MMU del R7 y formato de los DSP CEVA (actualizado 2026‑12‑08)
 
 - **[C]** El kernel incluye el driver `fmem` (cadena `fmem` en el kernel descomprimido). `bin/dump_p1_bw.sh` lee DDR con `busybox dd if=/dev/fmem`.
 - **[C]** `bin/sdrs_log` vuelca, cuando muere un DSP, estas regiones (`busybox dd if=/dev/fmem bs=1K skip=<dir/1024> count=<KB>`): `0xF8000000` 64 KB, `0xF8800000` 512 KB, `0xF9000000` 512 KB, `0xFAC52000` 88 KB, `0xFAD40000` 512 KB, `0xFFFC0000` 16 KB, `0x0B6DA000` 5 MB, `0x118FF000` 4 KB, `0x11A00000` 4100 KB, `0x11F00000` 4 MB.
-- **[S]** `0xF8…`–`0xFA…` son las memorias internas de los DSP vistas desde el AP.
-- **[S]** Leerlas con los DSP en marcha funciona (la herramienta de serie solo lo hace tras un fallo).
+- **[C] (2026‑12‑08)** Tabla MMU/MPU del Cortex‑R7 en `cp_RTOSa.bin` (`VMA 0x1017F6B8..0x1017FA90`) y formato en bloques de 32 bytes `(mem_type, byte_size, dsp_addr, 0…)` decodificado en `cp_X164a/X450a/X451a.bin` (ver detalle completo en [sesion-2026-12-08-hallazgos-y-arquitectura.md](sesion-2026-12-08-hallazgos-y-arquitectura.md)):
+  - `0xF8000000` = DTCM de X1643; `0xF8800000` / `0xF8A00000` = DTCM (512 KB) / PTCM (192 KB) de XC4500 #0; `0xF9000000` / `0xF9200000` = DTCM / PTCM de XC4500 #1.
+  - `0xFAB00000..0xFAF00000` (4 MB) = SRAM compartida de banda base L1 (incluye `0xFAC62000` cargada por `cp_X164a.bin` y el anillo IQ en `0xFAD76780`). **Confirma mapeo físico 1:1** de los DSP hacia la SRAM `0xFAxxxxxx` y la DDR.
+  - `0x11A00000:4100K` y `0x11F00000:4096K` contienen las secciones `.data` en DDR de `XC4500 #0` (`0x11A84E40..0x11AC4000`) y `XC4500 #1` (`0x11F84E40..0x11FC4340`); **no son simples regiones vacías de log**.
+  - El reinicio al leer `0x10420000` desde Linux lo causa el controlador TrustZone `f0480000.tzasc` (`tzasc_bug_on` en `start_dji_system_wm150.sh`).
+- **[C] (2026‑12‑08) Sintonía fija RX‑only y escritura arbitraria en RAM por `/dev/dmi_msg_local_cmd` (`0xFEEDFACE`):**
+  - `SET_VT_CONFIG_INFO` con `SILENT_IND=1` (tag 10) + `FREQ=nf` (tag 1), usado por `listen_brdcast` (modo Audience), detiene los saltos de búsqueda en las gafas, silencia el transmisor y sintoniza cualquier frecuencia entre **5270 y 5924 MHz** (`nf` 2084–2738) sin usar AMT (`0x100518D0`, `0x1004CDA8`).
+  - `DATA_WRITE_REQ` (`cmd_set=3, cmd_id=7`, `0x1005204C`) ejecuta `*(uint32_t *)addr = value` sin filtro en el propio Cortex‑R7 (`core=0`, `0x10039300`) o lo reenvía a los DSP (`core!=0`, `0x10042194`), permitiendo *hot‑patching* en RAM volátil sin modificar ni re‑firmar `cp.img`.
 - Herramienta para buscar el búfer IQ en esos volcados: `analog/probe/` (rama `analog-dsp`).
 
 ### 6.4 Búfer IQ localizado (hardware, 2026‑11‑29)

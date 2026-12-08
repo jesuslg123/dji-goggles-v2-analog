@@ -1,6 +1,6 @@
 # Analógico en las Goggles V2: estado y próximos pasos
 
-Resumen de todo lo investigado hasta el 2026‑12‑02. El detalle con evidencias está en [radio-rx-chain.md](radio-rx-chain.md) (secciones 5, 6.4–6.6), [../analog/README.md](../analog/README.md) y [../analog/probe/README.md](../analog/probe/README.md).
+Resumen actualizado al **2026‑12‑08**. El análisis detallado y replanteamiento de arquitectura de la sesión del 2026‑12‑08 está en [sesion-2026-12-08-hallazgos-y-arquitectura.md](sesion-2026-12-08-hallazgos-y-arquitectura.md); el resto de evidencias previas está en [radio-rx-chain.md](radio-rx-chain.md), [radio-bench.md](radio-bench.md), [../analog/README.md](../analog/README.md) y [../analog/probe/README.md](../analog/probe/README.md).
 
 Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** supuesto, **[?]** desconocido.
 
@@ -16,7 +16,10 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
 | Registros RF | `0xF8000000`: frecuencia, ancho de banda, ganancia en vivo (`analog/probe/rfcfg.py`) | [C] |
 | Búsqueda sin enlace | ciclo fijo de 3,07 s: 5 saltos de 0,33 s alternando **5745 / 5839 MHz** (20 MHz) + 1,40 s a **5766 MHz** en modo de 1,4 MHz | [C] hardware (P0b) |
 | Tras perder el enlace | abandona el canal en ≤ 3 s | [C] hardware |
-| Lectura de memoria | segura en las regiones de `sdrs_log`; leer `0x10420000` **reinicia las gafas** | [C] hardware |
+| Lectura de memoria y TZASC | `f0480000.tzasc` protege código DDR (`0x10420000` reinicia); son Non‑Secure `0x0B6DA000`, `0x11A00000`, `0x11F00000` y todo `0xF8000000..0xFAF00000` (4 MB SRAM banda base `0xFAB00000..0xFAF00000`) | [C] binario + hardware |
+| Formato e imágenes DSP CEVA | Bloques de 32 B `(mem_type, size, dsp_addr)` en `cp_X164a/X450a/X451a.bin`; mapeo 1:1 hacia `0xFAD76780` y DDR; **ojo:** `0x11F00000` contiene `.data` de `XC4500 #1` (`0x11F84E40`), usar `0x0B6DA000` para buzón | [C] binario |
+| Sintonía fija RX-only sin AMT | `SET_VT_CONFIG_INFO` con `SILENT_IND=1` (tag 10) + `FREQ=nf` (tag 1) por `/dev/dmi_msg_local_cmd` (`0xFEEDFACE`): apaga TX, detiene búsqueda y acepta **5270–5924 MHz** (`nf` 2084–2738, todos los canales FPV) | [C] desensamblado |
+| Escritura/lectura debug CP | `SDR_AP_CMD_SDR_DEBUG_READ/WRITE` (`cmd_set=3, cmd_id=6/7`, `DATA_WRITE_REQ` en R7 `0x1005204C`): escritura directa por `core` (0 = R7, >0 = DSP) | [C] desensamblado |
 | Receptor `analog_rx` | FM + vídeo compuesto PAL/NTSC en C entero; funciona con señal sintética; **sin validar con señal real** | [C] |
 | Captura real del VTX | 34 líneas NTSC en una captura congelada, pero con la excursión FM casi entera fuera de banda | [C] |
 | Camino IQ a Linux en tiempo real | no existe con el firmware de serie (`/dev/fmem` ~6 MB/s frente a ~123 MB/s; búfer no continuo) | [C] medido |
@@ -26,13 +29,15 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
 | Intercambio radio → Linux | La pantalla acepta NV12 720 × 576; Linux mapea la DDR del módem con `/dev/mem` y copia a ~54 MB/s (~8 ms por cuadro). Diseño: la radio escribe cuadros en un anillo en su DDR, el mod los copia al plano | [C] medidas / [S] diseño |
 | Riesgo de `0x605`/`0x607` | el mensaje interno lleva campos `0x7FFF` y `1` de significado desconocido; **podrían activar transmisión** | [?] |
 
-## 2. Caminos posibles
+## 2. Decisión de objetivo y nueva arquitectura (2026‑12‑08)
 
-| Camino | Qué da | Viabilidad | Riesgo |
-|---|---|---|---|
-| **A. Entrada AV + receptor externo** (p. ej. RX5808) | Vídeo analógico real en las gafas, usando el decodificador ADV7280 de serie | Alta **[I]** (driver y modo `ANALOG_MODE_SET_REQ` existen) | Bajo. Falta confirmar el cableado de la entrada AV en V2 **[?]** |
-| **B. AMT `0x605` para fijar canal** | Radio quieta en la frecuencia del VTX → capturas estables para validar `analog_rx`; como mucho una imagen fija lenta | Media **[S]** | **Posible transmisión no controlada**; requiere vigilar el espectro durante la prueba |
-| **C. Código propio en los DSP** | Vídeo analógico en tiempo real con la radio interna (como el vídeo de referencia en otro modelo) | Depende de poder cargar firmware en los DSP (firmados) **[?]** | Alto esfuerzo; faltan sintetizador, ganancia y arranque |
+- **Descartada la vía AV‑IN externa (Camino A):** aunque las V2 sí tienen el ADV7280M cableado al jack de 3,5 mm, el objetivo del proyecto es **volar un dron analógico usando únicamente la radio interna de 5,8 GHz, sin hardware externo y con mínima latencia**.
+- **Descartado AMT `0x605` (Camino B antiguo):** reemplazado por la vía oficial y segura **`SILENT_IND=1` + `HDVT_SDR_CFG_ID_FREQ`** (`listen_brdcast` / modo Audience por `/dev/dmi_msg_local_cmd`), que apaga TX y fija cualquier canal entre 5270 y 5924 MHz **[C]**.
+- **Nueva arquitectura objetivo de baja latencia** (detalle en [sesion-2026-12-08-hallazgos-y-arquitectura.md](sesion-2026-12-08-hallazgos-y-arquitectura.md)):
+  1. **Sintonía a `f_VTX − 2 MHz` + traslación compleja y filtro IQ ÷2 antes del discriminador FM:** evita la muesca DC del DFE, mantiene las dos bandas laterales dentro de ±9,6 MHz, mejora ~3 dB el umbral FM y reduce a la mitad el coste de `atan2`.
+  2. **Ejecución Thin‑DSP / Hot‑patch en RAM + Linux ARM NEON:** probar primero inyección en caliente en RAM (vía `DATA_WRITE_REQ` `cmd_set=3, cmd_id=7` o `/dev/fmem` sobre memoria Non‑Secure) con un micro‑stub que diezme 123 MB/s → **7,68 MB/s** en `0x0B6DA000`, resolviendo CVBS/OSD en Linux con NEON sin depender de compilador CEVA ni tocar `cp.img` en flash.
+  3. **Decodificador CVBS de baja latencia por campo/línea (<5–8 ms):** soporte para cámaras CMOS FPV **240p/288p no entrelazadas** (que con el `good_fields == 3` actual darían 0 cuadros y disparo continuo de `auto_polarity`), sin esperar 2 campos completos (+33 ms) y con *free‑run* en cortes de RF.
+  4. **Integración UX en caliente dentro del menú de `wm150_gls` (`wtfos`):** conmutar entre modo digital y analógico en <1 s sin reiniciar las gafas, corrigiendo los reinicios a los ~6 s causados por `/dev/watchdog` al lanzar el GUI manualmente y activando double‑buffering NV12 real.
 
 ## 3. Qué tienes que hacer tú
 

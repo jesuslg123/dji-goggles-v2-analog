@@ -2,6 +2,12 @@
 
 Firmware experimental para recibir vídeo FPV analógico (FM, 5,8 GHz) con la radio interna de las Goggles V2, en lugar del enlace digital de DJI. Usa la misma notación de certeza que [docs/radio-rx-chain.md](../docs/radio-rx-chain.md): **[C]** confirmado, **[I]** inferido, **[S]** supuesto, **[?]** desconocido.
 
+> **Actualización importante (sesión 2026‑12‑08):** ver [../docs/sesion-2026-12-08-hallazgos-y-arquitectura.md](../docs/sesion-2026-12-08-hallazgos-y-arquitectura.md). Se han resuelto varias incógnitas `[?]` y detectado correcciones críticas antes de llevar este código al hardware:
+> 1. **`ANALOG_MAILBOX_BASE = 0x11F00000` NO se debe usar:** `cp_X451a.bin` tiene su sección `.data` en `0x11F84E40..0x11FC4340` **[C]**; un buzón de `0xCD000` bytes en `0x11F00000` la corrompe. Mover a `0x0B6DA000`.
+> 2. **Mapeo 1:1 y tamaño del anillo IQ:** confirmado **[C]** que los DSP ven `0xFAD76780` y la DDR con las mismas direcciones físicas que Linux (`cp_X164a.bin` carga en `0xFAC62000`), y que la SRAM abarca `0xFAB00000..0xFAF00000` (4 MB). Verificar si el anillo real mide `307 200` B (`76 800` muestras = 2,5 ms exactos) en vez del corte de `sdrs_log` en `0xFADC0000` (`301 184` B).
+> 3. **Sintonía RX‑only sin AMT y ejecución en caliente en RAM:** el modo Broadcast (`SILENT_IND=1` + `nf` por `/dev/dmi_msg_local_cmd`) fija cualquier canal entre 5270 y 5924 MHz con TX apagado **[C]**, y `DATA_WRITE_REQ` (`cmd_set=3, cmd_id=7`) escribe arbitrariamente en la RAM del Cortex‑R7 (`0x10039300`) y los DSP **[C]**, permitiendo una arquitectura **Thin‑DSP / R7 + Linux ARM NEON** en RAM volátil sin compilador CEVA ni tocar `cp.img`.
+> 4. **Cambios pendientes en `analog_rx` para vuelo FPV real (baja latencia):** (a) sintonizar LO a `f_VTX − 2 MHz` + traslación compleja y filtro paso bajo IQ ÷2 *antes* de `fast_atan2` (evita muesca DC y *FM clicks* en los bordes de ±9,6 MHz y ahorra 50 % de CPU en `atan2`); (b) en `cvbs_decoder`, emitir por campo/línea (<5 ms) aceptando cámaras CMOS FPV **240p/288p no entrelazadas** (el requisito actual `good_fields == 3` descarta el 100 % de sus cuadros y dispara `auto_polarity` cada 150 ms).
+
 ## Estado
 
 | Parte | Estado |

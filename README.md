@@ -11,12 +11,16 @@ Los documentos usan etiquetas de certeza: **[C]** confirmado (binario o hardware
 
 ## Estado en pocas líneas
 
-- El receptor (FM, filtro y decodificador PAL/NTSC en C solo con enteros) **funciona con señal sintética** en el Mac. **Todavía no se ha validado con una señal real.**
-- La **salida de imagen en las gafas está probada**: un mod dentro del interfaz (`analog/view/`) muestra cuadros decodificados por `analog_rx`.
-- El búfer IQ de la radio (`0xFAD76780`) y los registros de RF (`0xF8000000`) están localizados. Desde Linux no hay un camino para leer el IQ en tiempo real.
-- La capa de hardware para los DSP CEVA (`analog/hal/pigeon_hal.c`) **no está escrita a propósito**, porque faltan direcciones y formatos. Tampoco hay toolchain de CEVA.
+- **Objetivo fijado (2026‑12‑08):** modo analógico 5,8 GHz **100 % con la radio interna (sin hardware externo, descartada la entrada AV‑IN)**, priorizando **mínima latencia** para vuelo FPV y conmutable desde el menú de las gafas.
+- El receptor (`analog_rx`) ya enganchó horizontalmente y decodificó líneas reales NTSC de un VTX en volcados (`F1`), y la salida de imagen dentro de `dji_gls_wm150` (`analog/view/`) está probada en las pantallas.
+- **Nuevos hallazgos clave en binarios (2026‑12‑08):**
+  - **Sintonía fija y segura sin AMT (`SILENT_IND=1` + `nf`):** el modo Broadcast/Audience (`SET_VT_CONFIG_INFO` por `/dev/dmi_msg_local_cmd`) detiene el salto de búsqueda, apaga el transmisor RF y sintoniza de serie cualquier frecuencia entre **5270 y 5924 MHz** (todos los canales FPV A/B/E/F/R/L) **[C]**.
+  - **Formato y mapa de memoria de los DSP CEVA resueltos [C]:** bloques de 32 bytes `(tipo, tamaño, dsp_addr)` en `cp_X164a/X450a/X451a.bin`; confirmado mapeo físico 1:1 hacia `0xFAD76780` y DDR, y detectado que `0x11F00000` pisa `.data` de `XC4500 #1` (`0x11F84E40`), por lo que el intercambio debe ir en `0x0B6DA000`.
+  - **Escritura arbitraria oficial en RAM del Cortex‑R7 y DSPs (`DATA_WRITE_REQ`) [C]:** `cmd_set=3, cmd_id=7` por `/dev/dmi_msg_local_cmd` ejecuta `*(uint32_t *)addr = value` sin filtro en el propio R7 (`0x10039300`, saltándose TZASC y `PRAK` en RAM volátil y permitiendo código ARMv7‑R con `arm-none-eabi-gcc`).
+  - **Causa de reinicios identificada [C/I]:** lectura de `0x10420000` bloqueada por TrustZone `TZASC` (`f0480000.tzasc`); reinicios a los ~6 s en el visor explicados por `/dev/watchdog` (`libduml_hal.so`) al relanzar el interfaz fuera de `wtfos`.
+  - **Replanteamiento de arquitectura:** pasar de esperar cuadros entrelazados completos en CEVA a **sintonía desplazada ~2 MHz (esquivando muesca DC) + filtrado IQ ÷2 previo al discriminador + renderizado por campo/línea de baja latencia (<5–8 ms, compatible con cámaras FPV 240p/288p)**, evaluando *hot-patching* en RAM con micro-stub diezmador (**Thin‑DSP + Linux ARM NEON**) antes de depender de un toolchain CEVA o de re-firmar `cp.img`.
 
-El estado completo y los caminos posibles están en [docs/analog-estado.md](docs/analog-estado.md).
+El análisis completo de la sesión 2026‑12‑08 está en [docs/sesion-2026-12-08-hallazgos-y-arquitectura.md](docs/sesion-2026-12-08-hallazgos-y-arquitectura.md) y el resumen general en [docs/analog-estado.md](docs/analog-estado.md).
 
 ## Estructura
 
@@ -61,7 +65,8 @@ Los resultados se escriben en `analog/build/`, que no está versionado.
 
 | Documento | Tema |
 |---|---|
-| [analog-estado.md](docs/analog-estado.md) | Resumen de lo que se sabe, caminos posibles (entrada AV, AMT, código propio en los DSP) y próximos pasos |
+| [sesion-2026-12-08-hallazgos-y-arquitectura.md](docs/sesion-2026-12-08-hallazgos-y-arquitectura.md) | ★ Revisión crítica (2026‑12‑08): mapa de secciones CEVA, sintonía segura Broadcast/Silent, correcciones de bugs y nueva arquitectura de baja latencia |
+| [analog-estado.md](docs/analog-estado.md) | Resumen general del estado del proyecto, lo medido en el banco y hoja de ruta actualizada |
 | [radio-rx-chain.md](docs/radio-rx-chain.md) | Cadena de recepción de la radio, de la antena a la pantalla, con evidencias |
 | [radio-bench.md](docs/radio-bench.md) | Qué se puede observar de la radio en un banco de pruebas, solo en recepción |
 | `img/` | Capturas de las primeras líneas de vídeo decodificadas |
@@ -76,6 +81,6 @@ Son `bin/`, `xbin/`, `lib/`, `etc/`, `fonts/`, `usr/`, `gui/` y los archivos sue
 
 ## Seguridad
 
-- Leer la dirección física `0x10420000` **reinicia las gafas**. Las regiones de `sdrs_log` se pueden leer sin problema.
-- Los comandos AMT `0x605`/`0x607` podrían activar la transmisión. No se deben usar sin vigilar el espectro.
+- Leer la dirección física `0x10420000` **reinicia las gafas** (violación del controlador TrustZone `f0480000.tzasc`). Las regiones Non‑Secure de `sdrs_log` y la SRAM `0xF8000000..0xFAF00000` se leen sin disparar TZASC.
+- **No hace falta usar comandos AMT (`0x605`/`0x607`)**: usar siempre el modo oficial `SILENT_IND = 1` + `HDVT_SDR_CFG_ID_FREQ` (`SET_VT_CONFIG_INFO` / modo Broadcast), que fuerza silencio de transmisión en el R7 y L1.
 - El trabajo de radio documentado es **solo de recepción**.
