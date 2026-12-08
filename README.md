@@ -65,6 +65,7 @@ Los resultados se escriben en `analog/build/`, que no está versionado.
 
 | Documento | Tema |
 |---|---|
+| [plan-implementacion-analogico.md](docs/plan-implementacion-analogico.md) | ★ **Plan de implementación paso a paso** (5 fases) para conseguir el modo analógico interno de baja latencia |
 | [sesion-2026-12-08-hallazgos-y-arquitectura.md](docs/sesion-2026-12-08-hallazgos-y-arquitectura.md) | ★ Revisión crítica (2026‑12‑08): mapa de secciones CEVA, sintonía segura Broadcast/Silent, correcciones de bugs y nueva arquitectura de baja latencia |
 | [analog-estado.md](docs/analog-estado.md) | Resumen general del estado del proyecto, lo medido en el banco y hoja de ruta actualizada |
 | [radio-rx-chain.md](docs/radio-rx-chain.md) | Cadena de recepción de la radio, de la antena a la pantalla, con evidencias |

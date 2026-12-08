@@ -1,6 +1,6 @@
 # Analógico en las Goggles V2: estado y próximos pasos
 
-Resumen actualizado al **2026‑12‑08**. El análisis detallado y replanteamiento de arquitectura de la sesión del 2026‑12‑08 está en [sesion-2026-12-08-hallazgos-y-arquitectura.md](sesion-2026-12-08-hallazgos-y-arquitectura.md); el resto de evidencias previas está en [radio-rx-chain.md](radio-rx-chain.md), [radio-bench.md](radio-bench.md), [../analog/README.md](../analog/README.md) y [../analog/probe/README.md](../analog/probe/README.md).
+Resumen actualizado al **2026‑12‑08**. El **plan de implementación paso a paso** está en [plan-implementacion-analogico.md](plan-implementacion-analogico.md) y el análisis técnico completo de esta sesión en [sesion-2026-12-08-hallazgos-y-arquitectura.md](sesion-2026-12-08-hallazgos-y-arquitectura.md); el resto de evidencias previas está en [radio-rx-chain.md](radio-rx-chain.md), [radio-bench.md](radio-bench.md), [../analog/README.md](../analog/README.md) y [../analog/probe/README.md](../analog/probe/README.md).
 
 Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** supuesto, **[?]** desconocido.
 
