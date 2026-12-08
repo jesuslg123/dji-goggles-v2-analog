@@ -229,8 +229,11 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
     row = 2 * (k - first) + (d->field - 1);
     if (row < 0 || row >= d->height)
         return;
-    if (d->have_gap && (int32_t)(d->last_gap_t - (start_q8 >> 8)) >= 0) {
-        /* Line overlaps a stream gap: keep the previous field's pixels for this row. */
+    /* Line timestamps are q8 (wrap every 2^24 samples): compare the gap in the same q8 domain. */
+    if (d->skip_render ||
+        (d->have_gap && (int32_t)((d->last_gap_t << 8) - start_q8) >= 0 &&
+         (int32_t)(start_q8 + (uint32_t)d->line_nom_q8 - (d->gap_start_t << 8)) >= 0)) {
+        /* Load shedding, or the line overlaps a stream gap: keep the previous pixels for this row. */
         d->rows_written++;
         d->lines_rendered++;
         return;
@@ -509,6 +512,8 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
             /* Stream gap filler (radio capture pause): no slicing, no level tracking; abandon any
              * pulse in progress so the gap is never measured as a broad (VSYNC) pulse. The
              * flywheel below keeps counting lines so the picture geometry survives the gap. */
+            if (!d->in_gap)
+                d->gap_start_t = t;
             d->in_gap = 1;
             d->have_gap = 1;
             d->last_gap_t = t;

@@ -602,6 +602,15 @@ static void handoff_publish(field_handoff_t *ho, int h)
 }
 
 /* Bob de-interlace: take only the rows of the field that just ended and line-double them. */
+/*
+ * Backlog detector for load shedding: /dev/analog_fm blocks until data is due, so a full 4 ms read
+ * that returns at once means we are behind real time. FM_BEHIND_READS such reads in a row (~40 ms
+ * of backlog, the kernel ring holds 128 ms) turn on skip_render; one read that waits turns it off.
+ */
+#define FM_BEHIND_READS 10
+static int g_fm_behind;
+static uint32_t g_fm_fast_reads, g_fm_skipped;
+
 static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
 {
     field_handoff_t *ho = (field_handoff_t *)user;
@@ -630,6 +639,18 @@ static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
                 g_fm_votes_pal++;
             else if (period > ntsc - ntsc / 25u && period < ntsc + ntsc / 25u)
                 g_fm_votes_ntsc++;
+        }
+    }
+    /*
+     * Load shedding: a field decoded with skip_render drew nothing, so it is not published. The
+     * flag only changes here, at field boundaries, so a field is either fully drawn or not at all.
+     */
+    {
+        int skipped = g_fm_cvbs.skip_render;
+        g_fm_cvbs.skip_render = g_fm_behind;
+        if (skipped) {
+            g_fm_skipped++;
+            return;
         }
     }
     /* Skip stubs (field cut short by a sync glitch); snow/free-run fields still pass. */
@@ -721,10 +742,24 @@ static int fm_stream_loop(disp_ctx_t *dc)
         ssize_t got;
         struct timespec now;
 
-        got = read(fd, g_fm_chunk, FM_READ_BYTES);
-        if (got <= 0) {
-            usleep(5000);
-            continue;
+        {
+            struct timespec r0, r1;
+            int32_t us;
+            clock_gettime(CLOCK_MONOTONIC, &r0);
+            got = read(fd, g_fm_chunk, FM_READ_BYTES);
+            clock_gettime(CLOCK_MONOTONIC, &r1);
+            if (got <= 0) {
+                usleep(5000);
+                continue;
+            }
+            us = (int32_t)((r1.tv_sec - r0.tv_sec) * 1000000 + (r1.tv_nsec - r0.tv_nsec) / 1000);
+            if (got == FM_READ_BYTES && us < 500) {
+                if (++g_fm_fast_reads >= FM_BEHIND_READS)
+                    g_fm_behind = 1;
+            } else {
+                g_fm_fast_reads = 0;
+                g_fm_behind = 0;
+            }
         }
         bytes += (uint64_t)got;
         bytes_win += (uint64_t)got;
@@ -763,10 +798,10 @@ static int fm_stream_loop(disp_ctx_t *dc)
             sf = fopen(FM_STATS_PATH, "w");
             if (sf) {
                 fprintf(sf, "std=%s rate=%.2fMB/s (exp %.2f) fields=%.1f/s votes=%u/%u "
-                            "published=%u presented=%u dropped=%u relocks=%u locked=%d\n",
+                            "published=%u presented=%u dropped=%u skipped=%u relocks=%u locked=%d\n",
                         std == CVBS_PAL ? "PAL" : "NTSC", (double)bytes_win / secs / 1e6,
                         FM_FS_HZ * 2.0 / 1e6,
-                        (double)df / secs, vp, vn, g_ho.published, g_ho.presented, g_ho.dropped,
+                        (double)df / secs, vp, vn, g_ho.published, g_ho.presented, g_ho.dropped, g_fm_skipped,
                         g_fm_cvbs.relocks, g_fm_cvbs.locked);
                 fclose(sf);
             }

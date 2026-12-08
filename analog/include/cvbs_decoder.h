@@ -84,8 +84,10 @@ typedef struct {
     uint32_t freerun_next_q8; /* next synthetic line start when unlocked in low_latency mode */
     int have_broad;
     int rows_written;
+    int skip_render;      /* caller-set load shedding: keep sync/flywheel, draw no lines */
     int in_gap;           /* current sample is CVBS_GAP_SAMPLE */
     int have_gap;         /* last_gap_t is valid */
+    uint32_t gap_start_t; /* sample time of the first sample of the most recent gap run */
     uint32_t last_gap_t;  /* sample time of the most recent gap sample */
     int good_fields;      /* bit0: last field 1 valid, bit1: last field 2 valid */
 
