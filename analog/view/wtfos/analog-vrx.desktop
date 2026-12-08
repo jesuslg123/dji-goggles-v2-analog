@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Built-in AV
+Exec=touch /blackbox/analog_view.start
+Icon=/system/gui/image/audience/default.png
+Icon_Active=/system/gui/image/audience/active.png

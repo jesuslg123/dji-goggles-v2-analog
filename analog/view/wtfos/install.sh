@@ -10,9 +10,11 @@ ADB="${ADB:-adb}"
 
 [ -f "$DIST/libanalog_view.so" ] || { echo "Run analog/view/build.sh first"; exit 1; }
 
-$ADB shell "mkdir -p /opt/etc/preload.d/dji_gls_wm150 /blackbox"
+$ADB shell "mkdir -p /opt/etc/preload.d/dji_gls_wm150 /opt/share/applications /blackbox"
 $ADB push "$DIST/libanalog_view.so" /opt/etc/preload.d/libanalog_view.so
 $ADB shell "chmod 755 /opt/etc/preload.d/libanalog_view.so && ln -sf /opt/etc/preload.d/libanalog_view.so /opt/etc/preload.d/dji_gls_wm150/libanalog_view.so"
+$ADB shell "[ -f /opt/lib/libmenu_hook.so ] && ln -sf /opt/lib/libmenu_hook.so /opt/etc/preload.d/dji_gls_wm150/libmenu_hook.so || true"
+$ADB push "$DIR/wtfos/analog-vrx.desktop" /opt/share/applications/analog-vrx.desktop
 $ADB push "$DIST/analog_tune" /blackbox/analog_tune
 $ADB push "$DIST/stream_consumer" /blackbox/stream_consumer
 $ADB shell "chmod +x /blackbox/analog_tune /blackbox/stream_consumer"

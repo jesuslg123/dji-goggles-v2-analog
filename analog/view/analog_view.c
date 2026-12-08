@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
@@ -120,6 +121,7 @@ typedef duss_result_t (*wait_sync_fn)(duss_disp_instance_t *);
 #define MAILBOX_PATH "/blackbox/analog_view.mailbox"
 #define CHANNEL_PATH "/blackbox/analog_view.ch"
 #define VSYNC_PATH "/blackbox/analog_view.vsync"
+#define START_PATH "/blackbox/analog_view.start"
 #define STOP_PATH "/blackbox/analog_view.stop"
 #define TUNE_BIN "/blackbox/analog_tune"
 #define LOG_PATH "/blackbox/analog_view.log"
@@ -600,7 +602,8 @@ static void *joystick_thread(void *arg)
     int fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
     int band_idx = 4; /* default Raceband 'R' */
     int ch_idx = 0;   /* default channel 1 (R1) */
-    int64_t down_ms = 0, up_ms = 0, cen_ms = 0;
+    int64_t down_ms = 0, up_ms = 0;
+    int grabbed = 0;
     (void)arg;
 
     if (fd < 0)
@@ -628,27 +631,33 @@ static void *joystick_thread(void *arg)
 
     while (!g_joy_stop && access(STOP_PATH, F_OK) != 0) {
         struct input_event ev;
-        ssize_t r = read(fd, &ev, sizeof(ev));
+        ssize_t r;
+
+        /* Grab /dev/input/event0 exclusively ONLY while Built-in AV is active */
+        if (g_analog_active && !grabbed) {
+            if (ioctl(fd, EVIOCGRAB, (void *)1) == 0)
+                grabbed = 1;
+            /* Drain any buffered release events from the menu click */
+            while (read(fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {}
+        } else if (!g_analog_active && grabbed) {
+            ioctl(fd, EVIOCGRAB, (void *)0);
+            grabbed = 0;
+        }
+
+        if (!g_analog_active) {
+            usleep(30000);
+            continue;
+        }
+
+        r = read(fd, &ev, sizeof(ev));
         if (r == (ssize_t)sizeof(ev) && ev.type == EV_KEY) {
             int64_t t = ev_ms(&ev);
-            if (!g_analog_active) {
-                /* Standby: ONLY a genuine long-press Center (>=1000ms) enters built-in analog mode */
-                if (ev.code == V2_KEY_CENTER) {
-                    if (ev.value == 1) {
-                        cen_ms = t;
-                    } else if (ev.value == 0) {
-                        if (cen_ms > 0 && (t - cen_ms) >= 1000) {
-                            g_analog_active = 1;
-                            logf_("analog_view: Center long-press (%lld ms) -> analog ON",
-                                  (long long)(t - cen_ms));
-                        }
-                        cen_ms = 0; /* always reset on release so short presses never trigger */
-                    }
-                }
-                continue;
-            }
             if (ev.code == V2_KEY_BACK && ev.value == 1) {
                 g_analog_active = 0;
+                if (grabbed) {
+                    ioctl(fd, EVIOCGRAB, (void *)0);
+                    grabbed = 0;
+                }
                 logf_("analog_view: Back button -> analog OFF");
                 continue;
             }
@@ -679,6 +688,8 @@ static void *joystick_thread(void *arg)
             usleep(20000);
         }
     }
+    if (grabbed)
+        ioctl(fd, EVIOCGRAB, (void *)0);
     close(fd);
     return NULL;
 }
@@ -755,7 +766,7 @@ static void *view_thread(void *arg)
     memset(&pb, 0, sizeof(pb));
     pb.is_enable = 1;
     pb.blending_alg = 1;
-    pb.order = 2;
+    pb.order = 5; /* render cleanly above DJI top menu when Built-in AV is open */
     pb.hoffset = (mode == MODE_NV12) ? (FB_W - YUV_W) / 2 : 0;
     pb.voffset = (mode == MODE_NV12) ? VOFFSET + (FB_H - YUV_H) / 2 : VOFFSET;
 
@@ -798,14 +809,21 @@ static void *view_thread(void *arg)
     if (src != SRC_STATIC) {
         pthread_t joy_th;
         g_joy_stop = 0;
+        unlink(START_PATH);
         unlink(STOP_PATH);
         if (pthread_create(&joy_th, NULL, joystick_thread, NULL) == 0)
             pthread_detach(joy_th);
-        logf_("analog_view: standby (zero planes held; open AV-IN or long-press Center)");
+        logf_("analog_view: standby (select 'Built-in AV' in top menu to start; Back to exit)");
         while (access(STOP_PATH, F_OK) != 0) {
             if (!g_analog_active) {
-                usleep(50000);
-                continue;
+                if (access(START_PATH, F_OK) == 0) {
+                    unlink(START_PATH);
+                    g_analog_active = 1;
+                    logf_("analog_view: Built-in AV menu trigger -> analog ON");
+                } else {
+                    usleep(50000);
+                    continue;
+                }
             }
             if (acquire_analog_plane(&dc, v2) != 0) {
                 g_analog_active = 0;
