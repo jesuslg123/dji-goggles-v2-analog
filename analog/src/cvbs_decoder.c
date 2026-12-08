@@ -10,6 +10,7 @@
 #define RING_MASK (RING_SIZE - 1)
 #define LOCK_EDGES 5      /* consecutive well-spaced hsyncs needed to lock */
 #define MAX_COAST 50
+#define RELEARN_LINES 1200 /* ~77 ms without an accepted level measurement -> re-learn */
 #define NOISE_JUMP 9000
 #define NOISE_HOLD_LINES 2 /* lines treated as dropout after the last out-of-range sample */
 #define LEVEL_ALT_LINES 100 /* consistent out-of-range level measurements before adopting them */      /* lines without an edge before declaring lock lost */
@@ -164,6 +165,7 @@ static void update_levels(cvbs_decoder_t *d, uint32_t start)
         }
     }
     d->alt_cnt = 0;
+    d->unlocked_lines = 0;
     if (!d->levels_valid) {
         d->tip = tip;
         d->blank = blank;
@@ -362,6 +364,30 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
     d->lines_rendered++;
 }
 
+/*
+ * Sync/blank levels are only measured on locked lines and only accepted when plausible. If the
+ * signal's levels moved (retune with another LO offset, different VTX), the old threshold can
+ * leave the decoder unlocked or falsely locked on picture content, and no measurement is accepted
+ * again. After RELEARN_LINES lines (longer than any RF dropout) with no accepted measurement, drop
+ * the levels and re-acquire on the coarse min/max trackers, restarted wide open so their fast
+ * attack spans the signal within a line.
+ */
+static void unlock(cvbs_decoder_t *d);
+
+static void level_watchdog(cvbs_decoder_t *d)
+{
+    if (d->levels_valid && ++d->unlocked_lines > RELEARN_LINES) {
+        d->levels_valid = 0;
+        d->alt_cnt = 0;
+        d->unlocked_lines = 0;
+        d->mn = 32767;
+        d->mx = -32768;
+        d->relearns++;
+        if (d->locked)
+            unlock(d);
+    }
+}
+
 static void unlock(cvbs_decoder_t *d)
 {
     d->locked = 0;
@@ -381,6 +407,8 @@ static void unlock(cvbs_decoder_t *d)
 static void line_start(cvbs_decoder_t *d, uint32_t s_q8, int measured)
 {
     render_line(d, d->line_q8, d->cur_k, d->cur_is_hsync);
+    if (d->low_latency)
+        level_watchdog(d);
 
     if (measured) {
         int32_t period = (int32_t)(s_q8 - d->line_q8);
@@ -654,6 +682,7 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
         } else if (!d->locked && d->low_latency &&
                    (int32_t)((t << 8) - d->freerun_next_q8) >= 0) {
             /* Free-run snow when unlocked so the pilot sees live static instead of a frozen frame */
+            level_watchdog(d);
             if (d->field == 0)
                 d->field = 1;
             if (d->cur_k < 0)

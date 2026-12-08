@@ -82,7 +82,7 @@ int main(int argc, char **argv)
         for (k = 0; k < n; k += chunk) {
             cvbs_decoder_process(&g_d, buf + k, n - k < chunk ? n - k : chunk);
             g_locked_chunks += g_d.locked ? 1u : 0u;
-            if (getenv("LV") && (k / chunk) % 250 == 0)
+            if (getenv("LV") && (k / chunk) % 25 == 0)
                 fprintf(stderr, "t=%5.0fms locked=%d tip=%d blank=%d thr=%d\n", k * 1000.0 / fs,
                         g_d.locked, g_d.tip, g_d.blank, g_d.thr);
         }
@@ -93,9 +93,9 @@ int main(int argc, char **argv)
             best = t;
     }
     printf("signal=%.1f ms decode=%.1f ms load=%.3f fields=%u hash=%08x relocks=%u lines=%u "
-           "locked=%.0f%% lock_losses=%u false_vsyncs=%u noise=%u\n",
+           "locked=%.0f%% lock_losses=%u false_vsyncs=%u noise=%u relearns=%u\n",
            (double)n * 1000.0 / fs, best, best / ((double)n * 1000.0 / fs), g_fields, g_hash,
            g_d.relocks, g_d.lines_rendered, 100.0 * g_locked_chunks / ((n + chunk - 1) / chunk),
-           g_d.lock_losses, g_d.false_vsyncs, g_d.noise_samples);
+           g_d.lock_losses, g_d.false_vsyncs, g_d.noise_samples, g_d.relearns);
     return 0;
 }
