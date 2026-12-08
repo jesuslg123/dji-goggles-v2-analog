@@ -121,6 +121,8 @@ typedef struct {
     int32_t field_q8;      /* nominal field period, q8 samples */
     uint32_t vs_cand_q8;   /* last rejected VSYNC (re-phase candidate) */
     int vs_cand_ok;
+    uint32_t raw_vs_q8;    /* last raw broad-pulse VSYNC (pre-gate, for PAL/NTSC auto-detect) */
+    uint32_t raw_vs_period; /* samples between last two raw VSYNCs (0 if none yet) */
     uint32_t noise_until;  /* RF dropout: treat samples before this time as a gap */
     uint32_t unlocked_lines; /* lines since the last accepted level measurement */
     uint32_t relearns;       /* sync levels dropped after a long unlock */

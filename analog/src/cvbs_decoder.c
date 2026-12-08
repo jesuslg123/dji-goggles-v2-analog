@@ -462,6 +462,10 @@ static void on_vsync(cvbs_decoder_t *d, uint32_t fall_q8)
     int32_t ph = (int32_t)(fall_q8 - d->line_q8);
     int field;
 
+    if (d->raw_vs_q8 != 0)
+        d->raw_vs_period = (uint32_t)(fall_q8 - d->raw_vs_q8) >> 8;
+    d->raw_vs_q8 = fall_q8;
+
     while (ph >= L - L / 4)
         ph -= L;
     while (ph < -L / 4)
@@ -610,29 +614,13 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
         int32_t thr, hyst;
 
         /*
-         * RF dropout detector: the goggles' radio periodically loses the signal for 30-50 ms (IQ
-         * amplitude near zero), and the FM output then swings far beyond the sync tip, which real
-         * video never does (detected as sample-to-sample jumps). Treat that stretch (plus NOISE_HOLD_LINES after the last outlier)
-         * exactly like a capture gap, so noise never moves the line/field phase or the picture.
+         * Stream gap filler (CVBS_GAP_SAMPLE from analog_dma.ko: radio capture pauses and
+         * hardware IQ-power squelch during X1643 LNA dropouts): no slicing, no level tracking;
+         * abandon any pulse in progress so the gap is never measured as a broad (VSYNC) pulse.
+         * The flywheel below keeps counting lines so the picture geometry survives the gap.
          */
-        if (x != CVBS_GAP_SAMPLE && d->prev_raw != CVBS_GAP_SAMPLE) {
-            int32_t jump_thr = NOISE_JUMP;
-            if (d->levels_valid) {
-                int32_t scaled = ((d->blank - d->tip) * 5) >> 1;
-                if (scaled > jump_thr)
-                    jump_thr = scaled;
-            }
-            if (iabs32(x - d->prev_raw) > jump_thr) {
-                /* Two jumps no video can make within 32 samples: FM noise. */
-                if ((uint32_t)(t - d->last_jump_t) < 32U) {
-                    d->noise_until = t + (uint32_t)(NOISE_HOLD_LINES * (d->line_nom_q8 >> 8));
-                    d->noise_samples++;
-                }
-                d->last_jump_t = t;
-            }
-        }
         d->prev_raw = (int16_t)x;
-        if (x == CVBS_GAP_SAMPLE || (int32_t)(d->noise_until - t) > 0) {
+        if (x == CVBS_GAP_SAMPLE) {
             /* Stream gap filler (radio capture pause) or RF dropout: no slicing, no level tracking;
              * abandon any pulse in progress so the gap is never measured as a broad (VSYNC) pulse.
              * The flywheel below keeps counting lines so the picture geometry survives the gap. */

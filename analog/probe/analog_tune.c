@@ -123,7 +123,7 @@ static int send_tlv_via_mb_ctrl(const uint8_t *tlv, size_t len) {
 int main(int argc, char **argv) {
     const char *target_arg = NULL;
     const char *dev_path = NULL;
-    int offset_mhz = -2;
+    int offset_mhz = 0; /* 0 MHz (zero-IF): keeps bright white AND sync tip wrap-free inside +-7.68 MHz */
     int dry_run = 0;
     int i;
     uint16_t vtx_mhz = 0;
