@@ -55,9 +55,29 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
   - Probado con capturas reales del VTX en R1 (`DDC_HZ=-1500000 IQ_DECIM=2`): 7 de 10 volcados engancharon (`tip ≈ -14200`, `blank ≈ -5100`, `fs ≈ 30,714 MHz`) y decodificaron con nitidez el OSD de Betaflight (`3.8V DE65PRO HOR`, `FLY 00:00`) guardado en [img/r1_osd_phase1.png](img/r1_osd_phase1.png).
   - Todos los tests de host (`make -C analog test`) y compilación cruzada ARMv7 (`sh analog/view/build.sh`) pasan en verde.
 
+### Fase 5 y optimizaciones verificadas en hardware [C]
+- **Integración nativa en el menú de las gafas (`analog/view/analog_view.c`, `analog/view/wtfos/analog-vrx.desktop`):**
+  - Entrada dedicada **"Built-in AV"** en el menú principal de DJI vía `/opt/lib/libmenu_hook.so` + `/opt/share/applications/analog-vrx.desktop` (sin interferir con el menú normal ni con el AV‑IN externo).
+  - En espera no reserva ningún plano de pantalla; al entrar en **"Built-in AV"** adquiere el plano 2 (conviviendo con `msp-osd` en el plano 6), usa *double‑buffering* NV12 (648 KB/búfer) con **ARM NEON** (`-mcpu=cortex-a7 -mfpu=neon -O3`) y toma control exclusivo de `/dev/input/event0` (`EVIOCGRAB`).
+  - Mapa real de botones medido en `/proc/device-tree/gpio_keys` y verificado en vivo: **Arriba (`0xCE`) / Abajo (`0xCD`)** corto = canal `1..8`, largo (≥ 0,6 s) = banda `A/B/E/F/R/L`; **Izq (`0xCF`) / Der (`0xD0`)** libres para brillo; **Back (`0xC9`)** suelta `EVIOCGRAB`, libera el plano y ejecuta `analog_tune --restore` (`SILENT_IND=0`, TLV `0A 00 00`) para quitar el icono de ojo (Audience) y volver al modo digital normal.
+  - Modo `snap` acelerado con lectura `pread64` en bloque único y pipeline ping‑pong de 2 hilos (sin `usleep`), mejorando notablemente el refresco pero limitado físicamente a ~6,6 MB/s por el acceso *Strongly-Ordered* desde Linux.
+- **Experimento de ancho de banda en modo silencioso [C]:**
+  - Probado `tag 4` (`HDVT_SDR_CFG_ID_BANDWIDTH`) con valores `0` y `1` junto con `SILENT_IND=1`: la búsqueda inicial (ICS) mantiene fijo `rate 30720 kHz, bw 4` (20 MHz).
+
+### Investigación: cómo leer `0xFAD76780` más rápido sin parchear la radio [C]
+- **Diagnóstico (`analog/view/physmap.c` actualizado a `mmap64`):**
+  - Corregido el desbordamiento de `off_t` de 32 bits (`0xFAD40000 > 2 GB`): `/dev/mem` mapea `0xFAD40000` directamente y mide **`6,6 MB/s`** tanto con `O_SYNC` como sin `O_SYNC` (frente a **54 MB/s** en la DDR `0x0B6DA000`). El kernel Linux ARM mapea toda dirección `>= high_memory` como *Strongly-Ordered*, desactivando las ráfagas AXI y el *pipelining*.
+- **Hardware Linux disponible en las gafas [C]:**
+  - Kernel `Linux 4.9.130-rt125-647248-g7084ccf23c3c #1 SMP PREEMPT armv7l` (`vermagic=4.9.130-rt125-647248-g7084ccf23c3c SMP preempt mod_unload ARMv7 p2v8`), con **módulos `.ko` cargables sin firma** y 1 núcleo Cortex‑A7 (`cpu0`).
+  - Controlador DMA hardware **Synopsys DesignWare AXI‑DMA (`dw_axi_dmac` en `f040c000.dmac0`)** ya activo en Linux (`/sys/class/dma/dma0chan0..7`), con **6 canales libres (`dma0chan2..dma0chan7`, `in_use=0`)**.
+- **Siguiente experimento sin tocar el firmware de radio:**
+  - Compilar un pequeño módulo de kernel Linux (`analog_dma.ko`) para medir el caudal real leyendo `0xFAD76780` mediante:
+    1. **`dmaengine` `DMA_MEMCPY`** sobre `dma0chan2` (ráfagas AXI hardware con 0 % de CPU).
+    2. **`ioremap_wc()`** (Write‑Combine / Normal Non‑Cacheable en lugar de *Strongly-Ordered*) para habilitar ráfagas AXI de 64 bytes desde el Cortex‑A7.
+  - Si `dw_axi_dmac` supera los **123 MB/s**, Linux podría leer el anillo IQ en continuo a 60 fps reales sin modificar nada en la radio; incluso a 40–80 MB/s multiplicaría 6×–12× la tasa de captura con 0 % de CPU en la lectura.
+
 ### Qué falta para vídeo continuo en vivo (60/50 fps)
-1. **Puente de flujo continuo Radio → Linux (Fase 4):** Linux lee la SRAM/DDR del módem a ~54 MB/s frente a los 123 MB/s del IQ crudo, por lo que las capturas actuales son volcados aislados de ~2,5 ms (~34 líneas). Falta el productor en el subsistema de radio que diezme/demodule el flujo continuo hacia un anillo en `0x0B6DA000` (~7,68 MB/s) y resuelva el tamaño/puntero exacto del anillo IQ y la oscilación de la AGC LTE sin preámbulo digital.
-2. **Visor estable e integración en el menú de las gafas (Fase 5):** empaquetar `libanalog_view.so` para `wtfos-modloader` (evitando relanzar `dji_gls_wm150` manualmente y el reinicio por `/dev/watchdog`), cambiar la escritura en sitio por *double‑buffering* NV12 sincronizado con `duss_hal_display_wait_sync_signal`, y añadir el selector de banda/canal con el joystick 5D y mini‑OSD.
+1. **Aceleración de captura IQ → Linux (DMA Linux o Fase 4):** bien mediante el experimento de **DesignWare AXI‑DMA (`dw_axi_dmac`) / `ioremap_wc`** en un módulo `.ko` de Linux (sin parchear la radio), o bien mediante el productor *freestanding* [r7_fm_bridge.c](../analog/hal/r7_fm_bridge.c) escribiendo `video_ring_t` (7,68 MB/s) en `0x0B6DA000` (el visor `analog_view` ya está listo en modo `vring:0B6DA000`).
 
 ## 3. Qué tienes que hacer tú
 
