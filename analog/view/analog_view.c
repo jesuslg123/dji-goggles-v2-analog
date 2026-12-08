@@ -606,20 +606,43 @@ static void snap_loop(disp_ctx_t *dc)
 
 /* ---- 5D joystick (/dev/input/event0) channel selector ---- */
 
-/* DJI Goggles V2 gpio_keys codes (verified via `getevent -p /dev/input/event0`) */
-#define V2_KEY_BACK  0xC8
-#define V2_KEY_UP    0xCA
-#define V2_KEY_DOWN  0xCB
-#define V2_KEY_LEFT  0xCC
-#define V2_KEY_RIGHT 0xCD
+/*
+ * DJI Goggles V2 gpio_keys codes (verified from /proc/device-tree/gpio_keys):
+ *   0xC8 = cancel_key (Back)
+ *   0xC9 = func_key   (Record)
+ *   0xCD = key_a      (5D Down)  -> short: ch+1, long (>=600ms): band+1
+ *   0xCE = key_b      (5D Up)    -> short: ch-1, long (>=600ms): band-1
+ *   0xCF = key_c      (5D Left)  -> untouched (keeps DJI brightness control)
+ *   0xD0 = key_d      (5D Right) -> untouched (keeps DJI brightness control)
+ *   0xD1 = key_cen    (5D Center)-> long (>=800ms) while in standby: enter analog mode
+ */
+#define V2_KEY_BACK   0xC8
+#define V2_KEY_DOWN   0xCD
+#define V2_KEY_UP     0xCE
+#define V2_KEY_CENTER 0xD1
 
 static volatile int g_joy_stop = 0;
+
+static int64_t ev_ms(const struct input_event *ev)
+{
+    return (int64_t)ev->time.tv_sec * 1000LL + (int64_t)ev->time.tv_usec / 1000LL;
+}
+
+static void write_channel_file(int band_idx, int ch_idx)
+{
+    FILE *f = fopen(CHANNEL_PATH, "w");
+    if (f) {
+        fprintf(f, "%c%d\n", FPV_BANDS[band_idx].band, ch_idx + 1);
+        fclose(f);
+    }
+}
 
 static void *joystick_thread(void *arg)
 {
     int fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
     int band_idx = 4; /* default Raceband 'R' */
     int ch_idx = 0;   /* default channel 1 (R1) */
+    int64_t down_ms = 0, up_ms = 0, cen_ms = 0;
     (void)arg;
 
     if (fd < 0)
@@ -648,39 +671,51 @@ static void *joystick_thread(void *arg)
     while (!g_joy_stop && access(STOP_PATH, F_OK) != 0) {
         struct input_event ev;
         ssize_t r = read(fd, &ev, sizeof(ev));
-        if (r == (ssize_t)sizeof(ev) && ev.type == EV_KEY && ev.value == 1) {
-            if (!g_analog_active)
-                continue; /* ignore 5D joystick when analog mode is OFF */
-            if (ev.code == V2_KEY_BACK) {
+        if (r == (ssize_t)sizeof(ev) && ev.type == EV_KEY) {
+            int64_t t = ev_ms(&ev);
+            if (!g_analog_active) {
+                /* Standby: long-press Center (>=800ms) also enters analog mode as fallback */
+                if (ev.code == V2_KEY_CENTER) {
+                    if (ev.value == 1)
+                        cen_ms = t;
+                    else if (ev.value == 0 && cen_ms > 0 && (t - cen_ms) >= 800) {
+                        g_analog_active = 1;
+                        logf_("analog_view: Center long-press -> analog ON");
+                        cen_ms = 0;
+                    }
+                }
+                continue;
+            }
+            if (ev.code == V2_KEY_BACK && ev.value == 1) {
                 g_analog_active = 0;
                 logf_("analog_view: Back button -> analog OFF");
                 continue;
             }
-            {
-                int changed = 0;
-                if (ev.code == V2_KEY_RIGHT) {
-                    ch_idx = (ch_idx + 1) & 7;
-                    changed = 1;
-                } else if (ev.code == V2_KEY_LEFT) {
-                    ch_idx = (ch_idx + 7) & 7;
-                    changed = 1;
-                } else if (ev.code == V2_KEY_UP) {
-                    band_idx = (band_idx + 1) % (int)FPV_NUM_BANDS;
-                    changed = 1;
-                } else if (ev.code == V2_KEY_DOWN) {
-                    band_idx = (band_idx + (int)FPV_NUM_BANDS - 1) % (int)FPV_NUM_BANDS;
-                    changed = 1;
+            if (ev.code == V2_KEY_DOWN) {
+                if (ev.value == 1) {
+                    down_ms = t;
+                } else if (ev.value == 0 && down_ms > 0) {
+                    if (t - down_ms >= 600)
+                        band_idx = (band_idx + 1) % (int)FPV_NUM_BANDS;
+                    else
+                        ch_idx = (ch_idx + 1) & 7;
+                    write_channel_file(band_idx, ch_idx);
+                    down_ms = 0;
                 }
-                if (changed) {
-                    FILE *f = fopen(CHANNEL_PATH, "w");
-                    if (f) {
-                        fprintf(f, "%c%d\n", FPV_BANDS[band_idx].band, ch_idx + 1);
-                        fclose(f);
-                    }
+            } else if (ev.code == V2_KEY_UP) {
+                if (ev.value == 1) {
+                    up_ms = t;
+                } else if (ev.value == 0 && up_ms > 0) {
+                    if (t - up_ms >= 600)
+                        band_idx = (band_idx + (int)FPV_NUM_BANDS - 1) % (int)FPV_NUM_BANDS;
+                    else
+                        ch_idx = (ch_idx + 7) & 7;
+                    write_channel_file(band_idx, ch_idx);
+                    up_ms = 0;
                 }
             }
         } else {
-            usleep(30000);
+            usleep(20000);
         }
     }
     close(fd);
