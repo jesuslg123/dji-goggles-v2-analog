@@ -99,6 +99,7 @@ typedef duss_result_t (*mem_sync_fn)(duss_hal_mem_handle_t, uint32_t);
 typedef duss_result_t (*phys_fn)(duss_hal_mem_handle_t, void **);
 typedef duss_result_t (*push_frame_fn)(duss_disp_instance_t *, duss_disp_plane_id_t,
                                        struct duss_frame_buffer_s *);
+typedef duss_result_t (*release_plane_fn)(duss_disp_instance_t *, duss_disp_plane_id_t);
 typedef duss_result_t (*wait_sync_fn)(duss_disp_instance_t *);
 
 /* ---- settings ---- */
@@ -724,6 +725,29 @@ static void *joystick_thread(void *arg)
 
 /* ---- display thread ---- */
 
+static int acquire_analog_plane(disp_ctx_t *dc, int v2)
+{
+    static const uint8_t try_types[3] = {6, 0, 2};
+    static const duss_disp_plane_id_t try_planes[6] = {6, 7, 4, 3, 2, 1};
+    int ti, pi;
+    for (ti = 0; ti < 3; ti++) {
+        uint8_t t = v2 ? try_types[ti] : 0;
+        for (pi = 0; pi < 6; pi++) {
+            duss_disp_plane_id_t pid = try_planes[pi];
+            duss_result_t r = duss_hal_display_aquire_plane(dc->disp, t, &pid);
+            if (r == 0) {
+                dc->plane = pid;
+                logf_("analog_view: acquired plane %d (type=%u)", (int)pid, (unsigned)t);
+                return 0;
+            }
+        }
+        if (!v2)
+            break;
+    }
+    logf_("analog_view: all plane candidates busy");
+    return -1;
+}
+
 static void *view_thread(void *arg)
 {
     disp_ctx_t dc;
@@ -735,6 +759,7 @@ static void *view_thread(void *arg)
     size_t src_len = 0;
     uint8_t *img;
     blending_fn set_blending = (blending_fn)hal_sym("duss_hal_display_plane_blending_set");
+    release_plane_fn release_plane = (release_plane_fn)hal_sym("duss_hal_display_release_plane");
     mem_map_fn mem_map = (mem_map_fn)hal_sym("duss_hal_mem_map");
     (void)arg;
 
@@ -763,46 +788,16 @@ static void *view_thread(void *arg)
     sleep(3);
 
     dc.disp = g_disp;
-    {
-        /* Plane 6 is often already owned by msp-osd; try fallback plane IDs/types cleanly */
-        static const uint8_t try_types[3] = {6, 0, 2};
-        static const duss_disp_plane_id_t try_planes[6] = {6, 7, 4, 3, 2, 1};
-        int acquired = 0, ti, pi;
-        for (ti = 0; ti < 3 && !acquired; ti++) {
-            uint8_t t = v2 ? try_types[ti] : 0;
-            for (pi = 0; pi < 6 && !acquired; pi++) {
-                duss_disp_plane_id_t pid = try_planes[pi];
-                duss_result_t r = duss_hal_display_aquire_plane(dc.disp, t, &pid);
-                logf_("analog_view: acquire_plane(type=%u, req=%d) -> %d (got=%d)", (unsigned)t,
-                      (int)try_planes[pi], (int)r, (int)pid);
-                if (r == 0) {
-                    dc.plane = pid;
-                    acquired = 1;
-                }
-            }
-            if (!v2)
-                break;
-        }
-        if (!acquired) {
-            logf_("analog_view: all plane candidates busy (msp-osd holds plane 6)");
-            return NULL;
-        }
-    }
-
     src = open_source(&src_map, &src_len);
     mode = (src != SRC_STATIC) ? MODE_NV12 : read_mode();
     alloc_bytes = (mode == MODE_NV12) ? NV12_BYTES : FB_BYTES;
 
     memset(&pb, 0, sizeof(pb));
-    pb.is_enable = 0; /* stay hidden until user opens AV-IN in the goggles menu */
+    pb.is_enable = 1;
     pb.blending_alg = 1;
     pb.order = 2;
     pb.hoffset = (mode == MODE_NV12) ? (FB_W - YUV_W) / 2 : 0;
     pb.voffset = (mode == MODE_NV12) ? VOFFSET + (FB_H - YUV_H) / 2 : VOFFSET;
-    if (set_blending(dc.disp, dc.plane, &pb)) {
-        logf_("analog_view: blending failed");
-        return NULL;
-    }
 
     for (i = 0; i < 2; i++) {
         void *p = NULL;
@@ -846,13 +841,16 @@ static void *view_thread(void *arg)
         unlink(STOP_PATH);
         if (pthread_create(&joy_th, NULL, joystick_thread, NULL) == 0)
             pthread_detach(joy_th);
-        logf_("analog_view: standby (open AV-IN or long-press Center to start; Back to exit)");
+        logf_("analog_view: standby (zero planes held; open AV-IN or long-press Center)");
         while (access(STOP_PATH, F_OK) != 0) {
             if (!g_analog_active) {
                 usleep(50000);
                 continue;
             }
-            /* Entered AV-IN / analog mode: enable plane, tune saved channel, run live loop */
+            if (acquire_analog_plane(&dc, v2) != 0) {
+                g_analog_active = 0;
+                continue;
+            }
             pb.is_enable = 1;
             set_blending(dc.disp, dc.plane, &pb);
             dc.ch_mtime = 0;
@@ -863,13 +861,14 @@ static void *view_thread(void *arg)
                 mailbox_loop((const uint8_t *)src_map, &dc);
             else if (src == SRC_SNAP)
                 snap_loop(&dc);
-            /* Exited (Back button): hide plane cleanly, stay ready for next entry */
             pb.is_enable = 0;
             set_blending(dc.disp, dc.plane, &pb);
-            logf_("analog_view: plane hidden, back to standby");
+            if (release_plane)
+                release_plane(dc.disp, dc.plane);
+            logf_("analog_view: plane released, back to standby");
         }
         g_joy_stop = 1;
-    } else {
+    } else if (acquire_analog_plane(&dc, v2) == 0) {
         poll_channel_file(&dc);
         img = read_pgm(IMAGE_PATH, &w, &h);
         if (!img)
@@ -881,13 +880,15 @@ static void *view_thread(void *arg)
         }
         free(img);
         sleep(ANALOG_VIEW_SECONDS);
+        pb.is_enable = 0;
+        set_blending(dc.disp, dc.plane, &pb);
+        if (release_plane)
+            release_plane(dc.disp, dc.plane);
     }
 
     if (src_map && src_len)
         munmap(src_map, src_len);
-    pb.is_enable = 0;
-    set_blending(dc.disp, dc.plane, &pb);
-    logf_("analog_view: done, plane disabled");
+    logf_("analog_view: done");
     return NULL;
 }
 
