@@ -83,13 +83,16 @@ static int write_all(int fd, const uint8_t *buf, size_t len) {
     return 0;
 }
 
-static int send_via_mb_ctrl(const uint8_t tlv[9]) {
-    char hex[32];
+static int send_tlv_via_mb_ctrl(const uint8_t *tlv, size_t len) {
+    char hex[64];
+    size_t i;
     pid_t pid;
     int status = 0;
 
-    snprintf(hex, sizeof(hex), "%02X%02X%02X%02X%02X%02X%02X%02X%02X", tlv[0], tlv[1], tlv[2],
-             tlv[3], tlv[4], tlv[5], tlv[6], tlv[7], tlv[8]);
+    if (len * 2 + 1 > sizeof(hex))
+        return -1;
+    for (i = 0; i < len; i++)
+        snprintf(hex + i * 2, 3, "%02X", tlv[i]);
 
     pid = fork();
     if (pid < 0) {
@@ -141,6 +144,13 @@ int main(int argc, char **argv) {
             return 0;
         } else if (strcmp(argv[i], "--list") == 0 || strcmp(argv[i], "-l") == 0) {
             list_channels();
+            return 0;
+        } else if (strcmp(argv[i], "--restore") == 0) {
+            /* Official set_silent(0): 3-byte TLV [tag=10 (SILENT_IND), val=0] -> exit Audience eye mode */
+            static const uint8_t tlv_restore[3] = {DMI_VT_TAG_SILENT_IND, 0x00u, 0x00u};
+            if (send_tlv_via_mb_ctrl(tlv_restore, sizeof(tlv_restore)) != 0)
+                return 1;
+            printf("ok: restored normal DJI digital mode (SILENT_IND=0)\n");
             return 0;
         } else if (strcmp(argv[i], "--dry-run") == 0 || strcmp(argv[i], "-n") == 0) {
             dry_run = 1;
@@ -223,7 +233,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    if (send_via_mb_ctrl(pkt + DMI_CMD_HEADER_BYTES) != 0)
+    if (send_tlv_via_mb_ctrl(pkt + DMI_CMD_HEADER_BYTES, 9) != 0)
         return 1;
 
     printf("ok: tuned LO=%u MHz (nf=%u) via dji_mb_ctrl (SILENT_IND=1)\n", lo_mhz, nf);

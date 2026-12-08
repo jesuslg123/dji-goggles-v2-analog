@@ -847,7 +847,17 @@ static void *view_thread(void *arg)
             set_blending(dc.disp, dc.plane, &pb);
             if (release_plane)
                 release_plane(dc.disp, dc.plane);
-            logf_("analog_view: plane released, back to standby");
+            /* Restore normal DJI digital mode (SILENT_IND=0, clears Audience eye icon) */
+            if (access(TUNE_BIN, X_OK) == 0) {
+                pid_t pid = fork();
+                if (pid == 0) {
+                    execl(TUNE_BIN, TUNE_BIN, "--restore", (char *)NULL);
+                    _exit(127);
+                } else if (pid > 0) {
+                    waitpid(pid, NULL, 0);
+                }
+            }
+            logf_("analog_view: plane released, DJI mode restored, back to standby");
         }
         g_joy_stop = 1;
     } else if (acquire_analog_plane(&dc, v2) == 0) {
