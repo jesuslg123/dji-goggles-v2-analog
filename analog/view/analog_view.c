@@ -564,7 +564,7 @@ static int snap_decode_buf(const uint8_t *buf)
  */
 #define FM_DEV_PATH      "/dev/analog_fm"
 #define FM_READ_MS       4u
-#define FM_FS_HZ         3840000u /* must match FM_DECIM in kmod/analog_dma.c (30.72 MHz / 8) */
+#define FM_FS_HZ         5120000u /* must match FM_DECIM in kmod/analog_dma.c (30.72 MHz / 6) */
 #define FM_READ_SAMPS    (FM_FS_HZ / 1000u * FM_READ_MS)
 #define FM_READ_BYTES    (FM_READ_SAMPS * sizeof(int16_t))
 #define FM_STATS_PATH    "/blackbox/analog_view.stats"

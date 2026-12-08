@@ -36,11 +36,11 @@ extern int printk(const char *fmt, ...);
 #define IQ_DATA_BYTES  (IQ_SLOT_BYTES * IQ_NUM_SLOTS) /* 368,640 B = 0x5A000 B */
 
 /*
- * FM output rate: 30.72 Msps / FM_DECIM. 8 -> 3.84 Msps (3,840 samples / 7,680 B per 1 ms slot).
- * The Goggles V2 has a single Linux core: at 7.68 Msps the kernel demod (~67 % CPU) plus the CVBS
- * decoder (~1.8x real time) could not keep up. 3.84 Msps halves both.
+ * FM output rate: 30.72 Msps / FM_DECIM. 6 -> 5.12 Msps (5,120 samples / 10,240 B per 1 ms slot),
+ * giving ~270 active samples/line (+33% sharper than 3.84 Msps) while staying comfortably inside
+ * the single Cortex-A7 core budget (0 overruns, 0 skipped).
  */
-#define FM_DECIM        8U
+#define FM_DECIM        6U
 #define FM_SLOT_SAMPLES (30720U / FM_DECIM)
 #define FM_SLOT_BYTES   (FM_SLOT_SAMPLES * sizeof(int16_t))
 
@@ -194,7 +194,7 @@ static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *pre
             __asm__("shadd16 %0, %1, %2" : "=r"(z) : "r"(s[j]), "r"(s[j + 1]));
             __asm__("smuad   %0, %1, %2" : "=r"(x) : "r"(prev), "r"(z));
             __asm__("smusdx  %0, %1, %2" : "=r"(y) : "r"(prev), "r"(z));
-            xs += x >> 2; /* 4 terms (FM_DECIM 8): >> 2 keeps the sum within int32 */
+            xs += x >> 2; /* 3 terms (FM_DECIM 6): >> 2 keeps the sum within int32 */
             ys += y >> 2;
             prev = z;
         }
@@ -270,7 +270,7 @@ static long analog_iq_read(void *filp, char *user_buf, size_t count, long long *
  * The producer sleeps with usleep_range() between slot edges (it only polls ~150 us around each
  * 1 ms edge) and idles completely when nobody has read for FM_IDLE_NS.
  */
-#define FM_RING_SLOTS   128U                     /* 128 ms of FM int16 (983,040 B at 3.84 Msps) */
+#define FM_RING_SLOTS   64U                      /* 64 ms of FM int16 (655,360 B at 5.12 Msps) */
 #define FM_RING_MASK    (FM_RING_SLOTS - 1U)
 #define FM_POS_SHIFT    14                       /* f_pos = ((seq + 1) << 14) | byte-in-slot */
 #define FM_THREAD_PRIO  70                       /* above irq threads (50), below watchdog (99) */
@@ -279,7 +279,7 @@ static long analog_iq_read(void *filp, char *user_buf, size_t count, long long *
 #define FM_GAP_NS       18000000ULL              /* no edge for 18 ms -> resync (keeps 6-15 ms pauses continuous) */
 #define FM_PAUSE_WAKE_NS 3850000U                /* radio pause: edge resumes ~4 ms after the last */
 #define FM_MAX_FILL_SLOTS 16U                    /* fill up to 16 ms of radio pause with gap samples */
-#define FM_PAUSE_TAIL_BLANK 768U                 /* last 200 us of pre-pause slot holds 3 ms-old stale IQ */
+#define FM_PAUSE_TAIL_BLANK 1024U                /* last 200 us of pre-pause slot holds 3 ms-old stale IQ */
 #define FM_GAP_FILL     0x80008000U              /* two CVBS_GAP_SAMPLE (-32768) int16 values */
 #define SCHED_FIFO      1
 
