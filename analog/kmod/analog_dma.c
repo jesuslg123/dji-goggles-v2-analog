@@ -1,7 +1,7 @@
 /*
  * analog_dma.c: Out-of-tree Linux 4.9.130 kernel module exposing:
  *   - /dev/analog_iq : raw baseband SRAM IQ ring (0xFAD76780..0xFADD0780, 368,640 B = 3.000 ms)
- *   - /dev/analog_fm : continuous 7.68 Msps int16 FM baseband stream (15,360 B per 1.000 ms slot).
+ *   - /dev/analog_fm : continuous 3.84 Msps int16 FM baseband stream (7,680 B per 1.000 ms slot).
  *                      A SCHED_FIFO kthread follows the 3-slot hardware ring, demodulates every
  *                      slot and appends it to a 64 ms ring; read() copies from that ring, so
  *                      user-space decode/present time no longer creates gaps in the signal.
@@ -35,8 +35,14 @@ extern int printk(const char *fmt, ...);
 #define IQ_NUM_SLOTS   3U
 #define IQ_DATA_BYTES  (IQ_SLOT_BYTES * IQ_NUM_SLOTS) /* 368,640 B = 0x5A000 B */
 
-#define FM_SLOT_SAMPLES 7680U       /* 1.000 ms @ 7.68 Msps (decim 4 from 30.72 Msps) */
-#define FM_SLOT_BYTES   (FM_SLOT_SAMPLES * sizeof(int16_t)) /* 15,360 B */
+/*
+ * FM output rate: 30.72 Msps / FM_DECIM. 8 -> 3.84 Msps (3,840 samples / 7,680 B per 1 ms slot).
+ * The Goggles V2 has a single Linux core: at 7.68 Msps the kernel demod (~67 % CPU) plus the CVBS
+ * decoder (~1.8x real time) could not keep up. 3.84 Msps halves both.
+ */
+#define FM_DECIM        8U
+#define FM_SLOT_SAMPLES (30720U / FM_DECIM)
+#define FM_SLOT_BYTES   (FM_SLOT_SAMPLES * sizeof(int16_t))
 
 #define MISC_DYNAMIC_MINOR 255
 #define EAGAIN 11
@@ -117,7 +123,7 @@ static inline void slot_head_snapshot(uint8_t *slot_ptr, uint32_t saved[8])
 
 /*
  * Amplitude-invariant fast atan2 in Q14 ([-16384, +16384] == [-pi, +pi]).
- * Uses Cortex-A7 hardware SDIV (1 division per 7.68 Msps sample) and is
+ * Uses Cortex-A7 hardware SDIV (1 division per output FM sample) and is
  * 100% immune to baseband AGC gain steps across 1 ms subframes.
  */
 static inline int16_t fast_atan2_q14(int32_t y, int32_t x)
@@ -147,32 +153,32 @@ static inline int16_t fast_atan2_q14(int32_t y, int32_t x)
 }
 
 /*
- * Ultra-fast ARMv7 SIMD 30.72 Msps IQ -> 7.68 Msps int16 FM baseband:
- *   - SHADD16 computes 2-sample boxcar LPF -> 15.36 Msps complex (1 cycle)
- *   - SMUSDX(prev, cur) = pI*Q - pQ*I = Im(z * conj(prev)) (1 cycle)
- *   - SMUAD(prev, cur)  = pI*I + pQ*Q = Re(z * conj(prev)) (1 cycle)
- *   - Coherent 2-sample vector sum + fast_atan2_q14 -> 7.68 Msps AGC-invariant FM!
+ * ARMv7 SIMD 30.72 Msps IQ -> int16 FM baseband at 30.72 / FM_DECIM Msps:
+ *   - SHADD16 averages IQ pairs -> 15.36 Msps complex (2-sample boxcar LPF)
+ *   - SMUAD(prev, cur)  = Re(cur * conj(prev)), SMUSDX(prev, cur) = Im(cur * conj(prev))
+ *   - The FM_DECIM/2 phase-difference vectors of one output sample are summed coherently and a
+ *     single fast_atan2_q14 gives the AGC-invariant frequency (boxcar-filtered by the sum).
  */
 static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *prev_z_io)
 {
     uint32_t prev = *prev_z_io;
-    uint32_t k;
+    uint32_t k, j;
 
     for (k = 0; k < FM_SLOT_SAMPLES; k++) {
-        const uint32_t *s = iq32 + (k << 2);
-        uint32_t a0 = s[0], a1 = s[1], a2 = s[2], a3 = s[3];
-        uint32_t z0, z1;
-        int32_t x0, y0, x1, y1;
+        const uint32_t *s = iq32 + k * FM_DECIM;
+        int32_t xs = 0, ys = 0;
 
-        __asm__("shadd16 %0, %1, %2" : "=r"(z0) : "r"(a0), "r"(a1));
-        __asm__("shadd16 %0, %1, %2" : "=r"(z1) : "r"(a2), "r"(a3));
-        __asm__("smuad   %0, %1, %2" : "=r"(x0) : "r"(prev), "r"(z0));
-        __asm__("smusdx  %0, %1, %2" : "=r"(y0) : "r"(prev), "r"(z0));
-        __asm__("smuad   %0, %1, %2" : "=r"(x1) : "r"(z0),   "r"(z1));
-        __asm__("smusdx  %0, %1, %2" : "=r"(y1) : "r"(z0),   "r"(z1));
-
-        out[k] = fast_atan2_q14((y0 >> 1) + (y1 >> 1), (x0 >> 1) + (x1 >> 1));
-        prev = z1;
+        for (j = 0; j < FM_DECIM; j += 2) {
+            uint32_t z;
+            int32_t x, y;
+            __asm__("shadd16 %0, %1, %2" : "=r"(z) : "r"(s[j]), "r"(s[j + 1]));
+            __asm__("smuad   %0, %1, %2" : "=r"(x) : "r"(prev), "r"(z));
+            __asm__("smusdx  %0, %1, %2" : "=r"(y) : "r"(prev), "r"(z));
+            xs += x >> 2; /* 4 terms (FM_DECIM 8): >> 2 keeps the sum within int32 */
+            ys += y >> 2;
+            prev = z;
+        }
+        out[k] = fast_atan2_q14(ys, xs);
     }
 
     *prev_z_io = prev;
@@ -224,7 +230,7 @@ static long analog_iq_read(void *filp, char *user_buf, size_t count, long long *
  * The producer sleeps with usleep_range() between slot edges (it only polls ~150 us around each
  * 1 ms edge) and idles completely when nobody has read for FM_IDLE_NS.
  */
-#define FM_RING_SLOTS   64U                      /* 64 ms of 7.68 Msps int16 = 983,040 B */
+#define FM_RING_SLOTS   64U                      /* 64 ms of FM int16 (491,520 B at 3.84 Msps) */
 #define FM_RING_MASK    (FM_RING_SLOTS - 1U)
 #define FM_POS_SHIFT    14                       /* f_pos = ((seq + 1) << 14) | byte-in-slot */
 #define FM_THREAD_PRIO  70                       /* above irq threads (50), below watchdog (99) */
@@ -364,8 +370,8 @@ static int fm_thread_fn(void *data)
 }
 
 /*
- * /dev/analog_fm read(): continuous 7.68 Msps int16 FM stream. Each open file keeps its own
- * position in f_pos (virtual: ((seq + 1) << 14) | byte offset within the 15,360 B slot).
+ * /dev/analog_fm read(): continuous int16 FM stream (30.72 / FM_DECIM Msps). Each open file keeps
+ * its own position in f_pos (virtual: ((seq + 1) << 14) | byte offset within the slot).
  * Blocks (polling) until at least one new slot is available, then returns everything available
  * up to `count`. First read starts at the newest slot. If the reader falls more than
  * FM_RING_SLOTS - 4 slots behind, it jumps to the newest slot (counted in g_fm_overruns).

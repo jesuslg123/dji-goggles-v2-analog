@@ -3,7 +3,7 @@
  *
  * With the kthread-fed 64 ms ring in analog_dma.ko, read() returns whatever is available
  * (>= 1 ms). This tool measures:
- *   - stream continuity: bytes received vs the expected 15.36 MB/s (a shortfall = lost slots)
+ *   - stream continuity: bytes received vs the expected rate (2 B x FM_FS_HZ) (a shortfall = lost slots)
  *   - decode cost: CVBS decode time per ms of signal (must stay well below 1.0 to keep up)
  *   - field cadence: fields/s and the min/max interval between consecutive fields
  * and writes /blackbox/rec3s.raw (720x288 bobbed luma fields) for offline inspection.
@@ -20,10 +20,11 @@
 #include "cvbs_decoder.h"
 
 #define READ_MS      4u
-#define READ_SAMPS   (7680u * READ_MS)
+#define FM_FS_HZ     3840000u /* must match FM_DECIM in kmod/analog_dma.c */
+#define READ_SAMPS   (FM_FS_HZ / 1000u * READ_MS)
 #define READ_BYTES   (READ_SAMPS * sizeof(int16_t))
 #define MAX_FRAMES   160
-#define FS_BYTES_PER_S 15360000.0
+#define FS_BYTES_PER_S (FM_FS_HZ * 2.0)
 
 static int16_t g_buf[READ_SAMPS];
 static cvbs_decoder_t g_cvbs;
@@ -69,8 +70,9 @@ static void on_field(const uint8_t *luma, int w, int h, void *user)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    cvbs_standard_t std = (argc > 1 && !strcmp(argv[1], "ntsc")) ? CVBS_NTSC : CVBS_PAL;
     int fd = open("/dev/analog_fm", O_RDONLY);
     double t_start, t_end, sum_read = 0, sum_cvbs = 0, max_read = 0;
     uint64_t bytes = 0;
@@ -81,7 +83,8 @@ int main(void)
         return 1;
     }
 
-    cvbs_decoder_init(&g_cvbs, 7680000, CVBS_PAL, on_field, NULL);
+    cvbs_decoder_init(&g_cvbs, (int32_t)FM_FS_HZ, std, on_field, NULL);
+    printf("std=%s (usage: rec3s [pal|ntsc])\n", std == CVBS_NTSC ? "NTSC" : "PAL");
     cvbs_decoder_set_low_latency(&g_cvbs, 1, NULL);
 
     t_start = now_ms();
@@ -114,8 +117,8 @@ int main(void)
         double signal_ms = (double)bytes / FS_BYTES_PER_S * 1000.0;
         printf("3s summary (%.2fs): reads=%d errors=%d avg read=%.2fms (max %.1fms)\n",
                elapsed, reads, errors, reads ? sum_read / reads : 0.0, max_read);
-        printf("  continuity: %.2f MB/s of 15.36 expected (%.1f%% of signal received)\n",
-               (double)bytes / elapsed / 1e6, 100.0 * (double)bytes / (elapsed * FS_BYTES_PER_S));
+        printf("  continuity: %.2f MB/s of %.2f expected (%.1f%% of signal received)\n",
+               (double)bytes / elapsed / 1e6, FS_BYTES_PER_S / 1e6, 100.0 * (double)bytes / (elapsed * FS_BYTES_PER_S));
         printf("  decode: %.1f ms CPU for %.1f ms of signal (load %.2f, must be < 1)\n",
                sum_cvbs, signal_ms, signal_ms > 0 ? sum_cvbs / signal_ms : 0.0);
         printf("  fields: %d (%.1f/s) gap min=%.1fms max=%.1fms | std votes PAL=%d NTSC=%d\n",

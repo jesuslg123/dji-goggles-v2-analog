@@ -559,7 +559,8 @@ static int snap_decode_buf(const uint8_t *buf)
  */
 #define FM_DEV_PATH      "/dev/analog_fm"
 #define FM_READ_MS       4u
-#define FM_READ_SAMPS    (7680u * FM_READ_MS)
+#define FM_FS_HZ         3840000u /* must match FM_DECIM in kmod/analog_dma.c (30.72 MHz / 8) */
+#define FM_READ_SAMPS    (FM_FS_HZ / 1000u * FM_READ_MS)
 #define FM_READ_BYTES    (FM_READ_SAMPS * sizeof(int16_t))
 #define FM_STATS_PATH    "/blackbox/analog_view.stats"
 
@@ -663,7 +664,7 @@ static void *present_thread(void *arg)
 
 static void fm_decoder_start(cvbs_standard_t std)
 {
-    cvbs_decoder_init(&g_fm_cvbs, 7680000, std, on_fm_field, &g_ho);
+    cvbs_decoder_init(&g_fm_cvbs, (int32_t)FM_FS_HZ, std, on_fm_field, &g_ho);
     cvbs_decoder_set_low_latency(&g_fm_cvbs, 1, NULL);
     g_fm_lines_at_field = 0;
 }
@@ -744,9 +745,10 @@ static int fm_stream_loop(disp_ctx_t *dc)
             g_fm_votes_pal = g_fm_votes_ntsc = 0;
             sf = fopen(FM_STATS_PATH, "w");
             if (sf) {
-                fprintf(sf, "std=%s rate=%.2fMB/s (exp 15.36) fields=%.1f/s votes=%u/%u "
+                fprintf(sf, "std=%s rate=%.2fMB/s (exp %.2f) fields=%.1f/s votes=%u/%u "
                             "published=%u presented=%u dropped=%u relocks=%u locked=%d\n",
                         std == CVBS_PAL ? "PAL" : "NTSC", (double)bytes_win / secs / 1e6,
+                        FM_FS_HZ * 2.0 / 1e6,
                         (double)df / secs, vp, vn, g_ho.published, g_ho.presented, g_ho.dropped,
                         g_fm_cvbs.relocks, g_fm_cvbs.locked);
                 fclose(sf);

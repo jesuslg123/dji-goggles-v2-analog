@@ -54,7 +54,7 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     int32_t act_len_q8;
     int i;
 
-    if ((int)std < 0 || (int)std > 1 || fs_khz < 6000 || fs_khz > 32000)
+    if ((int)std < 0 || (int)std > 1 || fs_khz < 3000 || fs_khz > 32000)
         return -1;
     s = &std_tab[std];
 
