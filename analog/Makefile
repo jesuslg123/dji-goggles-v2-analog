@@ -6,14 +6,14 @@ CPPFLAGS += -Iinclude -Isrc
 LIB_SRC = src/fm_demod.c src/fir_decim.c src/cvbs_decoder.c src/analog_rx.c
 TEST_SRC = test/test_analog_rx.c test/gen_signal.c
 
-.PHONY: all test probe-test dmi-test mailbox-test iq-ring-test dsp-loop-test dsp-ring-test clean
+.PHONY: all test probe-test dmi-test mailbox-test video-ring-test iq-ring-test dsp-loop-test dsp-ring-test clean
 all: build/test_analog_rx build/iq_find build/run_capture build/analog_tune build/r7_poke_test
 
 build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h src/fm_tables.h test/gen_signal.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx probe-test dmi-test mailbox-test iq-ring-test dsp-loop-test dsp-ring-test
+test: build/test_analog_rx probe-test dmi-test mailbox-test video-ring-test iq-ring-test dsp-loop-test dsp-ring-test
 	./build/test_analog_rx
 
 # Frame mailbox (DSP -> Linux handoff)
@@ -23,6 +23,14 @@ build/test_mailbox: test/test_mailbox.c include/frame_mailbox.h
 
 mailbox-test: build/test_mailbox
 	./build/test_mailbox
+
+# Phase 4 video ring (30.72 Msps IQ -> r7_fm_bridge -> 7.68 MB/s int8 ring -> cvbs_decoder)
+build/test_video_ring: test/test_video_ring.c hal/r7_fm_bridge.c src/fm_demod.c src/cvbs_decoder.c include/video_ring.h include/r7_fm_bridge.h test/gen_signal.c
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_video_ring.c hal/r7_fm_bridge.c src/fm_demod.c src/cvbs_decoder.c test/gen_signal.c -lm -lpthread
+
+video-ring-test: build/test_video_ring
+	./build/test_video_ring
 
 # Follower of the radio IQ ring (include/iq_ring.h) against a simulated 30.72 Msps writer
 build/test_iq_ring: test/test_iq_ring.c include/iq_ring.h
