@@ -463,27 +463,60 @@ static void vring_loop(void *ring_map, disp_ctx_t *dc)
           cons.overruns);
 }
 
-/* Snapshot mode updated to Phase 3 DDC (-1.5 MHz) + IQ LPF /2 + double-buffering */
+/* Snapshot mode: 2-thread ping-pong reader/NEON-decoder, single large pread64, zero usleep */
 #define SNAP_BASE 0xFAD40000u
 #define SNAP_IQ_OFF 0x36780u
 #define SNAP_BYTES (0x80000u - SNAP_IQ_OFF)
 
 static analog_rx_t snap_rx;
-static uint8_t snap_buf[SNAP_BYTES];
+static uint8_t snap_buf[2][SNAP_BYTES];
 static uint8_t snap_canvas[YUV_W * YUV_H];
 
-static int snap_read(int fd)
+typedef struct {
+    int fd;
+    volatile int stop;
+    pthread_mutex_t mtx;
+    pthread_cond_t cond;
+    int ready_idx; /* -1 = none, 0 or 1 = buffer ready for decoder */
+    int busy_idx;  /* buffer currently being decoded (-1 = none) */
+} snap_pipe_t;
+
+static int snap_read_fast(int fd, uint8_t *dst)
 {
-    uint32_t off;
-    for (off = 0; off < SNAP_BYTES; off += 4096) {
-        uint32_t n = SNAP_BYTES - off < 4096 ? SNAP_BYTES - off : 4096;
-        if (pread64(fd, snap_buf + off, n, (off64_t)SNAP_BASE + SNAP_IQ_OFF + off) != (ssize_t)n)
+    uint32_t off = 0;
+    while (off < SNAP_BYTES) {
+        ssize_t r = pread64(fd, dst + off, SNAP_BYTES - off,
+                            (off64_t)SNAP_BASE + SNAP_IQ_OFF + off);
+        if (r <= 0)
             return -1;
+        off += (uint32_t)r;
     }
     return 0;
 }
 
-static int snap_decode(void)
+static void *snap_reader_thread(void *arg)
+{
+    snap_pipe_t *p = (snap_pipe_t *)arg;
+    int cur = 0;
+    while (!p->stop) {
+        if (snap_read_fast(p->fd, snap_buf[cur]) != 0) {
+            usleep(5000);
+            continue;
+        }
+        pthread_mutex_lock(&p->mtx);
+        p->ready_idx = cur;
+        /* Pick the buffer not currently held by the decoder */
+        cur = (p->busy_idx == 0) ? 1 : (p->busy_idx == 1) ? 0 : (cur ^ 1);
+        pthread_cond_signal(&p->cond);
+        pthread_mutex_unlock(&p->mtx);
+    }
+    pthread_mutex_lock(&p->mtx);
+    pthread_cond_signal(&p->cond);
+    pthread_mutex_unlock(&p->mtx);
+    return NULL;
+}
+
+static int snap_decode_buf(const uint8_t *buf)
 {
     analog_rx_config_t cfg;
     int n = (int)(SNAP_BYTES / 4u), k, forced = 0;
@@ -495,10 +528,9 @@ static int snap_decode(void)
     cfg.auto_polarity = 0;
     if (analog_rx_init(&snap_rx, &cfg) != 0)
         return 0;
-    memset(snap_rx.cvbs.frame, 0, sizeof(snap_rx.cvbs.frame));
-    for (k = 0; k < n; k += 1024) {
-        int m = n - k < 1024 ? n - k : 1024;
-        analog_rx_process(&snap_rx, (const int16_t *)(snap_buf + (size_t)k * 4), m);
+    for (k = 0; k < n; k += 2048) {
+        int m = n - k < 2048 ? n - k : 2048;
+        analog_rx_process(&snap_rx, (const int16_t *)(buf + (size_t)k * 4), m);
         if (snap_rx.cvbs.locked && snap_rx.cvbs.field == 0 && !forced) {
             snap_rx.cvbs.field = 1;
             snap_rx.cvbs.first_k[0] = 0;
@@ -511,41 +543,62 @@ static int snap_decode(void)
 
 static void snap_loop(disp_ctx_t *dc)
 {
-    int mem_fd = open("/dev/mem", O_RDONLY | O_SYNC);
-    void *iq_map = MAP_FAILED;
-    int fmem_fd = -1;
+    snap_pipe_t pipe;
+    pthread_t rth;
     int roll = 0, i, y;
+    uint32_t strips = 0;
 
-    if (mem_fd >= 0) {
-        iq_map = mmap(NULL, 0x80000u, PROT_READ, MAP_SHARED, mem_fd, (off_t)SNAP_BASE);
-        close(mem_fd);
-    }
-    if (iq_map == MAP_FAILED) {
-        fmem_fd = open("/dev/fmem", O_RDONLY);
-        if (fmem_fd < 0)
-            return;
-        logf_("analog_view: snap using /dev/fmem fallback");
-    } else {
-        logf_("analog_view: snap using /dev/mem mmap (fast copy)");
+    memset(&pipe, 0, sizeof(pipe));
+    pipe.fd = open("/dev/fmem", O_RDONLY);
+    if (pipe.fd < 0)
+        return;
+    pipe.ready_idx = -1;
+    pipe.busy_idx = -1;
+    pthread_mutex_init(&pipe.mtx, NULL);
+    pthread_cond_init(&pipe.cond, NULL);
+
+    if (pthread_create(&rth, NULL, snap_reader_thread, &pipe) != 0) {
+        close(pipe.fd);
+        return;
     }
 
+    logf_("analog_view: snap 2-thread fast pipeline started");
     memset(snap_canvas, 0, sizeof(snap_canvas));
     present_nv12(dc, snap_canvas, YUV_W, YUV_H);
+
     while (g_analog_active && access(STOP_PATH, F_OK) != 0) {
-        int lines = 0, ok = 0;
+        int idx, lines;
         if (poll_channel_file(dc)) {
-            /* Channel changed: clear stale strips and redraw Mini-OSD immediately */
             memset(snap_canvas, 0, sizeof(snap_canvas));
             roll = 0;
             present_nv12(dc, snap_canvas, YUV_W, YUV_H);
         }
-        if (iq_map != MAP_FAILED) {
-            memcpy(snap_buf, (const uint8_t *)iq_map + SNAP_IQ_OFF, SNAP_BYTES);
-            ok = 1;
-        } else {
-            ok = (snap_read(fmem_fd) == 0);
+        pthread_mutex_lock(&pipe.mtx);
+        while (pipe.ready_idx < 0 && g_analog_active && access(STOP_PATH, F_OK) != 0) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 50000000L; /* 50 ms wake to poll stop/channel */
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec++;
+                ts.tv_nsec -= 1000000000L;
+            }
+            pthread_cond_timedwait(&pipe.cond, &pipe.mtx, &ts);
         }
-        if (ok && (lines = snap_decode()) >= 8) {
+        idx = pipe.ready_idx;
+        pipe.ready_idx = -1;
+        pipe.busy_idx = idx;
+        pthread_mutex_unlock(&pipe.mtx);
+
+        if (idx < 0)
+            continue;
+
+        lines = snap_decode_buf(snap_buf[idx]);
+
+        pthread_mutex_lock(&pipe.mtx);
+        pipe.busy_idx = -1;
+        pthread_mutex_unlock(&pipe.mtx);
+
+        if (lines >= 8) {
             if (lines > 40)
                 lines = 40;
             for (i = 0; i < lines; i++) {
@@ -555,13 +608,16 @@ static void snap_loop(disp_ctx_t *dc)
             }
             roll = (roll + 2 * lines) % YUV_H;
             present_nv12(dc, snap_canvas, YUV_W, YUV_H);
+            strips++;
         }
-        usleep(60000);
     }
-    if (iq_map != MAP_FAILED)
-        munmap(iq_map, 0x80000u);
-    if (fmem_fd >= 0)
-        close(fmem_fd);
+
+    pipe.stop = 1;
+    pthread_join(rth, NULL);
+    pthread_cond_destroy(&pipe.cond);
+    pthread_mutex_destroy(&pipe.mtx);
+    close(pipe.fd);
+    logf_("analog_view: snap stopped after %u strips", strips);
 }
 
 /* ---- 5D joystick (/dev/input/event0) channel selector ---- */
