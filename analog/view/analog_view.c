@@ -1,48 +1,53 @@
 /*
- * analog_view: show a picture on the DJI Goggles V2 screens from inside the stock GUI process.
+ * analog_view: Phase 5 low-latency NV12 double-buffered viewer for the DJI Goggles V2.
  *
- * Output-path test for the analog receiver: the receiver will hand frames to this code.
- * For now it shows /blackbox/analog_view.pgm (8-bit grey P5, e.g. a frame decoded by
- * analog_rx) or a test pattern if the file is missing, for ANALOG_VIEW_SECONDS, then
- * makes the plane transparent again.
+ * Loaded inside dji_gls_wm150_original (via wtfos-modloader in normal operation so
+ * /dev/watchdog and RCCommon stay healthy).
  *
- * Method (as used by fpv-wtf/msp-osd, reimplemented here):
- *   - be loaded into dji_gls_wm150_original (LD_PRELOAD for a manual test),
- *   - interpose duss_hal_mem_alloc / duss_hal_display_aquire_plane to learn the GUI's
- *     ion handle and display instance (the GUI owns /dev/dmi_display_tx exclusively),
- *   - acquire an extra plane, set per-pixel-alpha blending, allocate two ion buffers,
- *     push buffer 0 once and then update it in place.
- * V2 pixel layout: bytes B, G, R, A with A inverted (0 = opaque, 255 = transparent).
+ * Improvements over the prototype:
+ *   - Right-sized NV12 ION buffers (768x576x1.5 = 663 KB instead of 4.66 MB).
+ *   - True double-buffering (alternates fb[0] <-> fb[1] with mem_sync + push_frame,
+ *     optional VSYNC wait via /blackbox/analog_view.vsync).
+ *   - Supports three live sources via /blackbox/analog_view.mailbox:
+ *       * "vring:0B6DA000"  Phase 4 7.68 MB/s int8 baseband video ring -> low-latency CVBS
+ *       * "0B6DA000"        frame_mailbox_t in safe Non-Secure DDR (or "file:/path")
+ *       * "snap"            ARM snapshot mosaic using Phase 3 DDC (-1.5 MHz) + IQ LPF /2
+ *   - Crisp 5x7 Mini-OSD overlay + live channel switching via /blackbox/analog_view.ch
+ *     (invokes /blackbox/analog_tune <ch> without restarting the viewer).
  *
- * Build: view/build.sh (Android NDK, armv7). Log: /blackbox/analog_view.log
+ * Build: view/build.sh (Android NDK, armv7, API 23). Log: /blackbox/analog_view.log
  */
 #include <dlfcn.h>
 #include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-
-#include "frame_mailbox.h"
-#include "analog_rx.h"
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/system_properties.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-/* ---- minimal libduml_hal declarations (layouts from public reverse engineering) ---- */
+#include "analog_rx.h"
+#include "fpv_channels.h"
+#include "frame_mailbox.h"
+#include "mini_osd.h"
+#include "video_ring.h"
+
+/* ---- minimal libduml_hal declarations ---- */
 
 typedef int32_t duss_result_t;
 typedef struct duss_hal_obj *duss_hal_obj_handle_t;
 typedef struct duss_hal_mem_buf *duss_hal_mem_handle_t;
-typedef struct duss_disp_instance duss_disp_instance_t; /* opaque here */
+typedef struct duss_disp_instance duss_disp_instance_t;
 typedef int8_t duss_disp_plane_id_t;
 
 struct duss_object_s {
-    int ref_count; /* missing this shifted every field: push_frame read the pixel format as the buffer */
+    int ref_count;
     void *lock;
     void (*on_released)(struct duss_object_s *);
 };
@@ -81,8 +86,7 @@ struct __attribute__((__packed__)) duss_plane_blending_s {
 
 #define PIXFMT_RGBA8888 20002
 #define PIXFMT_RGBA8888_GOGGLES_V2 20012
-#define PIXFMT_YUV8_SP420 2            /* NV12 */
-#define PIXFMT_SINGLE_PLANE_8BIT 40000 /* untested: maybe luma-only */
+#define PIXFMT_YUV8_SP420 2
 
 typedef duss_result_t (*mem_alloc_fn)(duss_hal_obj_handle_t, duss_hal_mem_handle_t *, uint32_t,
                                       uint32_t, uint32_t, uint32_t);
@@ -94,30 +98,53 @@ typedef duss_result_t (*mem_sync_fn)(duss_hal_mem_handle_t, uint32_t);
 typedef duss_result_t (*phys_fn)(duss_hal_mem_handle_t, void **);
 typedef duss_result_t (*push_frame_fn)(duss_disp_instance_t *, duss_disp_plane_id_t,
                                        struct duss_frame_buffer_s *);
+typedef duss_result_t (*wait_sync_fn)(duss_disp_instance_t *);
 
 /* ---- settings ---- */
 
 #define FB_W 1440
 #define FB_H 810
-#define FB_BYTES (FB_W * FB_H * 4) /* 0x473100 */
-#define PLANE_ID 6
-#define VOFFSET 575 /* value msp-osd uses for the injected plane */
-#define ANALOG_VIEW_SECONDS 45
-#define IMAGE_PATH "/blackbox/analog_view.pgm"
-#define MODE_PATH "/blackbox/analog_view.cfg" /* "rgba" (default), "nv12" or "y8" */
+#define FB_BYTES (FB_W * FB_H * 4) /* RGBA fallback */
 #define YUV_W 720
 #define YUV_H 576
-#define YUV_STRIDE 768 /* 128-aligned, as test_disp expects for streams */
+#define YUV_STRIDE 768 /* 128-aligned */
+#define NV12_BYTES (YUV_STRIDE * YUV_H * 3 / 2) /* 663,552 B (~648 KB) */
 
-enum { MODE_RGBA, MODE_NV12, MODE_Y8 };
-static const char *mode_name[] = {"rgba", "nv12", "y8"};
+#define PLANE_ID 6
+#define VOFFSET 575
+#define ANALOG_VIEW_SECONDS 45
+#define IMAGE_PATH "/blackbox/analog_view.pgm"
+#define MODE_PATH "/blackbox/analog_view.cfg"
+#define MAILBOX_PATH "/blackbox/analog_view.mailbox"
+#define CHANNEL_PATH "/blackbox/analog_view.ch"
+#define VSYNC_PATH "/blackbox/analog_view.vsync"
+#define STOP_PATH "/blackbox/analog_view.stop"
+#define TUNE_BIN "/blackbox/analog_tune"
 #define LOG_PATH "/blackbox/analog_view.log"
+
+enum { MODE_RGBA, MODE_NV12 };
+enum { SRC_STATIC, SRC_MAILBOX, SRC_VRING, SRC_SNAP };
 
 static void *g_hal;
 static mem_alloc_fn real_mem_alloc;
 static aquire_plane_fn real_aquire_plane;
 static duss_hal_obj_handle_t g_ion;
 static duss_disp_instance_t *g_disp;
+
+typedef struct {
+    duss_disp_instance_t *disp;
+    duss_disp_plane_id_t plane;
+    struct duss_frame_buffer_s fb[2];
+    duss_hal_mem_handle_t mem[2];
+    uint8_t *va[2];
+    int front;
+    int use_vsync;
+    mem_sync_fn mem_sync;
+    push_frame_fn push;
+    wait_sync_fn wait_sync;
+    char osd_text[48];
+    time_t ch_mtime;
+} disp_ctx_t;
 
 static void logf_(const char *fmt, ...)
 {
@@ -142,7 +169,6 @@ static void *hal_sym(const char *name)
     return g_hal ? dlsym(g_hal, name) : NULL;
 }
 
-/* Interposed: the first call tells us the GUI's ion handle. */
 duss_result_t duss_hal_mem_alloc(duss_hal_obj_handle_t h, duss_hal_mem_handle_t *m, uint32_t size,
                                  uint32_t a, uint32_t b, uint32_t c)
 {
@@ -155,7 +181,6 @@ duss_result_t duss_hal_mem_alloc(duss_hal_obj_handle_t h, duss_hal_mem_handle_t 
     return real_mem_alloc(h, m, size, a, b, c);
 }
 
-/* Interposed: the GUI acquiring its plane 5 tells us its display instance. */
 duss_result_t duss_hal_display_aquire_plane(duss_disp_instance_t *disp, uint8_t type,
                                             duss_disp_plane_id_t *plane_id)
 {
@@ -168,9 +193,76 @@ duss_result_t duss_hal_display_aquire_plane(duss_disp_instance_t *disp, uint8_t 
     return real_aquire_plane(disp, type, plane_id);
 }
 
-/* ---- picture ---- */
+/* ---- channel hot-switch watcher (/blackbox/analog_view.ch) ---- */
 
-/* Reads a binary PGM (P5, maxval 255). Returns a malloc'd buffer or NULL. */
+static void poll_channel_file(disp_ctx_t *dc)
+{
+    struct stat st;
+    FILE *f;
+    char ch[16] = {0};
+    uint16_t mhz;
+
+    if (stat(CHANNEL_PATH, &st) != 0 || st.st_mtime == dc->ch_mtime)
+        return;
+    dc->ch_mtime = st.st_mtime;
+
+    f = fopen(CHANNEL_PATH, "r");
+    if (!f)
+        return;
+    if (fscanf(f, "%15s", ch) != 1) {
+        fclose(f);
+        return;
+    }
+    fclose(f);
+
+    mhz = fpv_channel_to_mhz(ch);
+    if (mhz == 0)
+        mhz = (uint16_t)atoi(ch);
+    if (mhz >= 5270 && mhz <= 5924) {
+        snprintf(dc->osd_text, sizeof(dc->osd_text), "ANALOG %s %uMHZ", ch, (unsigned)mhz);
+        logf_("analog_view: tuning channel %s (%u MHz)", ch, (unsigned)mhz);
+        if (access(TUNE_BIN, X_OK) == 0) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                execl(TUNE_BIN, TUNE_BIN, ch, (char *)NULL);
+                _exit(127);
+            } else if (pid > 0) {
+                waitpid(pid, NULL, 0);
+            }
+        }
+    }
+}
+
+/* ---- NV12 double-buffered presenter ---- */
+
+static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, int w, int h)
+{
+    int back = dc->front ^ 1;
+    uint8_t *dst = dc->va[back];
+    int y, copy_w = w < YUV_W ? w : YUV_W;
+    int copy_h = h < YUV_H ? h : YUV_H;
+    int y_off = (YUV_H - copy_h) / 2;
+
+    if (y_off > 0) {
+        memset(dst, 0, (size_t)y_off * YUV_STRIDE);
+        memset(dst + (size_t)(y_off + copy_h) * YUV_STRIDE, 0,
+               (size_t)(YUV_H - y_off - copy_h) * YUV_STRIDE);
+    }
+    for (y = 0; y < copy_h; y++)
+        memcpy(dst + (size_t)(y + y_off) * YUV_STRIDE, luma + (size_t)y * (size_t)w, (size_t)copy_w);
+
+    if (dc->osd_text[0])
+        mini_osd_draw(dst, YUV_STRIDE, YUV_W, YUV_H, 16, 16, 2, dc->osd_text);
+
+    dc->mem_sync(dc->mem[back], 1);
+    if (dc->use_vsync && dc->wait_sync)
+        dc->wait_sync(dc->disp);
+    dc->push(dc->disp, dc->plane, &dc->fb[back]);
+    dc->front = back;
+}
+
+/* ---- static / fallback helpers ---- */
+
 static uint8_t *read_pgm(const char *path, int *w, int *h)
 {
     FILE *f = fopen(path, "rb");
@@ -184,9 +276,9 @@ static uint8_t *read_pgm(const char *path, int *w, int *h)
         fclose(f);
         return NULL;
     }
-    fgetc(f); /* single whitespace after header */
-    buf = malloc((size_t)*w * *h);
-    if (buf && fread(buf, 1, (size_t)*w * *h, f) != (size_t)*w * *h) {
+    fgetc(f);
+    buf = malloc((size_t)*w * (size_t)*h);
+    if (buf && fread(buf, 1, (size_t)*w * (size_t)*h, f) != (size_t)*w * (size_t)*h) {
         free(buf);
         buf = NULL;
     }
@@ -194,29 +286,20 @@ static uint8_t *read_pgm(const char *path, int *w, int *h)
     return buf;
 }
 
-/* Fit the grey picture to the 1440x810 plane (aspect kept, centred); outside is transparent. */
-static void draw_grey(uint8_t *fb, const uint8_t *img, int w, int h)
+static uint8_t *make_pattern(int *w, int *h)
 {
-    int dh = FB_H, dw = (int)((int64_t)w * FB_H / h), x0, y, x;
-    if (dw > FB_W) {
-        dw = FB_W;
-        dh = (int)((int64_t)h * FB_W / w);
-    }
-    x0 = (FB_W - dw) / 2;
-    memset(fb, 0xFF, FB_BYTES); /* transparent */
-    for (y = 0; y < dh; y++) {
-        const uint8_t *src = img + (size_t)(y * h / dh) * w;
-        uint8_t *dst = fb + ((size_t)(y + (FB_H - dh) / 2) * FB_W + x0) * 4;
-        for (x = 0; x < dw; x++) {
-            uint8_t g = src[x * w / dw];
-            dst[4 * x] = g;     /* B */
-            dst[4 * x + 1] = g; /* G */
-            dst[4 * x + 2] = g; /* R */
-            dst[4 * x + 3] = 0; /* inverted alpha: opaque */
-        }
-    }
+    uint8_t *img = malloc(YUV_W * YUV_H);
+    int x, y;
+    if (!img)
+        return NULL;
+    for (y = 0; y < YUV_H; y++)
+        for (x = 0; x < YUV_W; x++)
+            img[y * YUV_W + x] =
+                y < 288 ? (uint8_t)(x / 90 * 255 / 7) : ((x / 40 + y / 40) & 1) ? 255 : 0;
+    *w = YUV_W;
+    *h = YUV_H;
+    return img;
 }
-
 
 static int read_mode(void)
 {
@@ -227,169 +310,179 @@ static int read_mode(void)
             s[0] = 0;
         fclose(f);
     }
-    if (!strcmp(s, "nv12"))
-        return MODE_NV12;
-    if (!strcmp(s, "y8"))
-        return MODE_Y8;
-    return MODE_RGBA;
+    return strcmp(s, "rgba") == 0 ? MODE_RGBA : MODE_NV12;
 }
 
-/* Grey picture resampled to YUV_W x YUV_H into a luma plane; NV12 also gets neutral chroma. */
-static void draw_luma(uint8_t *buf, const uint8_t *img, int w, int h, int nv12)
-{
-    int x, y;
-    for (y = 0; y < YUV_H; y++) {
-        const uint8_t *src = img + (size_t)(y * h / YUV_H) * w;
-        for (x = 0; x < YUV_W; x++)
-            buf[y * YUV_STRIDE + x] = src[x * w / YUV_W];
-    }
-    if (nv12)
-        memset(buf + YUV_STRIDE * YUV_H, 128, YUV_STRIDE * YUV_H / 2);
-}
+/* ---- source selection ---- */
 
-static uint8_t *make_pattern(int *w, int *h)
-{
-    uint8_t *img = malloc(720 * 576);
-    int x, y;
-    if (!img)
-        return NULL;
-    for (y = 0; y < 576; y++)
-        for (x = 0; x < 720; x++)
-            img[y * 720 + x] = y < 288 ? (uint8_t)(x / 90 * 255 / 7) : ((x / 40 + y / 40) & 1) ? 255 : 0;
-    *w = 720;
-    *h = 576;
-    return img;
-}
-
-
-/* ---- live frames from the radio (frame mailbox) ---- */
-
-#define MAILBOX_PATH "/blackbox/analog_view.mailbox" /* "HEXADDR" (modem DDR) or "file:/path" (test) */
-#define STOP_PATH "/blackbox/analog_view.stop"
-
-/* Regions of the modem DDR that bin/sdrs_log itself dumps; the only physical memory read here. */
-static const struct { uint32_t base, bytes; } allowed[] = {
-    {0x0B6DA000u, 5120u * 1024u}, {0x11A00000u, 4100u * 1024u}, {0x11F00000u, 4096u * 1024u}};
-
-static int g_snap;
-
-static const uint8_t *mailbox_open(void)
+static int open_source(void **out_map, size_t *out_len)
 {
     char s[256] = {0};
     FILE *f = fopen(MAILBOX_PATH, "r");
-    void *p;
     int fd;
+    void *p;
+
+    *out_map = NULL;
+    *out_len = 0;
     if (!f)
-        return NULL;
+        return SRC_STATIC;
     if (fscanf(f, "%255s", s) != 1)
         s[0] = 0;
     fclose(f);
-    if (!strcmp(s, "snap")) {
-        g_snap = 1;
-        return (const uint8_t *)1; /* no mailbox: snapshot mode */
-    }
-    if (!strncmp(s, "file:", 5)) {
-        fd = open(s + 5, O_RDONLY);
-        if (fd < 0) {
-            logf_("analog_view: mailbox file %s: cannot open", s + 5);
-            return NULL;
-        }
-        p = mmap(NULL, FM_TOTAL_BYTES, PROT_READ, MAP_SHARED, fd, 0);
-    } else {
-        unsigned long base = strtoul(s, NULL, 16);
-        unsigned i;
-        int ok = 0;
-        for (i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++)
-            if (base >= allowed[i].base && base + FM_TOTAL_BYTES <= (unsigned long)allowed[i].base + allowed[i].bytes)
-                ok = 1;
-        if (!ok || (base & 0xfff)) {
-            logf_("analog_view: mailbox address %s refused (outside the sdrs_log regions or unaligned)", s);
-            return NULL;
+
+    if (!strcmp(s, "snap"))
+        return SRC_SNAP;
+
+    if (!strncmp(s, "vring:", 6)) {
+        unsigned long base = strtoul(s + 6, NULL, 16);
+        if (base < 0x0B6DA000ul || base + VRING_TOTAL_BYTES > 0x0BBDA000ul || (base & 0xfffu)) {
+            logf_("analog_view: vring address %s refused (must lie in 0x0B6DA000..0x0BBDA000)", s);
+            return SRC_STATIC;
         }
         fd = open("/dev/mem", O_RDONLY | O_SYNC);
-        if (fd < 0) {
-            logf_("analog_view: /dev/mem cannot be opened");
-            return NULL;
+        if (fd < 0)
+            return SRC_STATIC;
+        p = mmap(NULL, VRING_TOTAL_BYTES, PROT_READ, MAP_SHARED, fd, (off_t)base);
+        close(fd);
+        if (p == MAP_FAILED)
+            return SRC_STATIC;
+        *out_map = p;
+        *out_len = VRING_TOTAL_BYTES;
+        logf_("analog_view: mapped video_ring at %s", s);
+        return SRC_VRING;
+    }
+
+    if (!strncmp(s, "file:", 5)) {
+        fd = open(s + 5, O_RDONLY);
+        if (fd < 0)
+            return SRC_STATIC;
+        p = mmap(NULL, FM_TOTAL_BYTES, PROT_READ, MAP_SHARED, fd, 0);
+        close(fd);
+        if (p == MAP_FAILED)
+            return SRC_STATIC;
+        *out_map = p;
+        *out_len = FM_TOTAL_BYTES;
+        return SRC_MAILBOX;
+    }
+
+    {
+        unsigned long base = strtoul(s, NULL, 16);
+        if (base < 0x0B6DA000ul || base + FM_TOTAL_BYTES > 0x0BBDA000ul || (base & 0xfffu)) {
+            logf_("analog_view: mailbox %s refused (use 0x0B6DA000)", s);
+            return SRC_STATIC;
         }
+        fd = open("/dev/mem", O_RDONLY | O_SYNC);
+        if (fd < 0)
+            return SRC_STATIC;
         p = mmap(NULL, FM_TOTAL_BYTES, PROT_READ, MAP_SHARED, fd, (off_t)base);
+        close(fd);
+        if (p == MAP_FAILED)
+            return SRC_STATIC;
+        *out_map = p;
+        *out_len = FM_TOTAL_BYTES;
+        return SRC_MAILBOX;
     }
-    if (p == MAP_FAILED) {
-        logf_("analog_view: mailbox mmap failed");
-        return NULL;
-    }
-    logf_("analog_view: mailbox %s mapped", s);
-    return (const uint8_t *)p;
 }
 
-/* Copy the newest mailbox frame into the displayed luma plane until the stop file appears. */
-static void live_loop(const uint8_t *box, uint8_t *dst, mem_sync_fn sync, duss_hal_mem_handle_t mem)
+/* ---- live loops (all double-buffered) ---- */
+
+static void mailbox_loop(const uint8_t *box, disp_ctx_t *dc)
 {
     static uint8_t tmp[FM_WIDTH * FM_HEIGHT];
-    const fm_header_t *h = (const fm_header_t *)box;
-    uint32_t seq = 0, frames = 0, last_beat = 0, last_log_seq = 0;
-    int idle_ms = 0, ms = 0, y;
-    for (;;) {
-        if (access(STOP_PATH, F_OK) == 0)
-            return;
+    uint32_t seq = 0, frames = 0;
+    int ms = 0;
+
+    while (access(STOP_PATH, F_OK) != 0) {
         if (fm_valid(box) && fm_read_latest(box, tmp, &seq)) {
-            for (y = 0; y < FM_HEIGHT; y++)
-                memcpy(dst + (size_t)y * YUV_STRIDE, tmp + (size_t)y * FM_WIDTH, FM_WIDTH);
-            if (access("/blackbox/analog_view.nosync", F_OK) != 0)
-                sync(mem, 1); /* test switch: the file disables the per-frame cache sync */
+            present_nv12(dc, tmp, FM_WIDTH, FM_HEIGHT);
             frames++;
-            idle_ms = 0;
+        } else {
+            usleep(4000);
+            ms += 4;
         }
-        usleep(8000);
-        idle_ms += 8;
-        ms += 8;
-        if (ms >= 2000) {
+        if (ms >= 500) {
+            poll_channel_file(dc);
             ms = 0;
-            logf_("analog_view: live seq %u (shown %u), radio heartbeat %u%s, lines %u coasted %u relocks %u losses %u",
-                  (unsigned)h->seq, frames, (unsigned)h->heartbeat,
-                  h->heartbeat == last_beat ? " (STALLED)" : "", (unsigned)h->lines_rendered,
-                  (unsigned)h->coasted_lines, (unsigned)h->relocks, (unsigned)h->lock_losses);
-            if (h->seq == last_log_seq && idle_ms > 2000)
-                logf_("analog_view: no new frame for %d ms", idle_ms);
-            last_beat = h->heartbeat;
-            last_log_seq = h->seq;
         }
     }
+    logf_("analog_view: mailbox loop stopped after %u frames", frames);
 }
 
-/* ---- snapshot mode: decode the IQ buffer on the ARM, a strip at a time ---- */
+static cvbs_decoder_t g_vring_cvbs;
 
-/*
- * Reads the IQ buffer (0xFAD76780, 294 KB: the radio rewrites it every 2.4 ms) with 4 KB reads from /dev/fmem,
- * decodes it with analog_rx on the ARM (about 17 ms for the 74k samples) and paints the ~34 decoded lines at a
- * rolling vertical position, so the picture is a mosaic of strips refreshed a few times a second. Not video:
- * the ARM cannot follow 123 MB/s (that needs the DSP), and each snapshot has phase jumps from the copy.
- * Only the 0xFAD40000 region (512 KB) that bin/sdrs_log itself dumps is read.
- */
+static void on_vring_field(const uint8_t *luma, int w, int h, void *user)
+{
+    disp_ctx_t *dc = (disp_ctx_t *)user;
+    present_nv12(dc, luma, w, h);
+}
+
+static void vring_loop(void *ring_map, disp_ctx_t *dc)
+{
+    video_ring_consumer_t cons;
+    static int16_t vid[4096];
+    int attached = 0, idle_polls = 0;
+
+    while (access(STOP_PATH, F_OK) != 0) {
+        if (!attached) {
+            if (vring_consumer_attach(&cons, ring_map) == 0 &&
+                cvbs_decoder_init(&g_vring_cvbs, (int32_t)cons.hdr->fs_hz, CVBS_NTSC,
+                                  on_vring_field, dc) == 0) {
+                cvbs_decoder_set_low_latency(&g_vring_cvbs, 1, NULL);
+                attached = 1;
+                logf_("analog_view: attached to video_ring (fs=%u Hz)", cons.hdr->fs_hz);
+            } else {
+                poll_channel_file(dc);
+                usleep(50000);
+                continue;
+            }
+        }
+        {
+            uint32_t got = vring_consumer_pull_i16(&cons, vid, 4096);
+            if (got > 0) {
+                cvbs_decoder_process(&g_vring_cvbs, vid, (int)got);
+                idle_polls = 0;
+            } else {
+                usleep(300);
+                if (++idle_polls >= 1000) {
+                    poll_channel_file(dc);
+                    idle_polls = 0;
+                }
+            }
+        }
+    }
+    logf_("analog_view: vring loop stopped (fields=%u overruns=%u)", g_vring_cvbs.fields,
+          cons.overruns);
+}
+
+/* Snapshot mode updated to Phase 3 DDC (-1.5 MHz) + IQ LPF /2 + double-buffering */
 #define SNAP_BASE 0xFAD40000u
 #define SNAP_IQ_OFF 0x36780u
 #define SNAP_BYTES (0x80000u - SNAP_IQ_OFF)
 
 static analog_rx_t snap_rx;
 static uint8_t snap_buf[SNAP_BYTES];
+static uint8_t snap_canvas[YUV_W * YUV_H];
 
 static int snap_read(int fd)
 {
     uint32_t off;
     for (off = 0; off < SNAP_BYTES; off += 4096) {
         uint32_t n = SNAP_BYTES - off < 4096 ? SNAP_BYTES - off : 4096;
-        if (pread64(fd, snap_buf + off, n, (off64_t)SNAP_BASE + SNAP_IQ_OFF + off) /* 64-bit: 0xFAD40000 > 2 GB */ != (ssize_t)n)
+        if (pread64(fd, snap_buf + off, n, (off64_t)SNAP_BASE + SNAP_IQ_OFF + off) != (ssize_t)n)
             return -1;
     }
     return 0;
 }
 
-/* Decode the snapshot; returns the number of lines rendered (rows 0,2,4... of snap_rx.cvbs.frame). */
 static int snap_decode(void)
 {
     analog_rx_config_t cfg;
     int n = (int)(SNAP_BYTES / 4u), k, forced = 0;
     analog_rx_default_config(&cfg);
     cfg.standard = CVBS_NTSC;
+    cfg.ddc_shift_hz = -1500000;
+    cfg.iq_decim = 2;
+    cfg.decim = 1;
     cfg.auto_polarity = 0;
     if (analog_rx_init(&snap_rx, &cfg) != 0)
         return 0;
@@ -398,7 +491,7 @@ static int snap_decode(void)
         int m = n - k < 1024 ? n - k : 1024;
         analog_rx_process(&snap_rx, (const int16_t *)(snap_buf + (size_t)k * 4), m);
         if (snap_rx.cvbs.locked && snap_rx.cvbs.field == 0 && !forced) {
-            snap_rx.cvbs.field = 1; /* a snapshot holds no usable vertical sync: draw from the first locked line */
+            snap_rx.cvbs.field = 1;
             snap_rx.cvbs.first_k[0] = 0;
             snap_rx.cvbs.cur_k = 0;
             forced = 1;
@@ -407,37 +500,27 @@ static int snap_decode(void)
     return snap_rx.cvbs.locked ? (int)snap_rx.cvbs.lines_rendered : 0;
 }
 
-static void snap_loop(uint8_t *dst)
+static void snap_loop(disp_ctx_t *dc)
 {
-    int fd = open("/dev/fmem", O_RDONLY), roll = 0, ms = 0, strips = 0, tries = 0, y, i;
-    if (fd < 0) {
-        logf_("analog_view: snapshot: /dev/fmem cannot be opened");
+    int fd = open("/dev/fmem", O_RDONLY), roll = 0, i, y;
+    if (fd < 0)
         return;
-    }
-    memset(dst, 0, (size_t)YUV_STRIDE * YUV_H);
-    memset(dst + (size_t)YUV_STRIDE * YUV_H, 128, (size_t)YUV_STRIDE * YUV_H / 2);
-    for (;;) {
+    memset(snap_canvas, 0, sizeof(snap_canvas));
+    while (access(STOP_PATH, F_OK) != 0) {
         int lines;
-        if (access(STOP_PATH, F_OK) == 0)
-            break;
-        tries++;
-        if (snap_read(fd) == 0 && (lines = snap_decode()) >= 10) {
+        poll_channel_file(dc);
+        if (snap_read(fd) == 0 && (lines = snap_decode()) >= 8) {
             if (lines > 40)
                 lines = 40;
             for (i = 0; i < lines; i++) {
                 const uint8_t *src = &snap_rx.cvbs.frame[(size_t)(2 * i) * CVBS_OUT_WIDTH];
                 for (y = 0; y < 2; y++)
-                    memcpy(dst + (size_t)((roll + 2 * i + y) % YUV_H) * YUV_STRIDE, src, YUV_W);
+                    memcpy(snap_canvas + (size_t)((roll + 2 * i + y) % YUV_H) * YUV_W, src, YUV_W);
             }
             roll = (roll + 2 * lines) % YUV_H;
-            strips++;
+            present_nv12(dc, snap_canvas, YUV_W, YUV_H);
         }
-        usleep(150000);
-        ms += 150;
-        if (ms >= 3000) {
-            ms = 0;
-            logf_("analog_view: snapshot: %d strips painted of %d tries", strips, tries);
-        }
+        usleep(120000);
     }
     close(fd);
 }
@@ -446,132 +529,124 @@ static void snap_loop(uint8_t *dst)
 
 static void *view_thread(void *arg)
 {
-    struct duss_frame_buffer_s fb[2];
+    disp_ctx_t dc;
     struct duss_plane_blending_s pb;
-    duss_hal_mem_handle_t mem[2];
-    void *va[2];
-    duss_disp_plane_id_t plane = PLANE_ID;
     char dev[PROP_VALUE_MAX] = {0};
-    int v2, i, w = 0, h = 0, waited = 0, mode, yuv;
+    int v2, i, w = 0, h = 0, waited = 0, mode, src;
+    uint32_t alloc_bytes;
+    void *src_map = NULL;
+    size_t src_len = 0;
     uint8_t *img;
-    const uint8_t *box;
-    phys_fn get_phys = (phys_fn)hal_sym("duss_hal_mem_get_phys_addr");
     blending_fn set_blending = (blending_fn)hal_sym("duss_hal_display_plane_blending_set");
     mem_map_fn mem_map = (mem_map_fn)hal_sym("duss_hal_mem_map");
-    mem_sync_fn mem_sync = (mem_sync_fn)hal_sym("duss_hal_mem_sync");
-    push_frame_fn push = (push_frame_fn)hal_sym("duss_hal_display_push_frame");
     (void)arg;
+
+    memset(&dc, 0, sizeof(dc));
+    dc.plane = PLANE_ID;
+    dc.mem_sync = (mem_sync_fn)hal_sym("duss_hal_mem_sync");
+    dc.push = (push_frame_fn)hal_sym("duss_hal_display_push_frame");
+    dc.wait_sync = (wait_sync_fn)hal_sym("duss_hal_display_wait_sync_signal");
+    dc.use_vsync = (access(VSYNC_PATH, F_OK) == 0);
+    snprintf(dc.osd_text, sizeof(dc.osd_text), "ANALOG VRX");
 
     __system_property_get("ro.product.device", dev);
     v2 = strcmp(dev, "pigeon_wm170_gls") == 0;
-    logf_("analog_view: start, device %s (v2=%d)", dev, v2);
-    if (!set_blending || !mem_map || !mem_sync || !push) {
+    logf_("analog_view: start v2=%d vsync=%d", v2, dc.use_vsync);
+    if (!set_blending || !mem_map || !dc.mem_sync || !dc.push) {
         logf_("analog_view: missing HAL symbols");
         return NULL;
     }
+
     while ((!g_ion || !g_disp) && waited < 120000) {
         usleep(100000);
         waited += 100;
     }
-    if (!g_ion || !g_disp) {
-        logf_("analog_view: GUI handles not seen (ion %p disp %p)", (void *)g_ion, (void *)g_disp);
+    if (!g_ion || !g_disp)
         return NULL;
-    }
-    sleep(3); /* let the GUI finish its own display setup */
-    logf_("analog_view: ion %p disp %p after %d ms", (void *)g_ion, (void *)g_disp, waited);
+    sleep(3);
 
-    if (duss_hal_display_aquire_plane(g_disp, v2 ? 6 : 0, &plane)) {
+    dc.disp = g_disp;
+    if (duss_hal_display_aquire_plane(dc.disp, v2 ? 6 : 0, &dc.plane)) {
         logf_("analog_view: acquire plane failed");
         return NULL;
     }
+
+    src = open_source(&src_map, &src_len);
+    mode = (src != SRC_STATIC) ? MODE_NV12 : read_mode();
+    alloc_bytes = (mode == MODE_NV12) ? NV12_BYTES : FB_BYTES;
+
     memset(&pb, 0, sizeof(pb));
     pb.is_enable = 1;
     pb.blending_alg = 1;
     pb.order = 2;
-    pb.voffset = VOFFSET;
-    if (set_blending(g_disp, plane, &pb)) {
+    pb.hoffset = (mode == MODE_NV12) ? (FB_W - YUV_W) / 2 : 0;
+    pb.voffset = (mode == MODE_NV12) ? VOFFSET + (FB_H - YUV_H) / 2 : VOFFSET;
+    if (set_blending(dc.disp, dc.plane, &pb)) {
         logf_("analog_view: blending failed");
         return NULL;
     }
-    box = mailbox_open();
-    mode = box ? MODE_NV12 : read_mode(); /* live frames are 720x576 luma: NV12 window */
-    yuv = mode != MODE_RGBA;
-    if (yuv) {
-        /* 720x576 picture centred in the 1440x810 window, no scaling. */
-        pb.hoffset = (FB_W - YUV_W) / 2;
-        pb.voffset = VOFFSET + (FB_H - YUV_H) / 2;
-        if (set_blending(g_disp, plane, &pb)) {
-            logf_("analog_view: blending (yuv window) failed");
-            return NULL;
-        }
-    }
+
     for (i = 0; i < 2; i++) {
-        void *pa = NULL;
-        if (duss_hal_mem_alloc(g_ion, &mem[i], FB_BYTES, 0x400, 0, 0x17) || mem_map(mem[i], &va[i])) {
-            logf_("analog_view: ion buffer %d failed", i);
+        void *p = NULL;
+        if (duss_hal_mem_alloc(g_ion, &dc.mem[i], alloc_bytes, 0x400, 0, 0x17) ||
+            mem_map(dc.mem[i], &p)) {
+            logf_("analog_view: ion buffer %d (%u B) failed", i, alloc_bytes);
             return NULL;
         }
-        if (get_phys)
-            get_phys(mem[i], &pa);
-        logf_("analog_view: ion buffer %d virt %p phys %p", i, va[i], pa);
-        memset(&fb[i], 0, sizeof(fb[i]));
-        fb[i].buffer = mem[i];
-        fb[i].frame_id = (uint32_t)i;
-        if (!yuv) {
-            fb[i].pixel_format = v2 ? PIXFMT_RGBA8888_GOGGLES_V2 : PIXFMT_RGBA8888;
-            fb[i].width = FB_W;
-            fb[i].height = FB_H;
-            fb[i].plane_count = 1;
-            fb[i].planes[0].bytes_per_line = FB_W * 4;
-            fb[i].planes[0].plane_height = FB_H;
-            fb[i].planes[0].bytes_written = FB_BYTES;
+        dc.va[i] = (uint8_t *)p;
+        memset(&dc.fb[i], 0, sizeof(dc.fb[i]));
+        dc.fb[i].buffer = dc.mem[i];
+        dc.fb[i].frame_id = (uint32_t)i;
+        if (mode == MODE_NV12) {
+            memset(dc.va[i], 0, (size_t)YUV_STRIDE * YUV_H);
+            memset(dc.va[i] + (size_t)YUV_STRIDE * YUV_H, 128, (size_t)YUV_STRIDE * YUV_H / 2);
+            dc.fb[i].pixel_format = PIXFMT_YUV8_SP420;
+            dc.fb[i].width = YUV_W;
+            dc.fb[i].height = YUV_H;
+            dc.fb[i].planes[0].bytes_per_line = YUV_STRIDE;
+            dc.fb[i].planes[0].plane_height = YUV_H;
+            dc.fb[i].planes[0].bytes_written = YUV_STRIDE * YUV_H;
+            dc.fb[i].planes[1].bytes_per_line = YUV_STRIDE;
+            dc.fb[i].planes[1].offset = YUV_STRIDE * YUV_H;
+            dc.fb[i].planes[1].plane_height = YUV_H / 2;
+            dc.fb[i].planes[1].bytes_written = YUV_STRIDE * YUV_H / 2;
+            dc.fb[i].plane_count = 2;
         } else {
-            fb[i].pixel_format = mode == MODE_NV12 ? PIXFMT_YUV8_SP420 : PIXFMT_SINGLE_PLANE_8BIT;
-            fb[i].width = YUV_W;
-            fb[i].height = YUV_H;
-            fb[i].planes[0].bytes_per_line = YUV_STRIDE;
-            fb[i].planes[0].plane_height = YUV_H;
-            fb[i].planes[0].bytes_written = YUV_STRIDE * YUV_H;
-            fb[i].plane_count = 1;
-            if (mode == MODE_NV12) {
-                fb[i].planes[1].bytes_per_line = YUV_STRIDE;
-                fb[i].planes[1].offset = YUV_STRIDE * YUV_H;
-                fb[i].planes[1].plane_height = YUV_H / 2;
-                fb[i].planes[1].bytes_written = YUV_STRIDE * YUV_H / 2;
-                fb[i].plane_count = 2;
-            }
+            dc.fb[i].pixel_format = v2 ? PIXFMT_RGBA8888_GOGGLES_V2 : PIXFMT_RGBA8888;
+            dc.fb[i].width = FB_W;
+            dc.fb[i].height = FB_H;
+            dc.fb[i].planes[0].bytes_per_line = FB_W * 4;
+            dc.fb[i].planes[0].plane_height = FB_H;
+            dc.fb[i].planes[0].bytes_written = FB_BYTES;
+            dc.fb[i].plane_count = 1;
         }
     }
 
+    poll_channel_file(&dc);
     img = read_pgm(IMAGE_PATH, &w, &h);
-    if (!img) {
+    if (!img)
         img = make_pattern(&w, &h);
-        logf_("analog_view: %s not found, using test pattern", IMAGE_PATH);
-    }
-    if (yuv)
-        draw_luma(va[1], img, w, h, mode == MODE_NV12);
-    else
-        draw_grey(va[1], img, w, h);
-    logf_("analog_view: mode %s, picture %dx%d", mode_name[mode], w, h);
+    if (img && mode == MODE_NV12)
+        present_nv12(&dc, img, w, h);
     free(img);
 
-    memcpy(va[0], va[1], FB_BYTES);
-    mem_sync(mem[0], 1);
-    logf_("analog_view: push_frame -> %d", push(g_disp, plane, &fb[0]));
-
-    if (box) {
-        /* keep the plane up and follow the radio; frames are written straight into the displayed buffer */
+    if (src != SRC_STATIC) {
         unlink(STOP_PATH);
-        logf_("analog_view: %s mode, stop with: touch %s", g_snap ? "snapshot" : "live", STOP_PATH);
-        if (g_snap)
-            snap_loop(va[0]);
-        else
-            live_loop(box, va[0], mem_sync, mem[0]);
+        if (src == SRC_VRING)
+            vring_loop(src_map, &dc);
+        else if (src == SRC_MAILBOX)
+            mailbox_loop((const uint8_t *)src_map, &dc);
+        else if (src == SRC_SNAP)
+            snap_loop(&dc);
     } else {
         sleep(ANALOG_VIEW_SECONDS);
     }
-    pb.is_enable = 0; /* hide the plane again; it stays acquired */
-    logf_("analog_view: done, plane disabled -> %d", set_blending(g_disp, plane, &pb));
+
+    if (src_map && src_len)
+        munmap(src_map, src_len);
+    pb.is_enable = 0;
+    set_blending(dc.disp, dc.plane, &pb);
+    logf_("analog_view: done, plane disabled");
     return NULL;
 }
 
