@@ -566,9 +566,30 @@ static void *view_thread(void *arg)
     sleep(3);
 
     dc.disp = g_disp;
-    if (duss_hal_display_aquire_plane(dc.disp, v2 ? 6 : 0, &dc.plane)) {
-        logf_("analog_view: acquire plane failed");
-        return NULL;
+    {
+        /* Plane 6 is often already owned by msp-osd; try fallback plane IDs/types cleanly */
+        static const uint8_t try_types[3] = {6, 0, 2};
+        static const duss_disp_plane_id_t try_planes[6] = {6, 7, 4, 3, 2, 1};
+        int acquired = 0, ti, pi;
+        for (ti = 0; ti < 3 && !acquired; ti++) {
+            uint8_t t = v2 ? try_types[ti] : 0;
+            for (pi = 0; pi < 6 && !acquired; pi++) {
+                duss_disp_plane_id_t pid = try_planes[pi];
+                duss_result_t r = duss_hal_display_aquire_plane(dc.disp, t, &pid);
+                logf_("analog_view: acquire_plane(type=%u, req=%d) -> %d (got=%d)", (unsigned)t,
+                      (int)try_planes[pi], (int)r, (int)pid);
+                if (r == 0) {
+                    dc.plane = pid;
+                    acquired = 1;
+                }
+            }
+            if (!v2)
+                break;
+        }
+        if (!acquired) {
+            logf_("analog_view: all plane candidates busy (msp-osd holds plane 6)");
+            return NULL;
+        }
     }
 
     src = open_source(&src_map, &src_len);
