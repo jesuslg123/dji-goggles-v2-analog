@@ -11,4 +11,6 @@ analog/build/
 analog/view/dist/
 analog/probe/captures/p0/
 analog/probe/captures/p2_*/
+analog/probe/captures/phase1_*/
+analog/probe/captures/phase2_*/
 analog/probe/captures/*.tgz

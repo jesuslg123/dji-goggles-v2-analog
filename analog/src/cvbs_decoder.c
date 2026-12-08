@@ -50,7 +50,7 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     int32_t act_len_q8;
     int i;
 
-    if ((int)std < 0 || (int)std > 1 || fs_khz < 8000 || fs_khz > 32000)
+    if ((int)std < 0 || (int)std > 1 || fs_khz < 6000 || fs_khz > 32000)
         return -1;
     s = &std_tab[std];
 
@@ -90,7 +90,14 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
 
     d->mn = 32767;
     d->mx = -32768;
+    d->freerun_next_q8 = (uint32_t)d->line_nom_q8;
     return 0;
+}
+
+void cvbs_decoder_set_low_latency(cvbs_decoder_t *d, int enable, cvbs_line_cb on_line)
+{
+    d->low_latency = enable ? 1 : 0;
+    d->on_line = on_line;
 }
 
 static int32_t ring_avg(const cvbs_decoder_t *d, uint32_t base, int32_t from, int32_t to)
@@ -130,7 +137,7 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
 
     if (is_hsync)
         update_levels(d, start_q8 >> 8);
-    if (!d->levels_valid || d->field == 0 || k < 0)
+    if (d->field == 0 || k < 0)
         return;
 
     first = d->first_k[d->field - 1];
@@ -140,9 +147,20 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
     if (row < 0 || row >= d->height)
         return;
 
-    blank = d->blank;
-    span = d->blank - d->tip; /* sync depth; white sits white_num/white_den of it above blank */
-    gain_q16 = (255 * 65536 * d->white_den) / (d->white_num * span); /* span >= 256 -> gain < 2^15 */
+    if (d->levels_valid) {
+        blank = d->blank;
+        span = d->blank - d->tip; /* sync depth; white sits white_num/white_den of it above blank */
+        gain_q16 = (255 * 65536 * d->white_den) / (d->white_num * span);
+    } else if (d->low_latency) {
+        /* Free-run snow fallback when unlocked / no valid sync levels yet */
+        blank = (d->mn + d->mx) >> 1;
+        span = d->mx - d->mn;
+        if (span < 256)
+            span = 256;
+        gain_q16 = (255 * 65536) / span;
+    } else {
+        return;
+    }
 
     base = start_q8 >> 8;
     frac0 = (int32_t)((start_q8 & 0xff) << 8) + (d->act_start_q8 << 8);
@@ -158,6 +176,18 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
         int32_t y = ((v - blank) * gain_q16) >> 16; /* |v-blank| < 2^16 -> no overflow */
         out[x] = (uint8_t)(y < 0 ? 0 : (y > 255 ? 255 : y));
     }
+    if (d->low_latency && d->on_line)
+        d->on_line(row, out, CVBS_OUT_WIDTH, d->user);
+    if (d->low_latency && (d->progressive || d->fields == 0)) {
+        int pair = row ^ 1;
+        if (pair >= 0 && pair < d->height) {
+            uint8_t *dst = &d->frame[pair * CVBS_OUT_WIDTH];
+            for (x = 0; x < CVBS_OUT_WIDTH; x++)
+                dst[x] = out[x];
+            if (d->on_line)
+                d->on_line(pair, dst, CVBS_OUT_WIDTH, d->user);
+        }
+    }
     d->rows_written++;
     d->lines_rendered++;
 }
@@ -166,11 +196,15 @@ static void unlock(cvbs_decoder_t *d)
 {
     d->locked = 0;
     d->cand_cnt = 0;
-    d->field = 0;
-    d->cur_k = -1;
+    if (!d->low_latency) {
+        d->field = 0;
+        d->cur_k = -1;
+        d->levels_valid = 0;
+    } else {
+        d->freerun_next_q8 = d->line_q8 + (uint32_t)d->line_nom_q8;
+    }
     d->pending_k0 = 0;
     d->have_broad = 0;
-    d->levels_valid = 0;
     d->lock_losses++;
 }
 
@@ -197,6 +231,15 @@ static void line_start(cvbs_decoder_t *d, uint32_t s_q8, int measured)
         d->pending_k0 = 0;
     } else if (d->cur_k >= 0) {
         d->cur_k++;
+        if (d->low_latency && d->cur_k > d->field_k_hi + 2) {
+            /* Missed VSYNC during RF dropout: publish free-running field so image never freezes */
+            if (d->on_frame && d->rows_written > 0)
+                d->on_frame(d->frame, CVBS_OUT_WIDTH, d->height, d->user);
+            d->frames++;
+            d->fields++;
+            d->rows_written = 0;
+            d->cur_k = 0;
+        }
     }
 
     if (d->coast_cnt > MAX_COAST)
@@ -215,6 +258,27 @@ static void on_vsync(cvbs_decoder_t *d, uint32_t fall_q8)
         ph += L;
     /* Broad pulses starting on the line grid -> field 1; mid-line -> field 2. */
     field = (iabs32(ph) < L / 4) ? 1 : 2;
+
+    if (d->low_latency) {
+        int valid_len = (d->cur_k >= d->field_k_lo - 4 && d->cur_k <= d->field_k_hi + 4);
+        if (d->prev_field != 0)
+            d->progressive = (d->prev_field == field) ? 1 : 0;
+        if (d->field != 0 && d->rows_written > 0) {
+            if (d->on_frame)
+                d->on_frame(d->frame, CVBS_OUT_WIDTH, d->height, d->user);
+            d->frames++;
+            d->fields++;
+        } else if (!valid_len && d->field != 0) {
+            d->bad_fields++;
+        }
+        d->rows_written = 0;
+        d->prev_field = field;
+        d->field = field;
+        d->vsync_q8 = fall_q8;
+        d->pending_k0 = 1;
+        d->cur_k = -1;
+        return;
+    }
 
     /* The field that just ended is valid if it had the right length and parity. */
     if (d->field != 0 && d->field != field && d->cur_k >= d->field_k_lo &&
@@ -351,8 +415,27 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
         }
 
         /* Flywheel: no edge inside the window -> coast on the prediction. */
-        if (d->locked && (int32_t)((t << 8) - (d->pred_q8 + (uint32_t)d->win_q8)) > 0)
+        if (d->locked && (int32_t)((t << 8) - (d->pred_q8 + (uint32_t)d->win_q8)) > 0) {
             line_start(d, d->pred_q8, 0);
+        } else if (!d->locked && d->low_latency &&
+                   (int32_t)((t << 8) - d->freerun_next_q8) >= 0) {
+            /* Free-run snow when unlocked so the pilot sees live static instead of a frozen frame */
+            if (d->field == 0)
+                d->field = 1;
+            if (d->cur_k < 0)
+                d->cur_k = 0;
+            render_line(d, d->freerun_next_q8 - (uint32_t)d->line_nom_q8, d->cur_k, 0);
+            d->cur_k++;
+            if (d->cur_k > d->field_k_hi) {
+                if (d->on_frame && d->rows_written > 0)
+                    d->on_frame(d->frame, CVBS_OUT_WIDTH, d->height, d->user);
+                d->frames++;
+                d->fields++;
+                d->rows_written = 0;
+                d->cur_k = 0;
+            }
+            d->freerun_next_q8 = (t << 8) + (uint32_t)d->line_nom_q8;
+        }
 
         d->prev_v = (int16_t)x;
         d->t = t + 1;

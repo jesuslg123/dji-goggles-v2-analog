@@ -12,3 +12,9 @@ echo "built dist/libanalog_view.so"
 "$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
     -o dist/mailbox_feed mailbox_feed.c
 echo "built dist/mailbox_feed"
+"$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
+    -o dist/analog_tune ../probe/analog_tune.c
+echo "built dist/analog_tune"
+"$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
+    -o dist/r7_poke_test ../probe/r7_poke_test.c
+echo "built dist/r7_poke_test"

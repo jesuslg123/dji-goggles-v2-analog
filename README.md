@@ -12,13 +12,13 @@ Los documentos usan etiquetas de certeza: **[C]** confirmado (binario o hardware
 ## Estado en pocas líneas
 
 - **Objetivo fijado (2026‑12‑08):** modo analógico 5,8 GHz **100 % con la radio interna (sin hardware externo, descartada la entrada AV‑IN)**, priorizando **mínima latencia** para vuelo FPV y conmutable desde el menú de las gafas.
-- El receptor (`analog_rx`) ya enganchó horizontalmente y decodificó líneas reales NTSC de un VTX en volcados (`F1`), y la salida de imagen dentro de `dji_gls_wm150` (`analog/view/`) está probada en las pantallas.
-- **Nuevos hallazgos clave en binarios (2026‑12‑08):**
-  - **Sintonía fija y segura sin AMT (`SILENT_IND=1` + `nf`):** el modo Broadcast/Audience (`SET_VT_CONFIG_INFO` por `/dev/dmi_msg_local_cmd`) detiene el salto de búsqueda, apaga el transmisor RF y sintoniza de serie cualquier frecuencia entre **5270 y 5924 MHz** (todos los canales FPV A/B/E/F/R/L) **[C]**.
-  - **Formato y mapa de memoria de los DSP CEVA resueltos [C]:** bloques de 32 bytes `(tipo, tamaño, dsp_addr)` en `cp_X164a/X450a/X451a.bin`; confirmado mapeo físico 1:1 hacia `0xFAD76780` y DDR, y detectado que `0x11F00000` pisa `.data` de `XC4500 #1` (`0x11F84E40`), por lo que el intercambio debe ir en `0x0B6DA000`.
-  - **Escritura arbitraria oficial en RAM del Cortex‑R7 y DSPs (`DATA_WRITE_REQ`) [C]:** `cmd_set=3, cmd_id=7` por `/dev/dmi_msg_local_cmd` ejecuta `*(uint32_t *)addr = value` sin filtro en el propio R7 (`0x10039300`, saltándose TZASC y `PRAK` en RAM volátil y permitiendo código ARMv7‑R con `arm-none-eabi-gcc`).
-  - **Causa de reinicios identificada [C/I]:** lectura de `0x10420000` bloqueada por TrustZone `TZASC` (`f0480000.tzasc`); reinicios a los ~6 s en el visor explicados por `/dev/watchdog` (`libduml_hal.so`) al relanzar el interfaz fuera de `wtfos`.
-  - **Replanteamiento de arquitectura:** pasar de esperar cuadros entrelazados completos en CEVA a **sintonía desplazada ~2 MHz (esquivando muesca DC) + filtrado IQ ÷2 previo al discriminador + renderizado por campo/línea de baja latencia (<5–8 ms, compatible con cámaras FPV 240p/288p)**, evaluando *hot-patching* en RAM con micro-stub diezmador (**Thin‑DSP + Linux ARM NEON**) antes de depender de un toolchain CEVA o de re-firmar `cp.img`.
+- **Verificado en hardware (2026‑12‑08, Fases 1–3):**
+  - **Sintonía fija RX‑only funcionando en vivo (`analog/probe/analog_tune.c`) [C]:** vía `dji_mb_ctrl` (`cmd_set=0x09, cmd_id=0x0D` al host `0x0E00`, `SILENT_IND=1`, `LO = f_VTX − 2 MHz`). Confirmado con `rfcfg.py` en R1 (`nf=2470`, 5656 MHz, 30,72 Msps, `bw=4`, cero saltos y TX silenciado).
+  - **OSD real de Betaflight decodificado con nitidez (`docs/img/r1_osd_phase1.png`) [C]:** con `analog_rx` v2 (DDC complejo + filtro IQ de media banda ÷2 + decodificador CVBS de baja latencia compatible con 240p/288p y *free‑run*), 7 de 10 volcados en R1 engancharon horizontalmente y decodificaron texto legible (`3.8V DE65PRO HOR`, `FLY 00:00`).
+  - **Anillo IQ y seguridad de memoria [C]:** confirmado que el anillo en `0xFAD76780` continúa vivo más allá de `0xFADC0000` y `0xFADC1780` (al menos hasta `0xFADC8000`, >334 KB); leer hasta `0xFAF00000` reinicia las gafas. Corregido `ANALOG_MAILBOX_BASE` a `0x0B6DA000` para no pisar `.data` de `XC4500 #1`.
+- **Qué falta para vídeo continuo en vivo:**
+  1. **Fase 4 (puente en tiempo real Radio → Linux):** reducir en origen el flujo IQ de 123 MB/s a un flujo continuo legible por Linux (~7,68 MB/s en `0x0B6DA000`) para pasar de volcados de ~2,5 ms (~34 líneas) a cuadros completos a 60/50 fps.
+  2. **Fase 5 (visor `wtfos` estable):** integrar `libanalog_view.so` en el arranque normal de `dji_gls_wm150` (sin matar el proceso, evitando `/dev/watchdog`), activar *double‑buffering* NV12 sincronizado a VSYNC y añadir el selector de bandas/canales con el joystick 5D.
 
 El análisis completo de la sesión 2026‑12‑08 está en [docs/sesion-2026-12-08-hallazgos-y-arquitectura.md](docs/sesion-2026-12-08-hallazgos-y-arquitectura.md) y el resumen general en [docs/analog-estado.md](docs/analog-estado.md).
 

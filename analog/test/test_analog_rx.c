@@ -254,6 +254,139 @@ static int band_sweep(void)
     return 0;
 }
 
+static uint32_t g_lines_cb;
+static void on_line_count(int row, const uint8_t *line, int width, void *user)
+{
+    (void)row;
+    (void)line;
+    (void)width;
+    (void)user;
+    g_lines_cb++;
+}
+
+static void test_phase3_fpv_modes(void)
+{
+    analog_rx_config_t cfg;
+    gen_t g;
+    static int16_t iq[2 * 4096];
+    long total, done;
+
+    /* 1. 240p non-interlaced CMOS FPV camera + +2 MHz LO offset + DDC + IQ LPF /2 + low_latency */
+    printf("pipeline: fpv_240p_ddc_p2mhz (NTSC 240p, C/N 20 dB, +2 MHz offset, DDC -2 MHz, IQ/2)\n");
+    memset(&cap, 0, sizeof(cap));
+    g_lines_cb = 0;
+    analog_rx_default_config(&cfg);
+    cfg.standard = CVBS_NTSC;
+    cfg.ddc_shift_hz = -2000000;
+    cfg.iq_decim = 2;
+    cfg.decim = 1;
+    cfg.low_latency = 1;
+    cfg.on_frame = on_frame;
+    cfg.on_line = on_line_count;
+    cfg.user = &cap;
+    CHECK(analog_rx_init(&rx, &cfg) == 0, "init 240p DDC+IQ/2");
+    bandlimit_init(9.6e6, 30.72e6);
+    gen_init(&g, 30.72e6);
+    g.snr_db = 20.0;
+    g.offset_hz = 2.0e6;
+    g.ntsc = 1;
+    g.progressive = 1;
+    total = (long)(30.72e6 * 0.12); /* ~7 fields at 60 Hz */
+    for (done = 0; done < total; done += 4096) {
+        gen_iq(&g, iq, 4096);
+        bandlimit(iq, 4096);
+        analog_rx_process(&rx, iq, 4096);
+    }
+    bandlimit_hz = 0;
+    printf("        fields %d, progressive %d, on_line %u, polarity flips %u\n", cap.count,
+           rx.cvbs.progressive, g_lines_cb, rx.polarity_flips);
+    CHECK(cap.count >= 5, "decoded >=5 fields in 120 ms (%d)", cap.count);
+    CHECK(rx.cvbs.progressive == 1, "detected 240p progressive camera");
+    CHECK(rx.polarity_flips == 0, "no spurious polarity flips on 240p");
+    CHECK(g_lines_cb >= 1000, "immediate on_line callback fired (%u)", g_lines_cb);
+    {
+        /* Compare even rows (240p line-doubled) */
+        double se = 0;
+        long n = 0;
+        int x, y;
+        for (y = 0; y < cap.h; y += 2) {
+            for (x = 0; x < cap.w; x++) {
+                double ref = 255.0 * gen_picture((double)x / cap.w, (double)y / cap.h);
+                double e = cap.frame[y * cap.w + x] - ref;
+                se += e * e;
+                n++;
+            }
+        }
+        double p = 10 * log10(255.0 * 255.0 / (se / (double)n));
+        CHECK(p >= 22.0, "240p DDC+IQ/2 PSNR %.1f dB (min 22)", p);
+    }
+
+    /* 2. 7.68 Msps video rate (iq_decim=2, decim=2) matching Phase 4 R7->Linux bridge */
+    printf("pipeline: fpv_7680khz_bridge (NTSC, 7.68 Msps video rate, low_latency)\n");
+    memset(&cap, 0, sizeof(cap));
+    analog_rx_default_config(&cfg);
+    cfg.standard = CVBS_NTSC;
+    cfg.ddc_shift_hz = -2000000;
+    cfg.iq_decim = 2;
+    cfg.decim = 2;
+    cfg.low_latency = 1;
+    cfg.on_frame = on_frame;
+    cfg.user = &cap;
+    CHECK(analog_rx_init(&rx, &cfg) == 0, "init 7.68 Msps bridge mode");
+    gen_init(&g, 30.72e6);
+    g.snr_db = 25.0;
+    g.offset_hz = 2.0e6;
+    g.ntsc = 1;
+    total = (long)(30.72e6 * 0.12);
+    for (done = 0; done < total; done += 4096) {
+        gen_iq(&g, iq, 4096);
+        analog_rx_process(&rx, iq, 4096);
+    }
+    CHECK(cap.count >= 5, "7.68 Msps decoded >=5 fields (%d)", cap.count);
+    {
+        double p = psnr_vs_reference(&cap, 0);
+        CHECK(p >= 22.0, "7.68 Msps PSNR %.1f dB (min 22)", p);
+    }
+
+    /* 3. Mid-flight RF dropout: verify free-run snow continues (no freeze) and re-locks */
+    printf("pipeline: rf_dropout_freerun (NTSC low_latency: lock -> 80 ms dropout -> relock)\n");
+    memset(&cap, 0, sizeof(cap));
+    analog_rx_default_config(&cfg);
+    cfg.standard = CVBS_NTSC;
+    cfg.low_latency = 1;
+    cfg.auto_polarity = 0;
+    cfg.on_frame = on_frame;
+    cfg.user = &cap;
+    CHECK(analog_rx_init(&rx, &cfg) == 0, "init dropout test");
+    gen_init(&g, 30.72e6);
+    g.snr_db = 25.0;
+    g.ntsc = 1;
+    /* 60 ms good signal */
+    for (done = 0; done < (long)(30.72e6 * 0.06); done += 4096) {
+        gen_iq(&g, iq, 4096);
+        analog_rx_process(&rx, iq, 4096);
+    }
+    int count_before_drop = cap.count;
+    /* 80 ms pure noise dropout */
+    g.snr_db = -30.0;
+    for (done = 0; done < (long)(30.72e6 * 0.08); done += 4096) {
+        gen_iq(&g, iq, 4096);
+        analog_rx_process(&rx, iq, 4096);
+    }
+    int count_after_drop = cap.count;
+    /* 80 ms signal returns */
+    g.snr_db = 25.0;
+    for (done = 0; done < (long)(30.72e6 * 0.08); done += 4096) {
+        gen_iq(&g, iq, 4096);
+        analog_rx_process(&rx, iq, 4096);
+    }
+    CHECK(count_after_drop > count_before_drop + 1,
+          "free-run emitted snow fields during dropout (%d -> %d)", count_before_drop,
+          count_after_drop);
+    CHECK(rx.cvbs.locked == 1 && cap.count > count_after_drop + 2,
+          "cleanly re-locked after dropout (total fields %d)", cap.count);
+}
+
 int main(void)
 {
     if (getenv("BANDSWEEP"))
@@ -271,6 +404,7 @@ int main(void)
     run_pipeline("wrong_polarity_auto", 25, 300e3, 1, 0, 1, 0.4, 25, 1, 0);
     run_pipeline("ntsc_clean", 40, 300e3, 0, 0, 1, 0.2, 28, 1, 1);
     run_pipeline("ntsc_noisy", 15, 300e3, 0, 0, 1, 0.2, 20, 1, 1);
+    test_phase3_fpv_modes();
     printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;
 }

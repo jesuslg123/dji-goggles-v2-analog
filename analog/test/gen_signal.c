@@ -58,6 +58,7 @@ void gen_init(gen_t *g, double fs)
     g->phase = 0;
     g->t_line = 0;
     g->ntsc = 0;
+    g->progressive = 0;
     g->half_line = -1; /* chosen on the first gen_iq() call, a few half-lines before field 1 vsync */
     g->audio_phase = 0;
 }
@@ -111,9 +112,10 @@ void gen_iq(gen_t *g, int16_t *iq, int n)
     int k;
 
     const struct gen_std *s = &stds[g->ntsc ? 1 : 0];
+    const long wrap_half_lines = g->progressive ? ((s->half_lines / 2) & ~1L) : s->half_lines;
 
     if (g->half_line < 0)
-        g->half_line = s->half_lines - 10;
+        g->half_line = wrap_half_lines - 10;
     gen_set_rows(s->height);
     for (k = 0; k < n; k++) {
         double v = cvbs_at(s, g->half_line, g->t_line);
@@ -135,7 +137,7 @@ void gen_iq(gen_t *g, int16_t *iq, int n)
         g->t_line += dt;
         if (g->t_line >= s->half_line_s) {
             g->t_line -= s->half_line_s;
-            g->half_line = (g->half_line + 1) % s->half_lines;
+            g->half_line = (g->half_line + 1) % wrap_half_lines;
         }
     }
 }

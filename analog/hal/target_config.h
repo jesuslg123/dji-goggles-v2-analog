@@ -11,16 +11,14 @@
 #define TARGET_CONFIG_H
 
 /*
- * 1. Where the decoded frames go (required).
- *    The address, as seen by the code running on the DSP, of a block of FM_TOTAL_BYTES (0xCD000 = 820 KB)
- *    that Linux can also read through /dev/mem. It has to lie in one of the modem-DDR regions that Linux
- *    is allowed to read here (bin/sdrs_log dumps them): 0x0B6DA000 (5120 KB), 0x11A00000 (4100 KB) or
- *    0x11F00000 (4096 KB), 4 KB aligned. The viewer refuses any other address.
- *    [?] Whether those regions are free for a custom image (they hold stock debug logs) and whether the
- *        DSP's address for them is the same as Linux's physical address.
+ * 1. Where the decoded frames / demodulated stream go (required).
+ *    Must lie in a Non-Secure modem-DDR region that Linux can map via /dev/mem without
+ *    triggering f0480000.tzasc AND without overlapping DSP .data sections.
+ *    Confirmed 2026-12-08: 0x11A00000 and 0x11F00000 hold live .data for XC4500 #0/#1
+ *    (0x11F84E40..0x11FC4340). Use 0x0B6DA000 (5120 KB Non-Secure window) instead.
  */
 #ifndef ANALOG_MAILBOX_BASE
-#define ANALOG_MAILBOX_BASE ((void *)0x11F00000) /* [S] chosen, see above */
+#define ANALOG_MAILBOX_BASE ((void *)0x0B6DA000) /* [C] Non-Secure DDR, free of XC4500 .data */
 #endif
 
 /*

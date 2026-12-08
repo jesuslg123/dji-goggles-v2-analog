@@ -39,6 +39,26 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
   3. **Decodificador CVBS de baja latencia por campo/línea (<5–8 ms):** soporte para cámaras CMOS FPV **240p/288p no entrelazadas** (que con el `good_fields == 3` actual darían 0 cuadros y disparo continuo de `auto_polarity`), sin esperar 2 campos completos (+33 ms) y con *free‑run* en cortes de RF.
   4. **Integración UX en caliente dentro del menú de `wm150_gls` (`wtfos`):** conmutar entre modo digital y analógico en <1 s sin reiniciar las gafas, corrigiendo los reinicios a los ~6 s causados por `/dev/watchdog` al lanzar el GUI manualmente y activando double‑buffering NV12 real.
 
+## 2b. Progreso verificado en hardware y qué falta (2026‑12‑08)
+
+### Completado y verificado [C]
+- **Fase 1 — Sintonía fija RX‑only (`analog/probe/analog_tune.c`, `analog/include/dmi_cmd.h`, `analog/include/fpv_channels.h`):**
+  - Confirmado que `/dev/dmi_msg_local_cmd` está abierto en exclusiva por `dji_hg_wm150` (`EBUSY`); el envío limpio sin reiniciar procesos ni tocar el watchdog se hace vía `dji_mb_ctrl` al host `0x0E00` (`cmd_set=0x09, cmd_id=0x0D`, `-a 0`).
+  - Probado en vivo en las gafas con VTX en **R1 (`5658 MHz`, LO = `5656 MHz`, `nf = 2470`, `SILENT_IND = 1`)**: `rfcfg.py` confirma frecuencia clavada a 5656 MHz, `30720 kHz` (`bw = 4`), cero saltos de búsqueda y caída de ganancia AGC (`g = -36`).
+  - Probado también cambio de canal en vivo (`analog_tune F1` → LO `5738 MHz`, `nf = 2552`).
+- **Fase 2 — Anillo IQ (`analog/probe/phase2_iq_ring_probe.sh`, `analog/probe/ring_end.py`):**
+  - Confirmado que el búfer IQ vivo en `0xFAD76780` continúa más allá de `0xFADC0000` y `0xFADC1780` (al menos hasta `0xFADC8000`, >334 KB).
+  - **Límite de seguridad medido [C]:** leer `/dev/fmem` hasta `0xFAF00000` reinicia las gafas (hueco/región protegida entre `0xFADC8000` y `0xFAF00000`).
+- **Fase 3 — Receptor `analog_rx` v2 baja latencia y decodificación real de OSD (`analog/src/analog_rx.c`, `analog/src/cvbs_decoder.c`, `analog/hal/target_config.h`):**
+  - Corregido `ANALOG_MAILBOX_BASE` de `0x11F00000` a **`0x0B6DA000`** (evita pisar `.data` de `XC4500 #1`).
+  - Añadido desplazamiento complejo NCO (`ddc_shift_hz`), filtro paso bajo IQ de media banda con diezmado ÷2 previo al discriminador (`iq_decim = 2`), taps FIR dedicados a 15,36 MHz, soporte de vídeo a `7,68 Msps`, modo `low_latency` con salida por campo y callback inmediato por línea (`on_line`), detección automática + *line‑doubling* de cámaras **240p/288p progresivas**, *free‑run* en microcortes RF y auto‑polaridad rápida por HSYNC.
+  - Probado con capturas reales del VTX en R1 (`DDC_HZ=-1500000 IQ_DECIM=2`): 7 de 10 volcados engancharon (`tip ≈ -14200`, `blank ≈ -5100`, `fs ≈ 30,714 MHz`) y decodificaron con nitidez el OSD de Betaflight (`3.8V DE65PRO HOR`, `FLY 00:00`) guardado en [img/r1_osd_phase1.png](img/r1_osd_phase1.png).
+  - Todos los tests de host (`make -C analog test`) y compilación cruzada ARMv7 (`sh analog/view/build.sh`) pasan en verde.
+
+### Qué falta para vídeo continuo en vivo (60/50 fps)
+1. **Puente de flujo continuo Radio → Linux (Fase 4):** Linux lee la SRAM/DDR del módem a ~54 MB/s frente a los 123 MB/s del IQ crudo, por lo que las capturas actuales son volcados aislados de ~2,5 ms (~34 líneas). Falta el productor en el subsistema de radio que diezme/demodule el flujo continuo hacia un anillo en `0x0B6DA000` (~7,68 MB/s) y resuelva el tamaño/puntero exacto del anillo IQ y la oscilación de la AGC LTE sin preámbulo digital.
+2. **Visor estable e integración en el menú de las gafas (Fase 5):** empaquetar `libanalog_view.so` para `wtfos-modloader` (evitando relanzar `dji_gls_wm150` manualmente y el reinicio por `/dev/watchdog`), cambiar la escritura en sitio por *double‑buffering* NV12 sincronizado con `duss_hal_display_wait_sync_signal`, y añadir el selector de banda/canal con el joystick 5D y mini‑OSD.
+
 ## 3. Qué tienes que hacer tú
 
 1. **Subir el trabajo a GitHub** (nada está subido aún):

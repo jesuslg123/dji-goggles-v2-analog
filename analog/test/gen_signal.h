@@ -12,6 +12,7 @@ typedef struct {
     double audio_amp;   /* 6.5 MHz audio subcarrier level (CVBS units), 0 = off */
     int invert;         /* transmit with inverted polarity */
     int ntsc;           /* 0 = PAL (625 lines), 1 = NTSC (525 lines); set before the first gen_iq() */
+    int progressive;    /* 1 = 240p/288p non-interlaced CMOS FPV camera (field 1 only, wraps at half frame) */
     uint32_t seed;
 
     /* state */

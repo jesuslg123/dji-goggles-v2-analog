@@ -58,6 +58,13 @@ int main(int argc, char **argv)
     cfg.auto_polarity = 0; /* report the polarity asked for */
     if (getenv("NONOTCH"))
         cfg.chroma_notch = 0;
+    if (getenv("DDC_HZ"))
+        cfg.ddc_shift_hz = atoi(getenv("DDC_HZ"));
+    if (getenv("IQ_DECIM")) {
+        cfg.iq_decim = atoi(getenv("IQ_DECIM"));
+        if (cfg.iq_decim == 2)
+            cfg.decim = 1;
+    }
     cfg.standard = (argc > 4 && !strcmp(argv[4], "pal")) ? CVBS_PAL : CVBS_NTSC;
     if (analog_rx_init(&rx, &cfg) != 0) {
         fprintf(stderr, "init failed\n");

@@ -6,14 +6,14 @@ CPPFLAGS += -Iinclude -Isrc
 LIB_SRC = src/fm_demod.c src/fir_decim.c src/cvbs_decoder.c src/analog_rx.c
 TEST_SRC = test/test_analog_rx.c test/gen_signal.c
 
-.PHONY: all test probe-test mailbox-test iq-ring-test dsp-loop-test dsp-ring-test clean
-all: build/test_analog_rx build/iq_find build/run_capture
+.PHONY: all test probe-test dmi-test mailbox-test iq-ring-test dsp-loop-test dsp-ring-test clean
+all: build/test_analog_rx build/iq_find build/run_capture build/analog_tune build/r7_poke_test
 
 build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h src/fm_tables.h test/gen_signal.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx probe-test mailbox-test iq-ring-test dsp-loop-test dsp-ring-test
+test: build/test_analog_rx probe-test dmi-test mailbox-test iq-ring-test dsp-loop-test dsp-ring-test
 	./build/test_analog_rx
 
 # Frame mailbox (DSP -> Linux handoff)
@@ -64,6 +64,24 @@ probe-test: build/test_iq_find build/iq_find
 build/run_capture: $(LIB_SRC) test/run_capture.c include/*.h src/fir_taps_default.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) test/run_capture.c -lm
+
+# Silent RX-only radio tuner (/dev/dmi_msg_local_cmd)
+build/analog_tune: probe/analog_tune.c include/dmi_cmd.h include/fpv_channels.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ probe/analog_tune.c
+
+build/r7_poke_test: probe/r7_poke_test.c include/dmi_cmd.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ probe/r7_poke_test.c
+
+build/test_dmi_cmd: test/test_dmi_cmd.c include/dmi_cmd.h include/fpv_channels.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_dmi_cmd.c
+
+dmi-test: build/test_dmi_cmd build/analog_tune build/r7_poke_test
+	./build/test_dmi_cmd
+	./build/analog_tune R1 --dry-run
+	./build/r7_poke_test --verify-ddr --dry-run
 
 clean:
 	rm -rf build

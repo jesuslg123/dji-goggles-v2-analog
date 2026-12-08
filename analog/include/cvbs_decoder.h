@@ -29,6 +29,7 @@ typedef enum {
 } cvbs_standard_t;
 
 typedef void (*cvbs_frame_cb)(const uint8_t *luma, int width, int height, void *user);
+typedef void (*cvbs_line_cb)(int row, const uint8_t *line, int width, void *user);
 
 typedef struct {
     /* timing in samples, Q8 fixed point */
@@ -66,10 +67,14 @@ typedef struct {
 
     /* vertical */
     int field;            /* 0 = unknown, 1 = top (even rows), 2 = bottom (odd rows) */
+    int prev_field;       /* previous field parity, for 240p/288p progressive detection */
+    int progressive;      /* 1 if consecutive fields have identical parity (CMOS FPV 240p/288p) */
+    int low_latency;      /* 1 = field-rate output, 240p/288p line-doubling, free-run snow */
     int cur_k;            /* line index within field, -1 = unknown */
     int pending_k0;
     uint32_t vsync_q8;
     uint32_t last_broad_q8;
+    uint32_t freerun_next_q8; /* next synthetic line start when unlocked in low_latency mode */
     int have_broad;
     int rows_written;
     int good_fields;      /* bit0: last field 1 valid, bit1: last field 2 valid */
@@ -80,10 +85,12 @@ typedef struct {
     uint8_t frame[CVBS_OUT_WIDTH * CVBS_OUT_MAX_HEIGHT];
     int height;
     cvbs_frame_cb on_frame;
+    cvbs_line_cb on_line;
     void *user;
 
     /* statistics (for logs / tests) */
     uint32_t frames;
+    uint32_t fields;
     uint32_t lines_rendered;
     uint32_t coasted_lines;
     uint32_t lock_losses;
@@ -93,6 +100,7 @@ typedef struct {
 
 int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
                       cvbs_frame_cb cb, void *user);
+void cvbs_decoder_set_low_latency(cvbs_decoder_t *d, int enable, cvbs_line_cb on_line);
 void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n);
 
 #endif
