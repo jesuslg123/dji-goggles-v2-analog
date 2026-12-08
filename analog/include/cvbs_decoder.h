@@ -117,6 +117,13 @@ typedef struct {
     uint32_t lines_rendered;
     uint32_t coasted_lines;
     uint32_t lock_losses;
+    uint32_t false_vsyncs; /* VSYNCs rejected by the field-timing gate */
+    int32_t field_q8;      /* nominal field period, q8 samples */
+    uint32_t vs_cand_q8;   /* last rejected VSYNC (re-phase candidate) */
+    int vs_cand_ok;
+    uint32_t noise_until;  /* RF dropout: treat samples before this time as a gap */
+    uint32_t noise_samples; /* out-of-range (below sync tip) samples seen */
+    int len_k[2];          /* measured field length (lines) per parity, flywheel close point */
     uint32_t relocks;      /* re-locks to a shifted line phase (capture glitches) */
     uint32_t bad_fields;
 } cvbs_decoder_t;

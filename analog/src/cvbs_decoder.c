@@ -10,6 +10,7 @@
 #define RING_MASK (RING_SIZE - 1)
 #define LOCK_EDGES 5      /* consecutive well-spaced hsyncs needed to lock */
 #define MAX_COAST 50
+#define NOISE_HOLD_LINES 2 /* lines treated as dropout after the last out-of-range sample */
 #define LEVEL_ALT_LINES 100 /* consistent out-of-range level measurements before adopting them */      /* lines without an edge before declaring lock lost */
 
 /* ns -> samples (integer); fs_khz * ns stays below 2^31 for ns < 139 us at 15.36 MHz. */
@@ -87,6 +88,8 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     /* From one vsync to the next the line index reaches lines/2 - 1 or lines/2. */
     d->field_k_lo = s->lines_per_frame / 2 - 2;
     d->field_k_hi = s->lines_per_frame / 2 + 2;
+    d->len_k[0] = d->len_k[1] = d->field_k_hi - 2; /* nominal until measured */
+    d->field_q8 = (int32_t)((int64_t)d->line_nom_q8 * s->lines_per_frame / 2);
     d->height = s->height;
     d->white_num = s->white_num;
     d->white_den = s->white_den;
@@ -399,14 +402,22 @@ static void line_start(cvbs_decoder_t *d, uint32_t s_q8, int measured)
         d->pending_k0 = 0;
     } else if (d->cur_k >= 0) {
         d->cur_k++;
-        if (d->low_latency && d->cur_k > d->field_k_hi + 2) {
-            /* Missed VSYNC during RF dropout: publish free-running field so image never freezes */
+        if (d->low_latency && d->field != 0 && d->cur_k > d->len_k[d->field - 1]) {
+            /*
+             * Missed VSYNC (radio pause or RF dropout): close the field where its VSYNC was due,
+             * i.e. after the length last measured for this parity, so the next field starts on
+             * the right line (closing late shifted the whole next field down several lines).
+             * Publish it so the image never freezes; interlaced fields alternate parity.
+             */
             if (d->on_frame && d->rows_written > 0)
                 d->on_frame(d->frame, CVBS_OUT_WIDTH, d->height, d->user);
             d->frames++;
             d->fields++;
             d->rows_written = 0;
             d->cur_k = 0;
+            if (!d->progressive)
+                d->field = 3 - d->field;
+            d->prev_field = d->field;
         }
     }
 
@@ -429,6 +440,26 @@ static void on_vsync(cvbs_decoder_t *d, uint32_t fall_q8)
 
     if (d->low_latency) {
         int valid_len = (d->cur_k >= d->field_k_lo - 4 && d->cur_k <= d->field_k_hi + 4);
+        /*
+         * VSYNC gate: in RF noise bursts broad "pulses" appear anywhere; restarting the field on
+         * one shifts the picture vertically and splits fields (OSD jumps, flashes). Once a field
+         * is running, accept a VSYNC only where it is due (or just after the flywheel closed a
+         * field that missed it). An out-of-place one is only followed if the next one comes one
+         * field period later, i.e. the real vertical phase moved.
+         */
+        if (d->field != 0 && d->cur_k >= 0 && !valid_len && d->cur_k > 6) {
+            int32_t dt = (int32_t)(fall_q8 - d->vs_cand_q8) - d->field_q8;
+            if (!(d->vs_cand_ok && iabs32(dt) <= 3 * d->line_nom_q8)) {
+                d->vs_cand_q8 = fall_q8;
+                d->vs_cand_ok = 1;
+                d->false_vsyncs++;
+                return;
+            }
+        }
+        d->vs_cand_ok = 0;
+        /* Learn this parity's field length (VSYNC-to-VSYNC in lines) for the flywheel. */
+        if (d->field != 0 && valid_len && d->cur_k >= d->field_k_lo - 2)
+            d->len_k[d->field - 1] = d->cur_k;
         if (d->prev_field != 0)
             d->progressive = (d->prev_field == field) ? 1 : 0;
         if (d->field != 0 && d->rows_written > 0) {
@@ -543,10 +574,21 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
         uint32_t t = d->t;
         int32_t thr, hyst;
 
-        if (x == CVBS_GAP_SAMPLE) {
-            /* Stream gap filler (radio capture pause): no slicing, no level tracking; abandon any
-             * pulse in progress so the gap is never measured as a broad (VSYNC) pulse. The
-             * flywheel below keeps counting lines so the picture geometry survives the gap. */
+        /*
+         * RF dropout detector: the goggles' radio periodically loses the signal for 30-50 ms (IQ
+         * amplitude near zero), and the FM output then swings far beyond the sync tip, which real
+         * video never does. Treat that stretch (plus NOISE_HOLD_LINES after the last outlier)
+         * exactly like a capture gap, so noise never moves the line/field phase or the picture.
+         */
+        if (x != CVBS_GAP_SAMPLE && d->levels_valid &&
+            x < d->tip - ((d->blank - d->tip) >> 1)) {
+            d->noise_until = t + (uint32_t)(NOISE_HOLD_LINES * (d->line_nom_q8 >> 8));
+            d->noise_samples++;
+        }
+        if (x == CVBS_GAP_SAMPLE || (int32_t)(d->noise_until - t) > 0) {
+            /* Stream gap filler (radio capture pause) or RF dropout: no slicing, no level tracking;
+             * abandon any pulse in progress so the gap is never measured as a broad (VSYNC) pulse.
+             * The flywheel below keeps counting lines so the picture geometry survives the gap. */
             if (!d->in_gap)
                 d->gap_start_t = t;
             d->in_gap = 1;

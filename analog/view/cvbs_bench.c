@@ -32,6 +32,8 @@ static void on_field(const uint8_t *luma, int w, int h, void *user)
         hsh = (hsh ^ luma[i]) * 16777619u;
     g_hash = hsh;
     g_fields++;
+    if (getenv("KH"))
+        fprintf(stderr, "k=%d hs=%d\n", g_d.cur_k, g_d.field);
     if (getenv("SKIP_ALT"))
         g_d.skip_render = !g_d.skip_render;
     if (g_dump)
@@ -91,9 +93,9 @@ int main(int argc, char **argv)
             best = t;
     }
     printf("signal=%.1f ms decode=%.1f ms load=%.3f fields=%u hash=%08x relocks=%u lines=%u "
-           "locked=%.0f%% lock_losses=%u\n",
+           "locked=%.0f%% lock_losses=%u false_vsyncs=%u noise=%u\n",
            (double)n * 1000.0 / fs, best, best / ((double)n * 1000.0 / fs), g_fields, g_hash,
            g_d.relocks, g_d.lines_rendered, 100.0 * g_locked_chunks / ((n + chunk - 1) / chunk),
-           g_d.lock_losses);
+           g_d.lock_losses, g_d.false_vsyncs, g_d.noise_samples);
     return 0;
 }
