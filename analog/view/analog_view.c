@@ -195,7 +195,7 @@ duss_result_t duss_hal_display_aquire_plane(duss_disp_instance_t *disp, uint8_t 
 
 /* ---- channel hot-switch watcher (/blackbox/analog_view.ch) ---- */
 
-static void poll_channel_file(disp_ctx_t *dc)
+static int poll_channel_file(disp_ctx_t *dc)
 {
     struct stat st;
     FILE *f;
@@ -203,15 +203,15 @@ static void poll_channel_file(disp_ctx_t *dc)
     uint16_t mhz;
 
     if (stat(CHANNEL_PATH, &st) != 0 || st.st_mtime == dc->ch_mtime)
-        return;
+        return 0;
     dc->ch_mtime = st.st_mtime;
 
     f = fopen(CHANNEL_PATH, "r");
     if (!f)
-        return;
+        return 0;
     if (fscanf(f, "%15s", ch) != 1) {
         fclose(f);
-        return;
+        return 0;
     }
     fclose(f);
 
@@ -230,7 +230,9 @@ static void poll_channel_file(disp_ctx_t *dc)
                 waitpid(pid, NULL, 0);
             }
         }
+        return 1;
     }
+    return 0;
 }
 
 /* ---- NV12 double-buffered presenter ---- */
@@ -502,14 +504,40 @@ static int snap_decode(void)
 
 static void snap_loop(disp_ctx_t *dc)
 {
-    int fd = open("/dev/fmem", O_RDONLY), roll = 0, i, y;
-    if (fd < 0)
-        return;
+    int mem_fd = open("/dev/mem", O_RDONLY | O_SYNC);
+    void *iq_map = MAP_FAILED;
+    int fmem_fd = -1;
+    int roll = 0, i, y;
+
+    if (mem_fd >= 0) {
+        iq_map = mmap(NULL, 0x80000u, PROT_READ, MAP_SHARED, mem_fd, (off_t)SNAP_BASE);
+        close(mem_fd);
+    }
+    if (iq_map == MAP_FAILED) {
+        fmem_fd = open("/dev/fmem", O_RDONLY);
+        if (fmem_fd < 0)
+            return;
+        logf_("analog_view: snap using /dev/fmem fallback");
+    } else {
+        logf_("analog_view: snap using /dev/mem mmap (fast copy)");
+    }
+
     memset(snap_canvas, 0, sizeof(snap_canvas));
     while (access(STOP_PATH, F_OK) != 0) {
-        int lines;
-        poll_channel_file(dc);
-        if (snap_read(fd) == 0 && (lines = snap_decode()) >= 8) {
+        int lines = 0, ok = 0;
+        if (poll_channel_file(dc)) {
+            /* Channel changed: clear stale strips and redraw Mini-OSD immediately */
+            memset(snap_canvas, 0, sizeof(snap_canvas));
+            roll = 0;
+            present_nv12(dc, snap_canvas, YUV_W, YUV_H);
+        }
+        if (iq_map != MAP_FAILED) {
+            memcpy(snap_buf, (const uint8_t *)iq_map + SNAP_IQ_OFF, SNAP_BYTES);
+            ok = 1;
+        } else {
+            ok = (snap_read(fmem_fd) == 0);
+        }
+        if (ok && (lines = snap_decode()) >= 8) {
             if (lines > 40)
                 lines = 40;
             for (i = 0; i < lines; i++) {
@@ -520,9 +548,12 @@ static void snap_loop(disp_ctx_t *dc)
             roll = (roll + 2 * lines) % YUV_H;
             present_nv12(dc, snap_canvas, YUV_W, YUV_H);
         }
-        usleep(120000);
+        usleep(60000);
     }
-    close(fd);
+    if (iq_map != MAP_FAILED)
+        munmap(iq_map, 0x80000u);
+    if (fmem_fd >= 0)
+        close(fmem_fd);
 }
 
 /* ---- display thread ---- */
