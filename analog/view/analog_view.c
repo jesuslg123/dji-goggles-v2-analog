@@ -652,13 +652,17 @@ static void *joystick_thread(void *arg)
         r = read(fd, &ev, sizeof(ev));
         if (r == (ssize_t)sizeof(ev) && ev.type == EV_KEY) {
             int64_t t = ev_ms(&ev);
-            if (ev.code == V2_KEY_BACK && ev.value == 1) {
+            if (ev.value == 1)
+                logf_("analog_view: key 0x%02X", (unsigned)ev.code);
+            /* Exit on Back (V2 hardware may map Back to 0xC8, 0xC9, 0xCB, or 0xCC) */
+            if ((ev.code == 0xC8 || ev.code == 0xC9 || ev.code == 0xCB || ev.code == 0xCC) &&
+                ev.value == 1) {
                 g_analog_active = 0;
                 if (grabbed) {
                     ioctl(fd, EVIOCGRAB, (void *)0);
                     grabbed = 0;
                 }
-                logf_("analog_view: Back button -> analog OFF");
+                logf_("analog_view: Back (0x%02X) -> analog OFF", (unsigned)ev.code);
                 continue;
             }
             if (ev.code == V2_KEY_DOWN) {
