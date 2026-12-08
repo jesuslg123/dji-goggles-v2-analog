@@ -5,6 +5,8 @@
  * Prints a checksum and the first 32 bytes; compare with `busybox dd if=/dev/fmem ...`.
  * Only use addresses known to be safe to read (the sdrs_log dump regions).
  */
+#define _GNU_SOURCE
+#define _LARGEFILE64_SOURCE
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -17,7 +19,8 @@
 int main(int argc, char **argv)
 {
     int fd, i;
-    unsigned long addr, len;
+    unsigned long long addr;
+    unsigned long len;
     uint8_t *p;
     uint32_t sum = 0;
 
@@ -32,7 +35,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: %s DEV HEXADDR LEN\n", argv[0]);
         return 2;
     }
-    addr = strtoul(argv[2], NULL, 16);
+    addr = strtoull(argv[2], NULL, 16);
     len = strtoul(argv[3], NULL, 0);
     if (addr & 0xfff) {
         fprintf(stderr, "address must be 4 KB aligned\n");
@@ -43,7 +46,7 @@ int main(int argc, char **argv)
         perror(argv[1]);
         return 1;
     }
-    p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, (off_t)addr);
+    p = mmap64(NULL, len, PROT_READ, MAP_SHARED, fd, (off64_t)addr);
     if (p == MAP_FAILED) {
         perror("mmap");
         return 1;
@@ -65,7 +68,7 @@ int main(int argc, char **argv)
     }
     for (i = 0; i < (int)len; i++)
         sum = sum * 31 + p[i];
-    printf("%s 0x%lx len %lu checksum %08x first:", argv[1], addr, len, sum);
+    printf("%s 0x%llx len %lu checksum %08x first:", argv[1], addr, len, sum);
     for (i = 0; i < 32 && i < (int)len; i++)
         printf(" %02x", p[i]);
     printf("\n");
