@@ -18,6 +18,11 @@ $ADB push "$DIR/wtfos/analog-vrx.desktop" /opt/share/applications/analog-vrx.des
 $ADB push "$DIST/analog_tune" /blackbox/analog_tune
 $ADB push "$DIST/stream_consumer" /blackbox/stream_consumer
 $ADB shell "chmod +x /blackbox/analog_tune /blackbox/stream_consumer"
+if [ -f "$DIR/../build/analog_dma.ko" ]; then
+    $ADB push "$DIR/../build/analog_dma.ko" /blackbox/analog_dma.ko
+    $ADB push "$DIR/wtfos/S99analog_dma" /opt/etc/init.d/S99analog_dma
+    $ADB shell "chmod +x /opt/etc/init.d/S99analog_dma"
+fi
 
 echo "Installed analog-vrx into /opt/etc/preload.d/dji_gls_wm150/."
 echo "Optional config before reboot:"

@@ -474,6 +474,7 @@ static uint8_t snap_canvas[YUV_W * YUV_H];
 
 typedef struct {
     int fd;
+    int is_fast_dev; /* 1 = /dev/analog_iq (offset 0..SNAP_BYTES), 0 = /dev/fmem */
     volatile int stop;
     pthread_mutex_t mtx;
     pthread_cond_t cond;
@@ -481,12 +482,12 @@ typedef struct {
     int busy_idx;  /* buffer currently being decoded (-1 = none) */
 } snap_pipe_t;
 
-static int snap_read_fast(int fd, uint8_t *dst)
+static int snap_read_fast(int fd, int is_fast_dev, uint8_t *dst)
 {
     uint32_t off = 0;
+    off64_t base = is_fast_dev ? 0 : ((off64_t)SNAP_BASE + SNAP_IQ_OFF);
     while (off < SNAP_BYTES) {
-        ssize_t r = pread64(fd, dst + off, SNAP_BYTES - off,
-                            (off64_t)SNAP_BASE + SNAP_IQ_OFF + off);
+        ssize_t r = pread64(fd, dst + off, SNAP_BYTES - off, base + off);
         if (r <= 0)
             return -1;
         off += (uint32_t)r;
@@ -499,7 +500,7 @@ static void *snap_reader_thread(void *arg)
     snap_pipe_t *p = (snap_pipe_t *)arg;
     int cur = 0;
     while (!p->stop) {
-        if (snap_read_fast(p->fd, snap_buf[cur]) != 0) {
+        if (snap_read_fast(p->fd, p->is_fast_dev, snap_buf[cur]) != 0) {
             usleep(5000);
             continue;
         }
@@ -549,9 +550,17 @@ static void snap_loop(disp_ctx_t *dc)
     uint32_t strips = 0;
 
     memset(&pipe, 0, sizeof(pipe));
-    pipe.fd = open("/dev/fmem", O_RDONLY);
-    if (pipe.fd < 0)
-        return;
+    pipe.fd = open("/dev/analog_iq", O_RDONLY);
+    if (pipe.fd >= 0) {
+        pipe.is_fast_dev = 1;
+        logf_("analog_view: snap using /dev/analog_iq (fast cached kernel reader)");
+    } else {
+        pipe.fd = open("/dev/fmem", O_RDONLY);
+        if (pipe.fd < 0)
+            return;
+        pipe.is_fast_dev = 0;
+        logf_("analog_view: snap using /dev/fmem fallback");
+    }
     pipe.ready_idx = -1;
     pipe.busy_idx = -1;
     pthread_mutex_init(&pipe.mtx, NULL);

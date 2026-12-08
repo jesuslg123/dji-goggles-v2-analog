@@ -1,84 +1,50 @@
 /*
- * analog_dma.c: Read-only Linux 4.9.130 kernel benchmark on baseband SRAM 0xFAD76000.
+ * analog_dma.c: Out-of-tree Linux 4.9.130 kernel module exposing /dev/analog_iq.
  *
- * Tests fresh-data throughput (verifying checksums change between reads!) of:
- *   1. ioremap()       (Device / Strongly-Ordered)
- *   2. ioremap_wc()    (Write-Combine / Normal Non-Cacheable -> AXI bursts)
- *   3. ioremap_cache() + v7_flush_kern_dcache_area() (Normal Cacheable + explicit L1/L2 inv)
+ * Maps baseband SRAM 0xFAD76000..0xFADC0000 (301,184 B of live IQ starting at 0xFAD76780)
+ * using ioremap_cache() + v7_flush_kern_dcache_area() before each read, achieving ~388 MB/s
+ * fresh-IQ throughput (~0.8 ms per 301 KB capture vs ~50 ms with /dev/fmem).
  *
- * Zero radio firmware changes; 100% read-only on 0xFAD76000 (safe sdrs_log region).
+ * Zero radio firmware changes; 100% read-only on the safe sdrs_log baseband SRAM region.
  */
 #include <stddef.h>
 #include <stdint.h>
 
-extern void *ioremap(unsigned long phys_addr, size_t size);
-extern void *ioremap_wc(unsigned long phys_addr, size_t size);
+/* Kernel ABI exports (verified in /proc/kallsyms on 4.9.130-rt125-647248-g7084ccf23c3c) */
 extern void *ioremap_cache(unsigned long phys_addr, size_t size);
 extern void iounmap(volatile void *addr);
 extern void v7_flush_kern_dcache_area(void *addr, size_t size);
-extern uint64_t sched_clock(void);
+extern unsigned long arm_copy_to_user(void *to, const void *from, unsigned long n);
+extern int misc_register(void *misc);
+extern void misc_deregister(void *misc);
 extern int printk(const char *fmt, ...);
-extern void *memcpy(void *dst, const void *src, size_t n);
 
-#define TEST_PHYS_ADDR 0xFAD76000UL
-#define TEST_CHUNK     (256U * 1024U) /* 256 KB (> L1 cache) */
-#define TEST_ITERS     16U            /* 4 MB total */
+#define IQ_MAP_BASE   0xFAD76000UL
+#define IQ_MAP_SIZE   0x0004A000UL /* 0xFAD76000..0xFADC0000 (303,104 B) */
+#define IQ_DATA_OFF   0x00000780UL /* 0xFAD76780 */
+#define IQ_DATA_BYTES (IQ_MAP_SIZE - IQ_DATA_OFF) /* 301,184 B */
 
-static uint8_t dst_buf[TEST_CHUNK];
+#define MISC_DYNAMIC_MINOR 255
+#define EFAULT 14
+#define ENODEV 19
 
-static void bench_mapping(const char *label, void *(*map_fn)(unsigned long, size_t), int do_flush)
-{
-    void *va = map_fn(TEST_PHYS_ADDR, TEST_CHUNK);
-    uint64_t t0, t1;
-    uint32_t dt_us, i, mbps_x10;
-    uint32_t sum0 = 0, sum1 = 0;
+/* Exact struct file_operations (120 bytes, verified from linux_fusion.ko DWARF) */
+struct k_file_operations {
+    void *owner;                                                              /* +0  */
+    void *llseek;                                                             /* +4  */
+    long (*read)(void *filp, char *buf, size_t count, long long *ppos);       /* +8  */
+    uint8_t pad[120 - 12];
+};
 
-    if (!va) {
-        printk("analog_dma: %s(0x%08lx) failed\n", label, TEST_PHYS_ADDR);
-        return;
-    }
+/* Standard Linux 4.9 ARM32 struct miscdevice (zero-padded to 64 bytes) */
+struct k_miscdevice {
+    int minor;                        /* +0  */
+    const char *name;                 /* +4  */
+    const struct k_file_operations *fops; /* +8  */
+    uint8_t pad[64 - 12];
+};
 
-    t0 = sched_clock();
-    for (i = 0; i < TEST_ITERS; i++) {
-        uint32_t s;
-        if (do_flush)
-            v7_flush_kern_dcache_area(va, TEST_CHUNK);
-        memcpy(dst_buf, va, TEST_CHUNK);
-        __asm__ volatile("" : : "r"(dst_buf) : "memory");
-        /* Sample from +0x800 (inside live IQ 0xFAD76780+) */
-        s = *(const uint32_t *)(dst_buf + 0x800) ^ *(const uint32_t *)(dst_buf + 0x10000) ^
-            *(const uint32_t *)(dst_buf + 0x20000);
-        if (i == 0)
-            sum0 = s;
-        else if (i == TEST_ITERS - 1)
-            sum1 = s;
-    }
-    t1 = sched_clock();
-    iounmap(va);
-
-    dt_us = (uint32_t)((t1 - t0) >> 10);
-    if (dt_us == 0)
-        dt_us = 1;
-    /* 4,194,304 bytes * 10 = 41,943,040 */
-    mbps_x10 = (41943040U / dt_us) * 1024U / 1000U;
-    printk("analog_dma: %-18s -> %u.%u MB/s (%u us for 4MB, fresh=%d, s0=%08x s1=%08x)\n",
-           label, mbps_x10 / 10U, mbps_x10 % 10U, dt_us, (sum0 != sum1), sum0, sum1);
-}
-
-int init_module(void)
-{
-    printk("analog_dma: fresh-IQ benchmark 0x%08lx (256 KB x 16 = 4 MB)\n", TEST_PHYS_ADDR);
-    bench_mapping("ioremap", ioremap, 0);
-    bench_mapping("ioremap_wc", ioremap_wc, 0);
-    bench_mapping("ioremap_cache+inv", ioremap_cache, 1);
-    return 0;
-}
-
-void cleanup_module(void)
-{
-    printk("analog_dma: unloaded\n");
-}
-
+/* Exact struct module layout (verified from gpio_keys.ko) */
 struct __attribute__((aligned(64))) kernel_module_stub {
     uint8_t pad0[0x0C];
     char name[0xE8 - 0x0C];
@@ -87,6 +53,102 @@ struct __attribute__((aligned(64))) kernel_module_stub {
     void (*exit)(void);
     uint8_t pad2[0x200 - 0x1F0];
 };
+
+static uint8_t *g_iq_map;
+
+extern struct kernel_module_stub __this_module;
+
+/* Standard Linux 4.9 ARMv7 CONFIG_CPU_SW_DOMAIN_PAN uaccess wrapper (verified in linux_fusion.ko) */
+static inline unsigned long uaccess_save_and_enable(void)
+{
+    unsigned long old_domain, new_domain;
+    __asm__ volatile("mrc p15, 0, %0, c3, c0, 0" : "=r"(old_domain));
+    new_domain = (old_domain & ~12UL) | 4UL;
+    __asm__ volatile("mcr p15, 0, %0, c3, c0, 0\n\tisb" : : "r"(new_domain) : "memory");
+    return old_domain;
+}
+
+static inline void uaccess_restore(unsigned long old_domain)
+{
+    __asm__ volatile("mcr p15, 0, %0, c3, c0, 0\n\tisb" : : "r"(old_domain) : "memory");
+}
+
+/*
+ * read() / pread64(): reads fresh IQ bytes from [0xFAD76780 + off, +count].
+ * If *ppos >= IQ_DATA_BYTES (e.g. sequential read loop), wraps back to 0 cleanly
+ * so callers can either pread64(fd, buf, len, off) or loop read(fd, buf, IQ_DATA_BYTES).
+ */
+static long analog_iq_read(void *filp, char *user_buf, size_t count, long long *ppos)
+{
+    size_t off;
+    uint8_t *src;
+    unsigned long dacr, rem;
+    (void)filp;
+
+    if (!g_iq_map)
+        return -ENODEV;
+
+    off = (ppos && *ppos > 0) ? (size_t)(*ppos) : 0;
+    if (off >= IQ_DATA_BYTES)
+        off = 0;
+    if (count > IQ_DATA_BYTES - off)
+        count = IQ_DATA_BYTES - off;
+    if (count == 0)
+        return 0;
+
+    src = g_iq_map + IQ_DATA_OFF + off;
+    v7_flush_kern_dcache_area(src, count);
+    dacr = uaccess_save_and_enable();
+    rem = arm_copy_to_user(user_buf, src, count);
+    uaccess_restore(dacr);
+    if (rem != 0)
+        return -EFAULT;
+
+    if (ppos)
+        *ppos = (long long)(off + count);
+    return (long)count;
+}
+
+static const struct k_file_operations analog_iq_fops = {
+    .owner = &__this_module,
+    .read = analog_iq_read,
+};
+
+static struct k_miscdevice analog_iq_misc = {
+    .minor = MISC_DYNAMIC_MINOR,
+    .name = "analog_iq",
+    .fops = &analog_iq_fops,
+};
+
+int init_module(void)
+{
+    int ret;
+    g_iq_map = (uint8_t *)ioremap_cache(IQ_MAP_BASE, IQ_MAP_SIZE);
+    if (!g_iq_map) {
+        printk("analog_dma: ioremap_cache(0x%08lx) failed\n", IQ_MAP_BASE);
+        return -ENODEV;
+    }
+    ret = misc_register(&analog_iq_misc);
+    if (ret != 0) {
+        printk("analog_dma: misc_register(/dev/analog_iq) failed: %d\n", ret);
+        iounmap(g_iq_map);
+        g_iq_map = NULL;
+        return ret;
+    }
+    printk("analog_dma: /dev/analog_iq ready (0x%08lx, %lu B, ioremap_cache+inv)\n",
+           IQ_MAP_BASE + IQ_DATA_OFF, IQ_DATA_BYTES);
+    return 0;
+}
+
+void cleanup_module(void)
+{
+    misc_deregister(&analog_iq_misc);
+    if (g_iq_map) {
+        iounmap(g_iq_map);
+        g_iq_map = NULL;
+    }
+    printk("analog_dma: /dev/analog_iq unloaded\n");
+}
 
 __attribute__((section(".gnu.linkonce.this_module"), used))
 struct kernel_module_stub __this_module = {

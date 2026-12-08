@@ -1,0 +1,10 @@
+#!/bin/sh
+# Auto-load analog_dma.ko (/dev/analog_iq) at wtfos boot.
+case "$1" in
+    start|"")
+        [ -e /dev/analog_iq ] || insmod /blackbox/analog_dma.ko
+        ;;
+    stop)
+        rmmod analog_dma 2>/dev/null || true
+        ;;
+esac
