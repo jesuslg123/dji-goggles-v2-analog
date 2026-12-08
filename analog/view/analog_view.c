@@ -840,27 +840,19 @@ static void *view_thread(void *arg)
         }
     }
 
-    poll_channel_file(&dc);
-    img = read_pgm(IMAGE_PATH, &w, &h);
-    if (!img)
-        img = make_pattern(&w, &h);
-    if (img && mode == MODE_NV12)
-        present_nv12(&dc, img, w, h);
-    free(img);
-
     if (src != SRC_STATIC) {
         pthread_t joy_th;
         g_joy_stop = 0;
         unlink(STOP_PATH);
         if (pthread_create(&joy_th, NULL, joystick_thread, NULL) == 0)
             pthread_detach(joy_th);
-        logf_("analog_view: standby (open AV-IN in goggles menu to start; Back to exit)");
+        logf_("analog_view: standby (open AV-IN or long-press Center to start; Back to exit)");
         while (access(STOP_PATH, F_OK) != 0) {
             if (!g_analog_active) {
                 usleep(50000);
                 continue;
             }
-            /* Entered AV-IN: enable plane, force tune to saved channel, run live loop */
+            /* Entered AV-IN / analog mode: enable plane, tune saved channel, run live loop */
             pb.is_enable = 1;
             set_blending(dc.disp, dc.plane, &pb);
             dc.ch_mtime = 0;
@@ -871,15 +863,23 @@ static void *view_thread(void *arg)
                 mailbox_loop((const uint8_t *)src_map, &dc);
             else if (src == SRC_SNAP)
                 snap_loop(&dc);
-            /* Exited AV-IN (Back button): hide plane cleanly, stay ready for next entry */
+            /* Exited (Back button): hide plane cleanly, stay ready for next entry */
             pb.is_enable = 0;
             set_blending(dc.disp, dc.plane, &pb);
             logf_("analog_view: plane hidden, back to standby");
         }
         g_joy_stop = 1;
     } else {
-        pb.is_enable = 1;
-        set_blending(dc.disp, dc.plane, &pb);
+        poll_channel_file(&dc);
+        img = read_pgm(IMAGE_PATH, &w, &h);
+        if (!img)
+            img = make_pattern(&w, &h);
+        if (img && mode == MODE_NV12) {
+            pb.is_enable = 1;
+            set_blending(dc.disp, dc.plane, &pb);
+            present_nv12(&dc, img, w, h);
+        }
+        free(img);
         sleep(ANALOG_VIEW_SECONDS);
     }
 
