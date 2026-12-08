@@ -9,7 +9,8 @@
 #define RING_SIZE (1 << CVBS_RING_BITS)
 #define RING_MASK (RING_SIZE - 1)
 #define LOCK_EDGES 5      /* consecutive well-spaced hsyncs needed to lock */
-#define MAX_COAST 50      /* lines without an edge before declaring lock lost */
+#define MAX_COAST 50
+#define LEVEL_ALT_LINES 100 /* consistent out-of-range level measurements before adopting them */      /* lines without an edge before declaring lock lost */
 
 /* ns -> samples (integer); fs_khz * ns stays below 2^31 for ns < 139 us at 15.36 MHz. */
 static int32_t ns_to_samples(int32_t fs_khz, int32_t ns)
@@ -131,6 +132,34 @@ static void update_levels(cvbs_decoder_t *d, uint32_t start)
 
     if (blank - tip < 256) /* not a plausible sync pulse (also bounds the gain below) */
         return;
+    if (d->levels_valid) {
+        /*
+         * Plausibility gate: a line of noise (RF dropout) still produces "levels", and accepting
+         * them drags blank/threshold far off (bright picture, then lost lock that never recovers
+         * because levels only update while locked). Reject measurements more than a quarter of
+         * the sync depth away. Rejected measurements that agree with each other (a real change of
+         * the signal, or levels first learnt on noise) are tracked as an alternative, adopted
+         * after LEVEL_ALT_LINES consistent lines; noise never agrees with itself that long.
+         */
+        int32_t q = (d->blank - d->tip) >> 2;
+        if (iabs32(tip - d->tip) > q || iabs32(blank - d->blank) > q) {
+            if (d->alt_cnt > 0 && iabs32(tip - d->alt_tip) <= q && iabs32(blank - d->alt_blank) <= q) {
+                d->alt_tip += (tip - d->alt_tip) >> 3;
+                d->alt_blank += (blank - d->alt_blank) >> 3;
+                d->alt_cnt++;
+            } else {
+                d->alt_tip = tip;
+                d->alt_blank = blank;
+                d->alt_cnt = 1;
+            }
+            if (d->alt_cnt < LEVEL_ALT_LINES)
+                return;
+            tip = d->alt_tip;
+            blank = d->alt_blank;
+            d->levels_valid = 0; /* adopt outright */
+        }
+    }
+    d->alt_cnt = 0;
     if (!d->levels_valid) {
         d->tip = tip;
         d->blank = blank;
@@ -211,14 +240,25 @@ static void render_line_fast(const cvbs_decoder_t *d, uint32_t start_q8, uint8_t
 }
 #endif
 
+/* Line [start, start + 1 line) overlaps the most recent stream gap. Line timestamps are q8 (wrap
+ * every 2^24 samples), so compare in the q8 domain. */
+static int line_in_gap(const cvbs_decoder_t *d, uint32_t start_q8)
+{
+    return d->have_gap && (int32_t)((d->last_gap_t << 8) - start_q8) >= 0 &&
+           (int32_t)(start_q8 + (uint32_t)d->line_nom_q8 - (d->gap_start_t << 8)) >= 0;
+}
+
 static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsync)
 {
     int first, row, x;
     uint32_t base;
     int32_t frac0, gain_q16, blank, span;
     uint8_t *out;
+    int in_gap = line_in_gap(d, start_q8);
 
-    if (is_hsync)
+    /* Never measure sync/blank levels on a line that contains gap filler: one such average drags
+     * blank and the slicer threshold thousands of codes off (bright picture, then lost lock). */
+    if (is_hsync && !in_gap)
         update_levels(d, start_q8 >> 8);
     if (d->field == 0 || k < 0)
         return;
@@ -229,10 +269,7 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
     row = 2 * (k - first) + (d->field - 1);
     if (row < 0 || row >= d->height)
         return;
-    /* Line timestamps are q8 (wrap every 2^24 samples): compare the gap in the same q8 domain. */
-    if (d->skip_render ||
-        (d->have_gap && (int32_t)((d->last_gap_t << 8) - start_q8) >= 0 &&
-         (int32_t)(start_q8 + (uint32_t)d->line_nom_q8 - (d->gap_start_t << 8)) >= 0)) {
+    if (d->skip_render || in_gap) {
         /* Load shedding, or the line overlaps a stream gap: keep the previous pixels for this row. */
         d->rows_written++;
         d->lines_rendered++;
@@ -506,8 +543,6 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
         uint32_t t = d->t;
         int32_t thr, hyst;
 
-        d->ring[t & RING_MASK] = (int16_t)x;
-
         if (x == CVBS_GAP_SAMPLE) {
             /* Stream gap filler (radio capture pause): no slicing, no level tracking; abandon any
              * pulse in progress so the gap is never measured as a broad (VSYNC) pulse. The
@@ -519,7 +554,9 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
             d->last_gap_t = t;
             d->low = 0;
             x = d->prev_v;
+            d->ring[t & RING_MASK] = (int16_t)x; /* hold, never the filler value itself */
         } else {
+            d->ring[t & RING_MASK] = (int16_t)x;
             d->in_gap = 0;
             /* Coarse level trackers: fast attack, slow release (~1 ms). In low-latency mode they are
              * only read while levels_valid == 0 (which never resets there), so skip them after. */

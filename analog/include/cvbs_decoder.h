@@ -57,6 +57,8 @@ typedef struct {
     int32_t mn, mx;     /* coarse trackers used before lock */
     int32_t tip, blank; /* measured levels */
     int levels_valid;
+    int alt_cnt;              /* consistent out-of-range level measurements (see update_levels) */
+    int32_t alt_tip, alt_blank;
     int32_t thr, hyst;
     int low;
     int16_t prev_v;

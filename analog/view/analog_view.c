@@ -798,11 +798,14 @@ static int fm_stream_loop(disp_ctx_t *dc)
             sf = fopen(FM_STATS_PATH, "w");
             if (sf) {
                 fprintf(sf, "std=%s rate=%.2fMB/s (exp %.2f) fields=%.1f/s votes=%u/%u "
-                            "published=%u presented=%u dropped=%u skipped=%u relocks=%u locked=%d\n",
+                            "published=%u presented=%u dropped=%u skipped=%u relocks=%u locked=%d "
+                            "losses=%u lv=%d tip=%d blank=%d thr=%d mn=%d mx=%d\n",
                         std == CVBS_PAL ? "PAL" : "NTSC", (double)bytes_win / secs / 1e6,
                         FM_FS_HZ * 2.0 / 1e6,
                         (double)df / secs, vp, vn, g_ho.published, g_ho.presented, g_ho.dropped, g_fm_skipped,
-                        g_fm_cvbs.relocks, g_fm_cvbs.locked);
+                        g_fm_cvbs.relocks, g_fm_cvbs.locked, g_fm_cvbs.lock_losses,
+                        g_fm_cvbs.levels_valid, g_fm_cvbs.tip, g_fm_cvbs.blank, g_fm_cvbs.thr,
+                        g_fm_cvbs.mn, g_fm_cvbs.mx);
                 fclose(sf);
             }
             fields_win0 = g_fm_cvbs.fields; /* 0 after a decoder restart */

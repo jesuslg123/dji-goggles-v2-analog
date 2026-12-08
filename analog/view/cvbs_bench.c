@@ -14,7 +14,7 @@
 #include "cvbs_decoder.h"
 
 static cvbs_decoder_t g_d;
-static uint32_t g_fields, g_hash;
+static uint32_t g_fields, g_hash, g_locked_chunks;
 static FILE *g_dump; /* optional: raw dump of every published field (720 x height) */
 
 static double now_ms(void)
@@ -32,6 +32,8 @@ static void on_field(const uint8_t *luma, int w, int h, void *user)
         hsh = (hsh ^ luma[i]) * 16777619u;
     g_hash = hsh;
     g_fields++;
+    if (getenv("SKIP_ALT"))
+        g_d.skip_render = !g_d.skip_render;
     if (g_dump)
         fwrite(luma, 1, n, g_dump);
 }
@@ -74,16 +76,24 @@ int main(int argc, char **argv)
         g_fields = 0;
         g_hash = 2166136261u;
         t0 = now_ms();
-        for (k = 0; k < n; k += chunk)
+        g_locked_chunks = 0;
+        for (k = 0; k < n; k += chunk) {
             cvbs_decoder_process(&g_d, buf + k, n - k < chunk ? n - k : chunk);
+            g_locked_chunks += g_d.locked ? 1u : 0u;
+            if (getenv("LV") && (k / chunk) % 250 == 0)
+                fprintf(stderr, "t=%5.0fms locked=%d tip=%d blank=%d thr=%d\n", k * 1000.0 / fs,
+                        g_d.locked, g_d.tip, g_d.blank, g_d.thr);
+        }
         t = now_ms() - t0;
         if (g_dump)
             fclose(g_dump);
         else if (t < best)
             best = t;
     }
-    printf("signal=%.1f ms decode=%.1f ms load=%.3f fields=%u hash=%08x relocks=%u lines=%u\n",
+    printf("signal=%.1f ms decode=%.1f ms load=%.3f fields=%u hash=%08x relocks=%u lines=%u "
+           "locked=%.0f%% lock_losses=%u\n",
            (double)n * 1000.0 / fs, best, best / ((double)n * 1000.0 / fs), g_fields, g_hash,
-           g_d.relocks, g_d.lines_rendered);
+           g_d.relocks, g_d.lines_rendered, 100.0 * g_locked_chunks / ((n + chunk - 1) / chunk),
+           g_d.lock_losses);
     return 0;
 }
