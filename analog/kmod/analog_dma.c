@@ -175,12 +175,12 @@ static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *pre
 
     /* Decay carrier reference (~350 ms half-life) so empty channels still show snow */
     g_mag_ref -= (g_mag_ref >> 9);
-    if (g_mag_ref >= 8192U) {
-        sq_thr = g_mag_ref >> 9;
-        if (sq_thr < 1024U)
-            sq_thr = 1024U;
-        else if (sq_thr > 4096U)
-            sq_thr = 4096U;
+    if (g_mag_ref >= 4096U) {
+        sq_thr = g_mag_ref >> 11;
+        if (sq_thr < 128U)
+            sq_thr = 128U;
+        else if (sq_thr > 512U)
+            sq_thr = 512U;
     }
 
     for (k = 0; k < FM_SLOT_SAMPLES; k++) {
@@ -204,11 +204,11 @@ static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *pre
             slot_peak = mag;
 
         if (sq_thr && mag < sq_thr) {
-            out[k] = (int16_t)-32768; /* CVBS_GAP_SAMPLE: clean RF dropout mask */
-            hold = 12U;
+            out[k] = (int16_t)-32768; /* CVBS_GAP_SAMPLE: only true dead-LNA dropouts */
+            hold = 4U;
             slot_sq++;
         } else if (hold) {
-            out[k] = (int16_t)-32768; /* blank LNA snap-back edge transient (~3 us) */
+            out[k] = (int16_t)-32768;
             hold--;
             slot_sq++;
         } else {
@@ -216,27 +216,7 @@ static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *pre
         }
     }
 
-    /* If >25% of this 1 ms slot was in an AGC dip, blank the whole slot to kill snow bands */
-    if (slot_sq > (FM_SLOT_SAMPLES >> 2)) {
-        for (k = 0; k < FM_SLOT_SAMPLES; k++)
-            out[k] = (int16_t)-32768;
-        g_st_squelch += FM_SLOT_SAMPLES;
-    } else {
-        /* 3-sample median despiker: erases 1-sample FM click sparkles without blurring edges */
-        int16_t p0 = out[0];
-        for (k = 1; k + 1U < FM_SLOT_SAMPLES; k++) {
-            int16_t cur = out[k];
-            int16_t nxt = out[k + 1U];
-            if (cur != (int16_t)-32768 && p0 != (int16_t)-32768 && nxt != (int16_t)-32768) {
-                int16_t lo = p0 < nxt ? p0 : nxt;
-                int16_t hi = p0 < nxt ? nxt : p0;
-                int16_t med = cur < lo ? lo : (cur > hi ? hi : cur);
-                out[k] = med;
-            }
-            p0 = cur;
-        }
-        g_st_squelch += slot_sq;
-    }
+    g_st_squelch += slot_sq;
 
     if (slot_peak > g_mag_ref)
         g_mag_ref = slot_peak;
