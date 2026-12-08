@@ -25,3 +25,6 @@ echo "built dist/stream_consumer (NEON)"
 "$BIN/armv7a-linux-androideabi23-clang" $NEON_FLAGS -I../include \
     -o dist/rec3s rec3s.c ../src/cvbs_decoder.c
 echo "built dist/rec3s (NEON)"
+"$BIN/armv7a-linux-androideabi23-clang" $NEON_FLAGS -I../include \
+    -o dist/cvbs_bench cvbs_bench.c ../src/cvbs_decoder.c
+echo "built dist/cvbs_bench (NEON)"

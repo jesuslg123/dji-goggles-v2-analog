@@ -21,6 +21,7 @@
 
 #define CVBS_OUT_WIDTH 720
 #define CVBS_OUT_MAX_HEIGHT 576
+#define CVBS_UP_SRC_MAX 512 /* fast renderer: max input samples per active line */
 #define CVBS_RING_BITS 12 /* 4096-sample history; must hold > 2 lines */
 
 typedef enum {
@@ -81,6 +82,15 @@ typedef struct {
 
     uint32_t t; /* absolute sample counter (wraps) */
     int16_t ring[1 << CVBS_RING_BITS];
+
+    /*
+     * Fast line renderer (NEON): levels/gain are applied on the input sample grid, then each group
+     * of 8 output pixels takes its two neighbours from a 16-byte window with vtbl2 and blends them
+     * (same single linear interpolation as the generic path). up_ok = 0 -> generic path.
+     */
+    int up_ok;
+    int up_src_n;                                   /* input samples per active line (+2) */
+    int32_t up_xstep[CVBS_OUT_WIDTH];               /* x * step_q16 */
 
     uint8_t frame[CVBS_OUT_WIDTH * CVBS_OUT_MAX_HEIGHT];
     int height;

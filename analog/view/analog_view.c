@@ -581,7 +581,9 @@ static int16_t g_fm_chunk[FM_READ_SAMPS];
 static cvbs_decoder_t g_fm_cvbs;
 static field_handoff_t g_ho;
 static uint32_t g_fm_lines_at_field;
-static uint32_t g_fm_votes_pal, g_fm_votes_ntsc; /* line count of locked fields, per second */
+static uint32_t g_fm_votes_pal, g_fm_votes_ntsc; /* field period votes, per second */
+static uint32_t g_fm_t_last_field;
+static int g_fm_prev_vsync; /* previous field ended on a real VSYNC (not a free-run publish) */
 
 static void handoff_publish(field_handoff_t *ho, int h)
 {
@@ -610,12 +612,25 @@ static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
     (void)w;
 
     g_fm_lines_at_field = g_fm_cvbs.lines_rendered;
-    /* cur_k still holds the length (in lines) of the field that just ended: ~312 PAL, ~262 NTSC */
-    if (g_fm_cvbs.locked) {
-        if (g_fm_cvbs.cur_k >= 300 && g_fm_cvbs.cur_k <= 320)
-            g_fm_votes_pal++;
-        else if (g_fm_cvbs.cur_k >= 250 && g_fm_cvbs.cur_k <= 270)
-            g_fm_votes_ntsc++;
+    /*
+     * Field period in input samples, independent of the standard being decoded (counting lines
+     * is not: with the wrong line length the count is ambiguous): 20.00 ms PAL, 16.68 ms NTSC.
+     * Only periods between two real VSYNCs count: a field published by the decoder's free-run
+     * after a missed VSYNC (cur_k past field_k_hi + 2) has an arbitrary length.
+     */
+    {
+        uint32_t period = g_fm_cvbs.t - g_fm_t_last_field;
+        uint32_t ntsc = FM_FS_HZ / 1000u * 16683u / 1000u, pal = FM_FS_HZ / 50u;
+        int vsync = g_fm_cvbs.cur_k <= g_fm_cvbs.field_k_hi + 2;
+        int both = vsync && g_fm_prev_vsync;
+        g_fm_t_last_field = g_fm_cvbs.t;
+        g_fm_prev_vsync = vsync;
+        if (g_fm_cvbs.locked && both) {
+            if (period > pal - pal / 25u && period < pal + pal / 25u)
+                g_fm_votes_pal++;
+            else if (period > ntsc - ntsc / 25u && period < ntsc + ntsc / 25u)
+                g_fm_votes_ntsc++;
+        }
     }
     /* Skip stubs (field cut short by a sync glitch); snow/free-run fields still pass. */
     if (new_lines < (uint32_t)g_fm_cvbs.active_lines / 2u)
@@ -733,8 +748,10 @@ static int fm_stream_loop(disp_ctx_t *dc)
                           (double)(now.tv_nsec - t_win.tv_nsec) * 1e-9;
             FILE *sf;
 
-            if ((std == CVBS_PAL && vn > 20 && vn > 4 * vp) ||
-                (std == CVBS_NTSC && vp > 20 && vp > 4 * vn)) {
+            /* Decoding with the wrong standard still yields some votes for it, so 1.5x suffices
+             * (measured: NTSC camera decoded as PAL -> NTSC 21 / PAL 13; as NTSC -> 21 / 0). */
+            if ((std == CVBS_PAL && vn > 10 && 2 * vn > 3 * vp) ||
+                (std == CVBS_NTSC && vp > 10 && 2 * vp > 3 * vn)) {
                 std = (std == CVBS_PAL) ? CVBS_NTSC : CVBS_PAL;
                 logf_("analog_view: field length votes PAL=%u NTSC=%u -> switching to %s", vp, vn,
                       std == CVBS_PAL ? "PAL" : "NTSC");

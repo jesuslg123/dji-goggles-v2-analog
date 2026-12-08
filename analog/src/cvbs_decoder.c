@@ -1,5 +1,7 @@
 #include "cvbs_decoder.h"
 
+#include <string.h>
+
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 #endif
@@ -94,6 +96,15 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
 
     d->mn = 32767;
     d->mx = -32768;
+    {
+        /* Fast renderer: every 8-pixel group must fit in an 8-sample window (index + 1 <= 7),
+         * for any sub-sample phase: 7 * step + 1 sample < 7 samples. */
+        int x;
+        for (x = 0; x < CVBS_OUT_WIDTH; x++)
+            d->up_xstep[x] = x * d->step_q16;
+        d->up_src_n = ((0xffff + (CVBS_OUT_WIDTH - 1) * d->step_q16) >> 16) + 2;
+        d->up_ok = 7 * d->step_q16 < 5 * 65536 && d->up_src_n + 8 <= CVBS_UP_SRC_MAX;
+    }
     d->freerun_next_q8 = (uint32_t)d->line_nom_q8;
     return 0;
 }
@@ -131,6 +142,74 @@ static void update_levels(cvbs_decoder_t *d, uint32_t start)
     d->thr = (d->tip + d->blank) >> 1;
     d->hyst = (d->blank - d->tip) / 10;
 }
+
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+/*
+ * Fast path (see cvbs_decoder_t.up_*): ~1.7x faster decode at 3.84 Msps. Same single linear
+ * interpolation as the generic path; levels/gain are linear so applying them per input sample
+ * first only changes rounding. Values stay unclipped int16 (+-8192) until the final pixel.
+ */
+static void render_line_fast(const cvbs_decoder_t *d, uint32_t start_q8, uint8_t *out,
+                             int32_t blank, int32_t gain_q16)
+{
+    int16_t src[CVBS_UP_SRC_MAX + 8] __attribute__((aligned(16)));
+    int16_t lv[CVBS_UP_SRC_MAX + 16] __attribute__((aligned(16)));
+    int32_t frac0 = (int32_t)((start_q8 & 0xff) << 8) + (d->act_start_q8 << 8);
+    uint32_t base = (start_q8 >> 8) + (uint32_t)(frac0 >> 16);
+    int32_t sub = frac0 & 0xffff; /* Q16 sub-sample phase of pixel 0 */
+    int n = d->up_src_n, i, g;
+    uint32_t b0 = base & RING_MASK;
+    int32x4_t v_blank = vdupq_n_s32(blank), v_sub = vdupq_n_s32(sub);
+    int32x4_t v_ffff = vdupq_n_s32(0xffff);
+    int16x8_t lo_lim = vdupq_n_s16(-8192), hi_lim = vdupq_n_s16(8192);
+    uint16x8_t k514 = vdupq_n_u16(514), k256 = vdupq_n_u16(256);
+
+    /* 1. contiguous copy of the line's input samples (ring may wrap) */
+    if (b0 + (uint32_t)n + 8 <= RING_SIZE) {
+        memcpy(src, &d->ring[b0], (size_t)(n + 8) * sizeof(int16_t));
+    } else {
+        for (i = 0; i < n + 8; i++)
+            src[i] = d->ring[(b0 + (uint32_t)i) & RING_MASK];
+    }
+
+    /* 2. level/gain per input sample (unclipped, bounded to +-8192) */
+    for (i = 0; i < n; i += 8) {
+        int16x8_t a = vld1q_s16(src + i);
+        int32x4_t y_lo = vshrq_n_s32(
+            vmulq_n_s32(vsubq_s32(vmovl_s16(vget_low_s16(a)), v_blank), gain_q16), 16);
+        int32x4_t y_hi = vshrq_n_s32(
+            vmulq_n_s32(vsubq_s32(vmovl_s16(vget_high_s16(a)), v_blank), gain_q16), 16);
+        int16x8_t y = vcombine_s16(vqmovn_s32(y_lo), vqmovn_s32(y_hi));
+        vst1q_s16(lv + i, vminq_s16(vmaxq_s16(y, lo_lim), hi_lim));
+    }
+    for (i = n; i < n + 8; i++)
+        lv[i] = lv[n - 1];
+
+    /* 3. per 8 pixels: positions -> window-relative indices + Q15 weights, vtbl2, blend */
+    for (g = 0; g < CVBS_OUT_WIDTH / 8; g++) {
+        int32x4_t p_lo = vaddq_s32(vld1q_s32(d->up_xstep + 8 * g), v_sub);
+        int32x4_t p_hi = vaddq_s32(vld1q_s32(d->up_xstep + 8 * g + 4), v_sub);
+        int32_t gb = (sub + d->up_xstep[8 * g]) >> 16;
+        int32x4_t v_gb = vdupq_n_s32(gb);
+        uint16x8_t rel = vreinterpretq_u16_s16(vcombine_s16(
+            vmovn_s32(vsubq_s32(vshrq_n_s32(p_lo, 16), v_gb)),
+            vmovn_s32(vsubq_s32(vshrq_n_s32(p_hi, 16), v_gb))));
+        int16x8_t w = vcombine_s16(vmovn_s32(vshrq_n_s32(vandq_s32(p_lo, v_ffff), 1)),
+                                   vmovn_s32(vshrq_n_s32(vandq_s32(p_hi, v_ffff), 1)));
+        /* byte pair (2r, 2r+1) of int16 sample r, little-endian: r * 514 + 256 */
+        uint8x16_t ia = vreinterpretq_u8_u16(vmlaq_u16(k256, rel, k514));
+        uint8x16_t ib = vaddq_u8(ia, vdupq_n_u8(2));
+        uint8x16_t wb = vreinterpretq_u8_s16(vld1q_s16(lv + gb));
+        uint8x8x2_t win = { { vget_low_u8(wb), vget_high_u8(wb) } };
+        int16x8_t A = vreinterpretq_s16_u8(
+            vcombine_u8(vtbl2_u8(win, vget_low_u8(ia)), vtbl2_u8(win, vget_high_u8(ia))));
+        int16x8_t Bv = vreinterpretq_s16_u8(
+            vcombine_u8(vtbl2_u8(win, vget_low_u8(ib)), vtbl2_u8(win, vget_high_u8(ib))));
+        int16x8_t r = vaddq_s16(A, vqdmulhq_s16(vsubq_s16(Bv, A), w));
+        vst1_u8(out + 8 * g, vqmovun_s16(r));
+    }
+}
+#endif
 
 static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsync)
 {
@@ -171,7 +250,9 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
     out = &d->frame[row * CVBS_OUT_WIDTH];
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    {
+    if (d->up_ok) {
+        render_line_fast(d, start_q8, out, blank, gain_q16);
+    } else {
         int32x4_t v_blank = vdupq_n_s32(blank);
         int32_t pos = frac0;
         int32_t step = d->step_q16;
@@ -222,8 +303,7 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
         int pair = row ^ 1;
         if (pair >= 0 && pair < d->height) {
             uint8_t *dst = &d->frame[pair * CVBS_OUT_WIDTH];
-            for (x = 0; x < CVBS_OUT_WIDTH; x++)
-                dst[x] = out[x];
+            memcpy(dst, out, CVBS_OUT_WIDTH);
             if (d->on_line)
                 d->on_line(pair, dst, CVBS_OUT_WIDTH, d->user);
         }
@@ -417,15 +497,18 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
 
         d->ring[t & RING_MASK] = (int16_t)x;
 
-        /* Coarse level trackers: fast attack, slow release (~1 ms). */
-        if (x < d->mn)
-            d->mn += (x - d->mn) >> 3;
-        else
-            d->mn += (x - d->mn) >> 14;
-        if (x > d->mx)
-            d->mx += (x - d->mx) >> 3;
-        else
-            d->mx += (x - d->mx) >> 14;
+        /* Coarse level trackers: fast attack, slow release (~1 ms). In low-latency mode they are
+         * only read while levels_valid == 0 (which never resets there), so skip them after. */
+        if (!(d->low_latency && d->levels_valid)) {
+            if (x < d->mn)
+                d->mn += (x - d->mn) >> 3;
+            else
+                d->mn += (x - d->mn) >> 14;
+            if (x > d->mx)
+                d->mx += (x - d->mx) >> 3;
+            else
+                d->mx += (x - d->mx) >> 14;
+        }
 
         if (d->levels_valid) {
             thr = d->thr;
