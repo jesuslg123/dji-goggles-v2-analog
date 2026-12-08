@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -542,12 +543,85 @@ static int snap_decode_buf(const uint8_t *buf)
     return snap_rx.cvbs.locked ? (int)snap_rx.cvbs.lines_rendered : 0;
 }
 
+/* Continuous full-frame PAL/NTSC stream via /dev/analog_fm (kernel 7.68 Msps FM demod) */
+#define FM_DEV_PATH     "/dev/analog_fm"
+#define FM_BURST_MS     36u
+#define FM_BURST_SAMPS  (7680u * FM_BURST_MS)
+#define FM_BURST_BYTES  (FM_BURST_SAMPS * sizeof(int16_t))
+
+static int16_t g_fm_burst[FM_BURST_SAMPS];
+static cvbs_decoder_t g_fm_cvbs;
+static volatile int g_fm_field_presented;
+
+static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
+{
+    disp_ctx_t *dc = (disp_ctx_t *)user;
+    present_nv12(dc, luma, w, h);
+    g_fm_field_presented = 1;
+}
+
+static int fm_stream_loop(disp_ctx_t *dc)
+{
+    int fd = open(FM_DEV_PATH, O_RDONLY);
+    uint32_t frames = 0;
+
+    if (fd < 0)
+        return -1;
+
+    cvbs_decoder_init(&g_fm_cvbs, 7680000, CVBS_PAL, on_fm_field, dc);
+    cvbs_decoder_set_low_latency(&g_fm_cvbs, 1, NULL);
+    logf_("analog_view: /dev/analog_fm continuous full-frame stream started (36 ms burst)");
+
+    memset(g_fm_cvbs.frame, 0, sizeof(g_fm_cvbs.frame));
+    present_nv12(dc, g_fm_cvbs.frame, CVBS_OUT_WIDTH, g_fm_cvbs.active_lines * 2);
+
+    while (g_analog_active && access(STOP_PATH, F_OK) != 0) {
+        ssize_t got;
+        struct sched_param sp_rt = { .sched_priority = 50 };
+        struct sched_param sp_norm = { .sched_priority = 0 };
+
+        if (poll_channel_file(dc)) {
+            memset(g_fm_cvbs.frame, 0, sizeof(g_fm_cvbs.frame));
+            g_fm_cvbs.field = 0;
+            g_fm_cvbs.locked = 0;
+            present_nv12(dc, g_fm_cvbs.frame, CVBS_OUT_WIDTH, g_fm_cvbs.active_lines * 2);
+        }
+
+        /* Hold SCHED_FIFO only during the 36 ms kernel capture so ring tracking has zero drops */
+        sched_setscheduler(0, SCHED_FIFO, &sp_rt);
+        got = read(fd, g_fm_burst, FM_BURST_BYTES);
+        sched_setscheduler(0, SCHED_OTHER, &sp_norm);
+
+        if (got <= 0) {
+            usleep(5000);
+            continue;
+        }
+
+        /* Start each burst waiting for VSYNC so active lines always render cleanly top-to-bottom */
+        g_fm_cvbs.field = 0;
+        g_fm_field_presented = 0;
+        cvbs_decoder_process(&g_fm_cvbs, g_fm_burst, (int)(got / 2));
+
+        if (!g_fm_field_presented && g_fm_cvbs.locked)
+            present_nv12(dc, g_fm_cvbs.frame, CVBS_OUT_WIDTH, g_fm_cvbs.active_lines * 2);
+        frames++;
+    }
+
+    close(fd);
+    logf_("analog_view: /dev/analog_fm stream stopped after %u bursts (fields=%u)",
+          frames, g_fm_cvbs.fields);
+    return 0;
+}
+
 static void snap_loop(disp_ctx_t *dc)
 {
     snap_pipe_t pipe;
     pthread_t rth;
     int roll = 0, i, y;
     uint32_t strips = 0;
+
+    if (fm_stream_loop(dc) == 0)
+        return;
 
     memset(&pipe, 0, sizeof(pipe));
     pipe.fd = open("/dev/analog_iq", O_RDONLY);
