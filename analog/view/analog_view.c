@@ -210,6 +210,7 @@ static int poll_channel_file(disp_ctx_t *dc)
     struct stat st;
     FILE *f;
     char ch[16] = {0};
+    char off[16] = {0}; /* optional 2nd token: LO offset in MHz for analog_tune (default -2) */
     uint16_t mhz;
 
     if (stat(CHANNEL_PATH, &st) != 0 || st.st_mtime == dc->ch_mtime)
@@ -219,7 +220,7 @@ static int poll_channel_file(disp_ctx_t *dc)
     f = fopen(CHANNEL_PATH, "r");
     if (!f)
         return 0;
-    if (fscanf(f, "%15s", ch) != 1) {
+    if (fscanf(f, "%15s %15s", ch, off) < 1) {
         fclose(f);
         return 0;
     }
@@ -230,11 +231,15 @@ static int poll_channel_file(disp_ctx_t *dc)
         mhz = (uint16_t)atoi(ch);
     if (mhz >= 5270 && mhz <= 5924) {
         snprintf(dc->osd_text, sizeof(dc->osd_text), "ANALOG %s %uMHZ", ch, (unsigned)mhz);
-        logf_("analog_view: tuning channel %s (%u MHz)", ch, (unsigned)mhz);
+        logf_("analog_view: tuning channel %s (%u MHz) LO offset %s MHz", ch, (unsigned)mhz,
+              off[0] ? off : "default");
         if (access(TUNE_BIN, X_OK) == 0) {
             pid_t pid = fork();
             if (pid == 0) {
-                execl(TUNE_BIN, TUNE_BIN, ch, (char *)NULL);
+                if (off[0])
+                    execl(TUNE_BIN, TUNE_BIN, ch, "--offset", off, (char *)NULL);
+                else
+                    execl(TUNE_BIN, TUNE_BIN, ch, (char *)NULL);
                 _exit(127);
             } else if (pid > 0) {
                 waitpid(pid, NULL, 0);

@@ -10,6 +10,7 @@
 #define RING_MASK (RING_SIZE - 1)
 #define LOCK_EDGES 5      /* consecutive well-spaced hsyncs needed to lock */
 #define MAX_COAST 50
+#define NOISE_JUMP 9000
 #define NOISE_HOLD_LINES 2 /* lines treated as dropout after the last out-of-range sample */
 #define LEVEL_ALT_LINES 100 /* consistent out-of-range level measurements before adopting them */      /* lines without an edge before declaring lock lost */
 
@@ -577,14 +578,20 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
         /*
          * RF dropout detector: the goggles' radio periodically loses the signal for 30-50 ms (IQ
          * amplitude near zero), and the FM output then swings far beyond the sync tip, which real
-         * video never does. Treat that stretch (plus NOISE_HOLD_LINES after the last outlier)
+         * video never does (detected as sample-to-sample jumps). Treat that stretch (plus NOISE_HOLD_LINES after the last outlier)
          * exactly like a capture gap, so noise never moves the line/field phase or the picture.
          */
-        if (x != CVBS_GAP_SAMPLE && d->levels_valid &&
-            x < d->tip - ((d->blank - d->tip) >> 1)) {
-            d->noise_until = t + (uint32_t)(NOISE_HOLD_LINES * (d->line_nom_q8 >> 8));
-            d->noise_samples++;
+        if (x != CVBS_GAP_SAMPLE && d->prev_raw != CVBS_GAP_SAMPLE &&
+            iabs32(x - d->prev_raw) > NOISE_JUMP) {
+            /* Two jumps no video can make (sync edges are < ~7000/sample at 3.84 Msps) within
+             * 32 samples: FM noise. Offset-independent, unlike a level test. */
+            if ((uint32_t)(t - d->last_jump_t) < 32U) {
+                d->noise_until = t + (uint32_t)(NOISE_HOLD_LINES * (d->line_nom_q8 >> 8));
+                d->noise_samples++;
+            }
+            d->last_jump_t = t;
         }
+        d->prev_raw = (int16_t)x;
         if (x == CVBS_GAP_SAMPLE || (int32_t)(d->noise_until - t) > 0) {
             /* Stream gap filler (radio capture pause) or RF dropout: no slicing, no level tracking;
              * abandon any pulse in progress so the gap is never measured as a broad (VSYNC) pulse.

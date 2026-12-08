@@ -122,6 +122,8 @@ typedef struct {
     uint32_t vs_cand_q8;   /* last rejected VSYNC (re-phase candidate) */
     int vs_cand_ok;
     uint32_t noise_until;  /* RF dropout: treat samples before this time as a gap */
+    uint32_t last_jump_t;  /* time of the last implausible sample-to-sample jump */
+    int16_t prev_raw;      /* previous input sample, before gap/noise substitution */
     uint32_t noise_samples; /* out-of-range (below sync tip) samples seen */
     int len_k[2];          /* measured field length (lines) per parity, flywheel close point */
     uint32_t relocks;      /* re-locks to a shifted line phase (capture glitches) */
