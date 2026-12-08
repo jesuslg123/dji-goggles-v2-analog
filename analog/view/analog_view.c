@@ -135,7 +135,18 @@ static duss_disp_instance_t *g_disp;
 
 /* Menu-driven activation: 1 while user is inside the native "AV IN" menu entry */
 static volatile int g_analog_active = 0;
+static void *g_gui_lib;
 static void logf_(const char *fmt, ...);
+
+static void *gui_sym(const char *name)
+{
+    void *p = dlsym(RTLD_NEXT, name);
+    if (p)
+        return p;
+    if (!g_gui_lib)
+        g_gui_lib = dlopen("/system/lib/libtp1801_gui.so", RTLD_NOW);
+    return g_gui_lib ? dlsym(g_gui_lib, name) : NULL;
+}
 
 typedef void (*avin_void_fn)(void *);
 typedef void (*set_chnl_fn)(void *, int);
@@ -144,7 +155,7 @@ void _ZN15GlassAvInChnlUI8showImplEv(void *self)
 {
     static avin_void_fn real_fn = NULL;
     if (!real_fn)
-        real_fn = (avin_void_fn)dlsym(RTLD_NEXT, "_ZN15GlassAvInChnlUI8showImplEv");
+        real_fn = (avin_void_fn)gui_sym("_ZN15GlassAvInChnlUI8showImplEv");
     g_analog_active = 1;
     logf_("analog_view: menu AV-IN entered -> analog ON");
     if (real_fn)
@@ -155,7 +166,7 @@ void _ZN15GlassAvInChnlUI8hideImplEv(void *self)
 {
     static avin_void_fn real_fn = NULL;
     if (!real_fn)
-        real_fn = (avin_void_fn)dlsym(RTLD_NEXT, "_ZN15GlassAvInChnlUI8hideImplEv");
+        real_fn = (avin_void_fn)gui_sym("_ZN15GlassAvInChnlUI8hideImplEv");
     g_analog_active = 0;
     logf_("analog_view: menu AV-IN exited -> analog OFF");
     if (real_fn)
@@ -166,8 +177,8 @@ void _ZN23GlassVideoChnlUIManager19setNextVideoChannelE19GlassVideoChannelId(voi
 {
     static set_chnl_fn real_fn = NULL;
     if (!real_fn)
-        real_fn = (set_chnl_fn)dlsym(
-            RTLD_NEXT, "_ZN23GlassVideoChnlUIManager19setNextVideoChannelE19GlassVideoChannelId");
+        real_fn = (set_chnl_fn)gui_sym(
+            "_ZN23GlassVideoChnlUIManager19setNextVideoChannelE19GlassVideoChannelId");
     if (chnl == 4) {
         g_analog_active = 1;
         logf_("analog_view: video channel 4 (AV-IN) -> analog ON");
