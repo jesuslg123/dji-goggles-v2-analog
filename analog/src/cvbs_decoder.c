@@ -635,17 +635,17 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
         } else {
             d->ring[t & RING_MASK] = (int16_t)x;
             d->in_gap = 0;
-            /* Coarse level trackers: fast attack, slow release (~1 ms). In low-latency mode they are
-             * only read while levels_valid == 0 (which never resets there), so skip them after. */
+            /* Coarse level trackers: immune to 1-sample noise spikes (>>5 attack) while holding
+             * across a 64 us line and recovering in ~0.5 ms (>>11 release). */
             if (!(d->low_latency && d->levels_valid)) {
                 if (x < d->mn)
-                    d->mn += (x - d->mn) >> 3;
+                    d->mn += (x - d->mn) >> 5;
                 else
-                    d->mn += (x - d->mn) >> 14;
+                    d->mn += (x - d->mn) >> 11;
                 if (x > d->mx)
-                    d->mx += (x - d->mx) >> 3;
+                    d->mx += (x - d->mx) >> 5;
                 else
-                    d->mx += (x - d->mx) >> 14;
+                    d->mx += (x - d->mx) >> 11;
             }
 
             if (d->levels_valid) {

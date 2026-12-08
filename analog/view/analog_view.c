@@ -702,8 +702,19 @@ static void *present_thread(void *arg)
 
 static void fm_decoder_start(cvbs_standard_t std)
 {
+    int had_lv = g_fm_cvbs.levels_valid;
+    int32_t tip = g_fm_cvbs.tip, blank = g_fm_cvbs.blank;
+    int32_t thr = g_fm_cvbs.thr, hyst = g_fm_cvbs.hyst;
+
     cvbs_decoder_init(&g_fm_cvbs, (int32_t)FM_FS_HZ, std, on_fm_field, &g_ho);
     cvbs_decoder_set_low_latency(&g_fm_cvbs, 1, NULL);
+    if (had_lv) {
+        g_fm_cvbs.tip = tip;
+        g_fm_cvbs.blank = blank;
+        g_fm_cvbs.thr = thr;
+        g_fm_cvbs.hyst = hyst;
+        g_fm_cvbs.levels_valid = 1;
+    }
     g_fm_lines_at_field = 0;
 }
 
