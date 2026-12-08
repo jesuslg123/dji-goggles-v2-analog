@@ -132,6 +132,52 @@ static aquire_plane_fn real_aquire_plane;
 static duss_hal_obj_handle_t g_ion;
 static duss_disp_instance_t *g_disp;
 
+/* Menu-driven activation: 1 while user is inside the native "AV IN" menu entry */
+static volatile int g_analog_active = 0;
+static void logf_(const char *fmt, ...);
+
+typedef void (*avin_void_fn)(void *);
+typedef void (*set_chnl_fn)(void *, int);
+
+void _ZN15GlassAvInChnlUI8showImplEv(void *self)
+{
+    static avin_void_fn real_fn = NULL;
+    if (!real_fn)
+        real_fn = (avin_void_fn)dlsym(RTLD_NEXT, "_ZN15GlassAvInChnlUI8showImplEv");
+    g_analog_active = 1;
+    logf_("analog_view: menu AV-IN entered -> analog ON");
+    if (real_fn)
+        real_fn(self);
+}
+
+void _ZN15GlassAvInChnlUI8hideImplEv(void *self)
+{
+    static avin_void_fn real_fn = NULL;
+    if (!real_fn)
+        real_fn = (avin_void_fn)dlsym(RTLD_NEXT, "_ZN15GlassAvInChnlUI8hideImplEv");
+    g_analog_active = 0;
+    logf_("analog_view: menu AV-IN exited -> analog OFF");
+    if (real_fn)
+        real_fn(self);
+}
+
+void _ZN23GlassVideoChnlUIManager19setNextVideoChannelE19GlassVideoChannelId(void *self, int chnl)
+{
+    static set_chnl_fn real_fn = NULL;
+    if (!real_fn)
+        real_fn = (set_chnl_fn)dlsym(
+            RTLD_NEXT, "_ZN23GlassVideoChnlUIManager19setNextVideoChannelE19GlassVideoChannelId");
+    if (chnl == 4) {
+        g_analog_active = 1;
+        logf_("analog_view: video channel 4 (AV-IN) -> analog ON");
+    } else if (g_analog_active) {
+        g_analog_active = 0;
+        logf_("analog_view: video channel %d -> analog OFF", chnl);
+    }
+    if (real_fn)
+        real_fn(self, chnl);
+}
+
 typedef struct {
     duss_disp_instance_t *disp;
     duss_disp_plane_id_t plane;
@@ -395,7 +441,7 @@ static void mailbox_loop(const uint8_t *box, disp_ctx_t *dc)
     uint32_t seq = 0, frames = 0;
     int ms = 0;
 
-    while (access(STOP_PATH, F_OK) != 0) {
+    while (g_analog_active && access(STOP_PATH, F_OK) != 0) {
         if (fm_valid(box) && fm_read_latest(box, tmp, &seq)) {
             present_nv12(dc, tmp, FM_WIDTH, FM_HEIGHT);
             frames++;
@@ -425,7 +471,7 @@ static void vring_loop(void *ring_map, disp_ctx_t *dc)
     static int16_t vid[4096];
     int attached = 0, idle_polls = 0;
 
-    while (access(STOP_PATH, F_OK) != 0) {
+    while (g_analog_active && access(STOP_PATH, F_OK) != 0) {
         if (!attached) {
             if (vring_consumer_attach(&cons, ring_map) == 0 &&
                 cvbs_decoder_init(&g_vring_cvbs, (int32_t)cons.hdr->fs_hz, CVBS_NTSC,
@@ -524,7 +570,8 @@ static void snap_loop(disp_ctx_t *dc)
     }
 
     memset(snap_canvas, 0, sizeof(snap_canvas));
-    while (access(STOP_PATH, F_OK) != 0) {
+    present_nv12(dc, snap_canvas, YUV_W, YUV_H);
+    while (g_analog_active && access(STOP_PATH, F_OK) != 0) {
         int lines = 0, ok = 0;
         if (poll_channel_file(dc)) {
             /* Channel changed: clear stale strips and redraw Mini-OSD immediately */
@@ -560,6 +607,7 @@ static void snap_loop(disp_ctx_t *dc)
 /* ---- 5D joystick (/dev/input/event0) channel selector ---- */
 
 /* DJI Goggles V2 gpio_keys codes (verified via `getevent -p /dev/input/event0`) */
+#define V2_KEY_BACK  0xC8
 #define V2_KEY_UP    0xCA
 #define V2_KEY_DOWN  0xCB
 #define V2_KEY_LEFT  0xCC
@@ -601,25 +649,34 @@ static void *joystick_thread(void *arg)
         struct input_event ev;
         ssize_t r = read(fd, &ev, sizeof(ev));
         if (r == (ssize_t)sizeof(ev) && ev.type == EV_KEY && ev.value == 1) {
-            int changed = 0;
-            if (ev.code == V2_KEY_RIGHT) {
-                ch_idx = (ch_idx + 1) & 7;
-                changed = 1;
-            } else if (ev.code == V2_KEY_LEFT) {
-                ch_idx = (ch_idx + 7) & 7;
-                changed = 1;
-            } else if (ev.code == V2_KEY_UP) {
-                band_idx = (band_idx + 1) % (int)FPV_NUM_BANDS;
-                changed = 1;
-            } else if (ev.code == V2_KEY_DOWN) {
-                band_idx = (band_idx + (int)FPV_NUM_BANDS - 1) % (int)FPV_NUM_BANDS;
-                changed = 1;
+            if (!g_analog_active)
+                continue; /* ignore 5D joystick when analog mode is OFF */
+            if (ev.code == V2_KEY_BACK) {
+                g_analog_active = 0;
+                logf_("analog_view: Back button -> analog OFF");
+                continue;
             }
-            if (changed) {
-                FILE *f = fopen(CHANNEL_PATH, "w");
-                if (f) {
-                    fprintf(f, "%c%d\n", FPV_BANDS[band_idx].band, ch_idx + 1);
-                    fclose(f);
+            {
+                int changed = 0;
+                if (ev.code == V2_KEY_RIGHT) {
+                    ch_idx = (ch_idx + 1) & 7;
+                    changed = 1;
+                } else if (ev.code == V2_KEY_LEFT) {
+                    ch_idx = (ch_idx + 7) & 7;
+                    changed = 1;
+                } else if (ev.code == V2_KEY_UP) {
+                    band_idx = (band_idx + 1) % (int)FPV_NUM_BANDS;
+                    changed = 1;
+                } else if (ev.code == V2_KEY_DOWN) {
+                    band_idx = (band_idx + (int)FPV_NUM_BANDS - 1) % (int)FPV_NUM_BANDS;
+                    changed = 1;
+                }
+                if (changed) {
+                    FILE *f = fopen(CHANNEL_PATH, "w");
+                    if (f) {
+                        fprintf(f, "%c%d\n", FPV_BANDS[band_idx].band, ch_idx + 1);
+                        fclose(f);
+                    }
                 }
             }
         } else {
@@ -702,7 +759,7 @@ static void *view_thread(void *arg)
     alloc_bytes = (mode == MODE_NV12) ? NV12_BYTES : FB_BYTES;
 
     memset(&pb, 0, sizeof(pb));
-    pb.is_enable = 1;
+    pb.is_enable = 0; /* stay hidden until user opens AV-IN in the goggles menu */
     pb.blending_alg = 1;
     pb.order = 2;
     pb.hoffset = (mode == MODE_NV12) ? (FB_W - YUV_W) / 2 : 0;
@@ -762,14 +819,32 @@ static void *view_thread(void *arg)
         unlink(STOP_PATH);
         if (pthread_create(&joy_th, NULL, joystick_thread, NULL) == 0)
             pthread_detach(joy_th);
-        if (src == SRC_VRING)
-            vring_loop(src_map, &dc);
-        else if (src == SRC_MAILBOX)
-            mailbox_loop((const uint8_t *)src_map, &dc);
-        else if (src == SRC_SNAP)
-            snap_loop(&dc);
+        logf_("analog_view: standby (open AV-IN in goggles menu to start; Back to exit)");
+        while (access(STOP_PATH, F_OK) != 0) {
+            if (!g_analog_active) {
+                usleep(50000);
+                continue;
+            }
+            /* Entered AV-IN: enable plane, force tune to saved channel, run live loop */
+            pb.is_enable = 1;
+            set_blending(dc.disp, dc.plane, &pb);
+            dc.ch_mtime = 0;
+            poll_channel_file(&dc);
+            if (src == SRC_VRING)
+                vring_loop(src_map, &dc);
+            else if (src == SRC_MAILBOX)
+                mailbox_loop((const uint8_t *)src_map, &dc);
+            else if (src == SRC_SNAP)
+                snap_loop(&dc);
+            /* Exited AV-IN (Back button): hide plane cleanly, stay ready for next entry */
+            pb.is_enable = 0;
+            set_blending(dc.disp, dc.plane, &pb);
+            logf_("analog_view: plane hidden, back to standby");
+        }
         g_joy_stop = 1;
     } else {
+        pb.is_enable = 1;
+        set_blending(dc.disp, dc.plane, &pb);
         sleep(ANALOG_VIEW_SECONDS);
     }
 
