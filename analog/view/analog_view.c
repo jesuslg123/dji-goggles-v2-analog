@@ -133,62 +133,8 @@ static aquire_plane_fn real_aquire_plane;
 static duss_hal_obj_handle_t g_ion;
 static duss_disp_instance_t *g_disp;
 
-/* Menu-driven activation: 1 while user is inside the native "AV IN" menu entry */
+/* Activation flag: 1 while built-in analog mode is active (Center long-press >=1s; Back exits) */
 static volatile int g_analog_active = 0;
-static void *g_gui_lib;
-static void logf_(const char *fmt, ...);
-
-static void *gui_sym(const char *name)
-{
-    void *p = dlsym(RTLD_NEXT, name);
-    if (p)
-        return p;
-    if (!g_gui_lib)
-        g_gui_lib = dlopen("/system/lib/libtp1801_gui.so", RTLD_NOW);
-    return g_gui_lib ? dlsym(g_gui_lib, name) : NULL;
-}
-
-typedef void (*avin_void_fn)(void *);
-typedef void (*set_chnl_fn)(void *, int);
-
-void _ZN15GlassAvInChnlUI8showImplEv(void *self)
-{
-    static avin_void_fn real_fn = NULL;
-    if (!real_fn)
-        real_fn = (avin_void_fn)gui_sym("_ZN15GlassAvInChnlUI8showImplEv");
-    g_analog_active = 1;
-    logf_("analog_view: menu AV-IN entered -> analog ON");
-    if (real_fn)
-        real_fn(self);
-}
-
-void _ZN15GlassAvInChnlUI8hideImplEv(void *self)
-{
-    static avin_void_fn real_fn = NULL;
-    if (!real_fn)
-        real_fn = (avin_void_fn)gui_sym("_ZN15GlassAvInChnlUI8hideImplEv");
-    g_analog_active = 0;
-    logf_("analog_view: menu AV-IN exited -> analog OFF");
-    if (real_fn)
-        real_fn(self);
-}
-
-void _ZN23GlassVideoChnlUIManager19setNextVideoChannelE19GlassVideoChannelId(void *self, int chnl)
-{
-    static set_chnl_fn real_fn = NULL;
-    if (!real_fn)
-        real_fn = (set_chnl_fn)gui_sym(
-            "_ZN23GlassVideoChnlUIManager19setNextVideoChannelE19GlassVideoChannelId");
-    if (chnl == 4) {
-        g_analog_active = 1;
-        logf_("analog_view: video channel 4 (AV-IN) -> analog ON");
-    } else if (g_analog_active) {
-        g_analog_active = 0;
-        logf_("analog_view: video channel %d -> analog OFF", chnl);
-    }
-    if (real_fn)
-        real_fn(self, chnl);
-}
 
 typedef struct {
     duss_disp_instance_t *disp;
@@ -686,14 +632,17 @@ static void *joystick_thread(void *arg)
         if (r == (ssize_t)sizeof(ev) && ev.type == EV_KEY) {
             int64_t t = ev_ms(&ev);
             if (!g_analog_active) {
-                /* Standby: long-press Center (>=800ms) also enters analog mode as fallback */
+                /* Standby: ONLY a genuine long-press Center (>=1000ms) enters built-in analog mode */
                 if (ev.code == V2_KEY_CENTER) {
-                    if (ev.value == 1)
+                    if (ev.value == 1) {
                         cen_ms = t;
-                    else if (ev.value == 0 && cen_ms > 0 && (t - cen_ms) >= 800) {
-                        g_analog_active = 1;
-                        logf_("analog_view: Center long-press -> analog ON");
-                        cen_ms = 0;
+                    } else if (ev.value == 0) {
+                        if (cen_ms > 0 && (t - cen_ms) >= 1000) {
+                            g_analog_active = 1;
+                            logf_("analog_view: Center long-press (%lld ms) -> analog ON",
+                                  (long long)(t - cen_ms));
+                        }
+                        cen_ms = 0; /* always reset on release so short presses never trigger */
                     }
                 }
                 continue;
