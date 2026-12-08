@@ -90,7 +90,9 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     /* From one vsync to the next the line index reaches lines/2 - 1 or lines/2. */
     d->field_k_lo = s->lines_per_frame / 2 - 2;
     d->field_k_hi = s->lines_per_frame / 2 + 2;
-    d->len_k[0] = d->len_k[1] = d->field_k_hi - 2; /* nominal until measured */
+    /* Exact interlaced flywheel lengths: PAL 312+313=625 (cur_k 0..311, 0..312), NTSC 262+263=525. */
+    d->len_k[0] = s->lines_per_frame / 2 - 1;
+    d->len_k[1] = s->lines_per_frame / 2;
     d->field_q8 = (int32_t)((int64_t)d->line_nom_q8 * s->lines_per_frame / 2);
     d->height = s->height;
     d->white_num = s->white_num;
@@ -489,8 +491,9 @@ static void on_vsync(cvbs_decoder_t *d, uint32_t fall_q8)
             }
         }
         d->vs_cand_ok = 0;
-        /* Learn this parity's field length (VSYNC-to-VSYNC in lines) for the flywheel. */
-        if (d->field != 0 && valid_len && d->cur_k >= d->field_k_lo - 2)
+        /* Keep nominal interlaced flywheel length (312+313=625 PAL, 262+263=525 NTSC) so missed
+         * VSYNCs never drift vertically even across several consecutive dropouts. */
+        if (d->field != 0 && valid_len && d->cur_k >= d->field_k_lo + 1 && d->cur_k <= d->field_k_hi - 1)
             d->len_k[d->field - 1] = d->cur_k;
         if (d->prev_field != 0)
             d->progressive = (d->prev_field == field) ? 1 : 0;
