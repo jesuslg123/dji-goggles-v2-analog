@@ -29,13 +29,16 @@
 static void usage(const char *prog) {
     fprintf(stderr,
             "Usage:\n"
-            "  %s <channel|MHz> [--offset <MHz>] [--dry-run] [--dev <path>]\n"
+            "  %s <channel|MHz> [--offset <MHz>] [--bw <id>] [--dry-run] [--dev <path>]\n"
             "  %s --list\n"
             "\n"
             "Examples:\n"
             "  %s R1                  # VTX at 5658 MHz -> LO 5656 MHz (default -2 MHz offset)\n"
             "  %s F1 --offset 0       # VTX at 5740 MHz -> LO 5740 MHz (exact)\n"
             "  %s 5740 --dry-run      # Print command/packet without sending\n"
+            "\n"
+            "--bw <id>: also send HDVT_SDR_CFG_ID_BANDWIDTH (TLV tag 4) = id in the same packet, before FREQ\n"
+            "           (experimental: asks the radio for a narrower downlink bandwidth / lower IQ rate).\n"
             "\n"
             "Safe RX-only mode: always sends SILENT_IND=1 (TX off). Valid LO range: %u..%u MHz.\n",
             prog, prog, prog, prog, prog, DMI_RF_MIN_MHZ, DMI_RF_MAX_MHZ);
@@ -125,6 +128,7 @@ int main(int argc, char **argv) {
     const char *dev_path = NULL;
     int offset_mhz = 0; /* 0 MHz (zero-IF): keeps bright white AND sync tip wrap-free inside +-7.68 MHz */
     int dry_run = 0;
+    int bw_id = -1;
     int i;
     uint16_t vtx_mhz = 0;
     int lo_mhz_signed;
@@ -157,6 +161,11 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--offset") == 0 && i + 1 < argc) {
             if (parse_int(argv[++i], &offset_mhz) != 0 || offset_mhz < -20 || offset_mhz > 20) {
                 fprintf(stderr, "error: invalid --offset (expected integer in -20..20 MHz)\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--bw") == 0 && i + 1 < argc) {
+            if (parse_int(argv[++i], &bw_id) != 0 || bw_id < 0 || bw_id > 7) {
+                fprintf(stderr, "error: invalid --bw (expected 0..7)\n");
                 return 2;
             }
         } else if (strcmp(argv[i], "--dev") == 0 && i + 1 < argc) {
@@ -212,7 +221,7 @@ int main(int argc, char **argv) {
         printf(" %02X", pkt[i]);
     printf("\n");
 
-    if (dry_run) {
+    if (dry_run && bw_id < 0) {
         printf("dry-run: not sending\n");
         return 0;
     }
@@ -230,6 +239,26 @@ int main(int argc, char **argv) {
         }
         close(fd);
         printf("ok: sent SET_VT_CONFIG_INFO to %s\n", dev_path);
+        return 0;
+    }
+
+    if (bw_id >= 0) {
+        /* MODE, SILENT_IND=1, BANDWIDTH, FREQ: bandwidth goes in before the frequency it applies to */
+        uint8_t tlv[12];
+        memcpy(tlv, pkt + DMI_CMD_HEADER_BYTES, 6);
+        tlv[6] = DMI_VT_TAG_BANDWIDTH;
+        tlv[7] = (uint8_t)bw_id;
+        tlv[8] = 0x00u;
+        memcpy(tlv + 9, pkt + DMI_CMD_HEADER_BYTES + 6, 3);
+        printf("TLV with bandwidth id %d:", bw_id);
+        for (i = 0; i < 12; i++)
+            printf(" %02X", tlv[i]);
+        printf("\n");
+        if (dry_run)
+            return 0;
+        if (send_tlv_via_mb_ctrl(tlv, sizeof(tlv)) != 0)
+            return 1;
+        printf("ok: tuned LO=%u MHz (nf=%u) bandwidth id %d via dji_mb_ctrl (SILENT_IND=1)\n", lo_mhz, nf, bw_id);
         return 0;
     }
 

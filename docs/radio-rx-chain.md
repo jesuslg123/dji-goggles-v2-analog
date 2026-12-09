@@ -85,7 +85,7 @@ El X1643 no está en el camino de los datos. Coordina y temporiza todo lo anteri
 - **[C]** El AGC está en el X1643: `agc can't get fine` (0xac5cc), `agc index out of range.` (0xad018), `DEBUG MGAP AGC` (0xae068).
 - **[I]** Es un lazo por software con una tabla de ganancias indexada y una fase gruesa y otra fina ("can't get fine").
 - **[I]** Usa huecos de medida (MGAP) para medir. No es compatible con LBT a la vez: `Cannot support LBT and MGAP in the same time!` (0xae4b0).
-- **[S]** La tabla de ganancias está en `RFNV` o en los datos del X1643. Sin localizar.
+- **[C] (2026‑12‑09)** Tablas de ganancia del AGC localizadas en la sección `.data` DDR de `cp_X164a.bin`: **`0x11610C74`** (2,4 GHz, ≥ 58 entradas × 8 B) y **`0x11610E4C`** (5,8 GHz, ≥ 58 entradas × 8 B), formato `int16[4] = {gain_dB (-46..+27), lna_idx (0..3), tia_idx (0..2), pga_idx}`, más tabla auxiliar en **`0x11611060`** (stride 6 B). Residen en DDR protegida por `f0480000.tzasc`. `cp_RFNVa.bin` (`0x0000..0x5FFF`) usa tablas firmadas `int8` con centinela `0x9c` (`-100`, entrada deshabilitada), idénticas a `pwr.bin` de Sparrow2 (Goggles 3).
 
 ### 2.4 Temporización (trama y TPU)
 
@@ -302,11 +302,31 @@ Herramienta: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 
 | Esto coincide con lo medido en hardware: los registros RF alternan 5745 y 5839 MHz mientras la radio busca | [C] | sección 6.4 |
 | En la estructura global `0x10C6E398`: **`+14` = nf (u16)** y **`+12` = código de ancho de banda (u8)**. Escritores: inicialización en `0x10039454` (`+14 = ctx+0x98`), el manejador de `0x1004f6c0` (copia la frecuencia de un mensaje a `+14` y directamente a `ctx+0x7c`) y un parser TLV en `0x100511c8` (frecuencia u16 validada con `0x10065100`, que devuelve 0xFF si no está permitida; elemento de tipo 4 = ancho de banda < 3) | [C] instrucciones / [I] significado | |
 | El mensaje TLV es la configuración de canal que manda Linux al elegir canal (el camino que usó el mod low‑band) | [S] | |
+| **(2026‑12‑08)** Parser TLV de `SET_VT_CONFIG_INFO` = `0x10050ff0` (llamado desde `0x100530f0`). Etiqueta 4: valor `< 3` se guarda en `global+12` y marca "ancho de banda cambiado"; valor `≥ 3` marca error y **descarta el mensaje entero** | [C] | `0x10051288–0x100512f4`, salida en `0x100517bc` |
+| El ancho de banda pedido solo se aplica si `ctx[1] == 0` (unidad de aire): rama `0x100519c4` → código vía `0x100375dc`/`0x100361cc` (1→5, 2→4, 3→3, 4→2 = 40/20/10/5 MHz) → `ctx+0x7e` → orden de sintonía tipo 10 (`0x10038950`) | [C] instrucciones | |
+| En las gafas (`ctx[1] != 0`) la rama de `SILENT_IND` llama a `0x10050c80` → `0x10041114`, que manda a L1 un mensaje **tipo 9 sin campo de ancho de banda** (solo `nf | 0xB0000000`). L1 conserva el ancho de banda de la última orden tipo 10, la del salto de búsqueda (código 2 → `bw 4`, 20 MHz) | [C] instrucciones / [I] que L1 lo conserva | explica `rate 30720 kHz, bw 4` fijo en las pruebas de `analog_tune --bw` |
+| La lista de búsqueda usa código 3 (10 MHz) solo en la otra banda (`0x10036198() != 1`); en 5,8 GHz siempre código 2 | [C] | `0x10038548` |
+| Conclusión: **no hay orden desde Linux que ponga las gafas a 10 MHz / 15,36 Msps**. Solo quedaría escribir la RAM del R7 (`DATA_WRITE_REQ`) en `ctx+0x7e` o en la lista `ctx+0x148`, pero `ctx` es una estructura grande (> 3 MB) pasada por pila, sin dirección estática conocida, y la RAM del R7 no se puede leer en vivo | [C] / [I] | |
 | Con un canal manual elegido y sin Vista, la radio deja de saltar 5745/5839 y se queda en ese canal | — | no comprobable: las gafas no dejan elegir canal sin la unidad de aire enlazada |
 | Al perder el enlace, la radio abandona el canal en ≤ 3 s y vuelve a saltar 5839/5745 | [C] | bucle de volcados, `analog/probe/README.md` |
 | La Vista, al perder el enlace, transmite en 5839 MHz (una de las frecuencias fijas de búsqueda) para reencontrar las gafas | [I] | señal tipo DJI fuerte en 5839 con la Vista encendida tras perder el enlace por interferencia |
 
 **Aviso [C]:** leer por `/dev/fmem` la dirección física `0x10420000` (donde se suponía cargado el código del R7) **reinicia las gafas** al instante (2026‑11‑29: uptime a 9 s, el fichero de salida ni llegó a crearse). Probablemente la zona está protegida por hardware. No leer direcciones fuera de las regiones que vuelca `sdrs_log` (sección 6.3), que sí son seguras. La RAM del R7 (`0x10C6xxxx`) queda sin poder leerse en vivo por este camino.
+
+### 6.5.1 Búsqueda del AGC en el código del X1643 (2026‑12‑08)
+
+| Hecho | Certeza | Evidencia |
+|---|---|---|
+| `cp_X164a.bin` desempaquetado en segmentos: código PTCM `0x0..0x2FF80`, código DDR `0x11400000..0x11426D00`, datos DTCM `0x1A00..0xE2C0`, datos DDR `0x11604E40..`, SRAM `0xFAC62000` | [C] | cabeceras de 32 bytes (§6.3) |
+| Cadenas del AGC en datos DDR: `agc can't get fine` `0x1164E42C`, `agc index out of range.` `0x1164EE58`, `DEBUG MGAP AGC` `0x1164FE88`. Ninguna dirección aparece tal cual en el código ni en tablas de punteros: el CEVA codifica los inmediatos repartidos por los bits de la instrucción | [C] búsqueda / [I] causa | |
+| El bloque de estado del AGC (`0xF8004220..0x42A0`) es `.bss` (ceros en la imagen); no hay parámetros iniciales del AGC junto a él | [C] | comparación imagen ↔ volcado vivo |
+| El valor de 16 bits `0x4238` aparece 6 veces en `0x1141C601..0x1141C78D` (código DDR): candidato a la rutina del AGC. Sin confirmar: con instrucciones de longitud variable, las coincidencias pueden ser casuales | [S] | |
+| Intento de deducir la codificación desde el binario: palabras de 16 bits; `0x3CA0` es casi seguro NOP (palabra más frecuente, en tiradas de 1–4); la secuencia `5880 5820` seguida de NOP aparece 323 veces en el código DDR cada 26–60 bytes, candidata a retorno de función (~600 funciones) | [I] estadística | |
+| Ni direcciones absolutas (`0x114xxxxx`, cadenas `0x1164xxxx`) ni direcciones de funciones aparecen como campos de 16/32 bits legibles: los inmediatos van repartidos por bits. Sin el manual del ISA o el ensamblador de CEVA no se ha podido identificar la instrucción de llamada | [C] búsqueda | |
+| No hay desensamblador público (Ghidra, IDA, binutils) para CEVA‑X1643; leer la rutina exige deducir antes la codificación de instrucciones | [C] búsqueda web | |
+| **(2026‑12‑09)** Tablas de ganancia AGC localizadas en `cp_X164a.bin`: `0x11610C74` (2,4 GHz) y **`0x11610E4C`** (5,8 GHz), entradas `int16[4] = {gain_dB, lna_idx, tia_idx, pga_idx}` + `0x11611060` (stride 6 B) | [C] binario | ver [referencias-goggles3-opendji-visor.md](referencias-goggles3-opendji-visor.md) §3.1 |
+| **(2026‑12‑09)** Descriptor vivo de captura IQ en DTCM Non‑Secure del X1643 **`0xF800E4C0`** (espejado en `+0x1820/+0x1840/+0xC0C4`): `{start_ptr, end_ptr = 0xFADD0780, nf, gain[0..1]}`, con `start_ptr` rotando `0xFAD76780 → 0xFAD94780 → 0xFADB2780` cada `1,000 ms`; potencias IQ por antena en `0xF8004238..0x425C`, ganancias `g[0..3]` en `0xF8004268..0x4270` e índices/punteros NVRAM (`0x0B52B118/0x0B52B1D0`) en `0xF8009F10..0x9F2C` | [C] 314 volcados hardware | `analog/probe/captures/` |
+| **(2026‑12‑09)** Los 3 estados reales del AGC en `SILENT_IND=1` (`RMS ≈ 4218`, `114,3` y `8,74`) contienen vídeo FM coherente + *colorburst* NTSC de 40 IRE completo; no hace falta parchear el AGC en el X1643 | [C] capturas `slot_A/B/C.iq` | [referencias-goggles3-opendji-visor.md](referencias-goggles3-opendji-visor.md) §3.2 |
 
 ## 6.6 Modos de prueba (AMT, fábrica) y caminos hacia Linux (2026‑12‑02)
 
@@ -377,8 +397,8 @@ Detalle en `analog/README.md`.
 ## 8. Pendiente
 
 - [ ] Desensamblar `dji_hlc_x1643_intf.c` (R7, ARM) para obtener el formato de los mensajes R7 → X1643 (frecuencia, ancho de banda, MCS).
-- [ ] Localizar la tabla de AGC (X1643 o `RFNV`).
-- [ ] Interpretar `PHYS` y `RFNV`.
+- [x] Localizar la tabla de AGC (`cp_X164a.bin` `0x11610C74` / `0x11610E4C`, §2.3 y §6.5.1).
+- [x] Interpretar estructura base de `RFNV` (tablas `int8` con centinela `0x9c = -100`, §2.3).
 - [ ] Identificar el transceptor RF.
 - [ ] Confirmar si el decodificador RX también está en el BRP.
 - [ ] Repetir con las imágenes O3 (`d`) y FPV (sin letra).

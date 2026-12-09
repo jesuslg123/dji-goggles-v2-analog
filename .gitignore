@@ -14,3 +14,6 @@ analog/probe/captures/p2_*/
 analog/probe/captures/phase1_*/
 analog/probe/captures/phase2_*/
 analog/probe/captures/*.tgz
+
+# Third-party reference repositories audited locally
+refs/

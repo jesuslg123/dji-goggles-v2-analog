@@ -387,6 +387,115 @@ static void test_phase3_fpv_modes(void)
           "cleanly re-locked after dropout (total fields %d)", cap.count);
 }
 
+static void test_pal_ntsc_colorbars(void)
+{
+    /* 75% EBU/SMPTE bars: White, Yellow, Cyan, Green, Magenta, Red, Blue, Black */
+    static const double bars[8][3] = {
+        {0.75, 0.75, 0.75}, {0.75, 0.75, 0.00}, {0.00, 0.75, 0.75}, {0.00, 0.75, 0.00},
+        {0.75, 0.00, 0.75}, {0.75, 0.00, 0.00}, {0.00, 0.00, 0.75}, {0.00, 0.00, 0.00},
+    };
+    int mode;
+
+    for (mode = 0; mode < 2; mode++) {
+        int is_ntsc = (mode == 0);
+        const int32_t fs = 10240000;
+        const double fsc_nom = is_ntsc ? 3579545.45 : 4433618.75;
+        const double fsc_tx = fsc_nom * (is_ntsc ? 1.00006 : 0.99995); /* +60 / -50 ppm VTX crystal drift */
+        const double line_us = is_ntsc ? 63.5556 : 64.0;
+        const int total_lines = is_ntsc ? 525 : 625;
+        const double sync_v = -8000.0, blank_v = 0.0;
+        const double white_v = is_ntsc ? 20000.0 : 18666.7; /* 100/40 IRE NTSC, 700/300 mV PAL */
+        static cvbs_decoder_t dec;
+        static int16_t chunk[2048];
+        int ci = 0;
+        long total_samps = (long)(fs * (is_ntsc ? 0.11 : 0.13)), s;
+
+        printf("pipeline: %s_colorbars_10m24 (%s NV12 color + crystal drift)\n",
+               is_ntsc ? "ntsc" : "pal", is_ntsc ? "3.58 MHz" : "4.43 MHz swinging burst");
+        cvbs_decoder_init(&dec, fs, is_ntsc ? CVBS_NTSC : CVBS_PAL, NULL, NULL);
+        cvbs_decoder_set_low_latency(&dec, 1, NULL);
+
+        for (s = 0; s < total_samps; s++) {
+            double t = (double)s / (double)fs;
+            double total_line_f = t * 1e6 / line_us;
+            long line_idx = (long)total_line_f;
+            double us = (total_line_f - (double)line_idx) * line_us;
+            int l_in_frame = (int)(line_idx % total_lines);
+            int half_lines = is_ntsc ? 262 : 312;
+            int l_in_field = l_in_frame % half_lines;
+            double v = blank_v;
+            double w = 2.0 * M_PI * fsc_tx * t + 0.7;
+
+            if (l_in_field < 3) {
+                /* Broad VSYNC pulses */
+                v = (us < line_us * 0.85) ? sync_v : blank_v;
+            } else {
+                if (us < 4.7) {
+                    v = sync_v;
+                } else if (us >= 5.3 && us < 7.8 && l_in_field >= 8) {
+                    double amp = 0.20 * (white_v - blank_v);
+                    if (is_ntsc) {
+                        v = blank_v - amp * sin(w);
+                    } else {
+                        double vs = (line_idx & 1) ? -1.0 : 1.0;
+                        v = blank_v + amp * (-sin(w) + vs * cos(w)) * 0.70710678;
+                    }
+                } else if (us >= (is_ntsc ? 9.8 : 10.5) && us < (is_ntsc ? 62.0 : 62.5) &&
+                           l_in_field >= 20) {
+                    double u_pos = (us - (is_ntsc ? 9.8 : 10.5)) / 52.0;
+                    int bi = (int)(u_pos * 8.0);
+                    double R, G, B, Yn, Un, Vn, vs;
+                    if (bi < 0) bi = 0; else if (bi > 7) bi = 7;
+                    R = bars[bi][0]; G = bars[bi][1]; B = bars[bi][2];
+                    Yn = 0.299 * R + 0.587 * G + 0.114 * B;
+                    Un = 0.492111 * (B - Yn);
+                    Vn = 0.877283 * (R - Yn);
+                    vs = (!is_ntsc && (line_idx & 1)) ? -1.0 : 1.0;
+                    v = blank_v + (white_v - blank_v) * (Yn + Un * sin(w) + vs * Vn * cos(w));
+                }
+            }
+            if (v < -32000.0) v = -32000.0;
+            if (v > 32000.0) v = 32000.0;
+            chunk[ci++] = (int16_t)lrint(v);
+            if (ci == 2048) {
+                cvbs_decoder_process(&dec, chunk, ci);
+                ci = 0;
+            }
+        }
+        if (ci > 0)
+            cvbs_decoder_process(&dec, chunk, ci);
+
+        CHECK(dec.locked == 1 && dec.color_locked == 1 && dec.color_lines > 200,
+              "%s color_locked=%d color_lines=%u fields=%u",
+              is_ntsc ? "NTSC" : "PAL", dec.color_locked, dec.color_lines, dec.fields);
+        {
+            int uv_row = dec.height / 4; /* mid-screen UV row */
+            const uint8_t *uv = &dec.frame_uv[(size_t)uv_row * CVBS_OUT_WIDTH];
+            int bi, ok_bars = 0, max_err = 0;
+            for (bi = 0; bi < 8; bi++) {
+                int cx = (bi * (CVBS_OUT_WIDTH / 2)) / 8 + (CVBS_OUT_WIDTH / 32);
+                int dcb = (int)uv[2 * cx] - 128;
+                int dcr = (int)uv[2 * cx + 1] - 128;
+                double R = bars[bi][0], G = bars[bi][1], B = bars[bi][2];
+                double Yn = 0.299 * R + 0.587 * G + 0.114 * B;
+                int exp_cb = (int)lrint(257.0 * 0.492111 * (B - Yn));
+                int exp_cr = (int)lrint(182.0 * 0.877283 * (R - Yn));
+                int e = abs(dcb - exp_cb) > abs(dcr - exp_cr) ? abs(dcb - exp_cb) : abs(dcr - exp_cr);
+                if (e > max_err)
+                    max_err = e;
+                if (e <= 12)
+                    ok_bars++;
+            }
+            CHECK(ok_bars == 8,
+                  "%s all 8 NV12 bars accurate (%d/8, max_err=%d: Yel=%+d/%+d Red=%+d/%+d Blu=%+d/%+d)",
+                  is_ntsc ? "NTSC" : "PAL", ok_bars, max_err,
+                  (int)uv[2 * (1 * 45 + 22)] - 128, (int)uv[2 * (1 * 45 + 22) + 1] - 128,
+                  (int)uv[2 * (5 * 45 + 22)] - 128, (int)uv[2 * (5 * 45 + 22) + 1] - 128,
+                  (int)uv[2 * (6 * 45 + 22)] - 128, (int)uv[2 * (6 * 45 + 22) + 1] - 128);
+        }
+    }
+}
+
 int main(void)
 {
     if (getenv("BANDSWEEP"))
@@ -405,6 +514,7 @@ int main(void)
     run_pipeline("ntsc_clean", 40, 300e3, 0, 0, 1, 0.2, 28, 1, 1);
     run_pipeline("ntsc_noisy", 15, 300e3, 0, 0, 1, 0.2, 20, 1, 1);
     test_phase3_fpv_modes();
+    test_pal_ntsc_colorbars();
     printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;
 }

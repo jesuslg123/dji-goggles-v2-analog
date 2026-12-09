@@ -12,6 +12,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "analog_neon.h"
+
 /* Kernel ABI exports (verified in /proc/kallsyms on 4.9.130-rt125-647248-g7084ccf23c3c) */
 extern void *ioremap_cache(unsigned long phys_addr, size_t size);
 extern void iounmap(volatile void *addr);
@@ -21,6 +23,8 @@ extern unsigned long long sched_clock(void);
 extern int misc_register(void *misc);
 extern void misc_deregister(void *misc);
 extern int printk(const char *fmt, ...);
+extern void kernel_neon_begin(void);
+extern void kernel_neon_end(void);
 
 /*
  * Hardware IQ ring geometry (verified via ring_period on DJI Goggles V2):
@@ -36,11 +40,10 @@ extern int printk(const char *fmt, ...);
 #define IQ_DATA_BYTES  (IQ_SLOT_BYTES * IQ_NUM_SLOTS) /* 368,640 B = 0x5A000 B */
 
 /*
- * FM output rate: 30.72 Msps / FM_DECIM. 6 -> 5.12 Msps (5,120 samples / 10,240 B per 1 ms slot),
- * giving ~270 active samples/line (+33% sharper than 3.84 Msps) while staying comfortably inside
- * the single Cortex-A7 core budget (0 overruns, 0 skipped).
+ * FM output rate: 30.72 Msps / FM_DECIM (analog_neon.h). 3 -> 10.24 Msps (10,240 samples / 20,480 B per
+ * 1 ms slot): Nyquist 5.12 MHz, so both NTSC (3.58 MHz) and PAL (4.43 MHz) colour subcarriers are
+ * represented without aliasing into luma, ~540 active samples per line.
  */
-#define FM_DECIM        6U
 #define FM_SLOT_SAMPLES (30720U / FM_DECIM)
 #define FM_SLOT_BYTES   (FM_SLOT_SAMPLES * sizeof(int16_t))
 
@@ -121,108 +124,16 @@ static inline void slot_head_snapshot(uint8_t *slot_ptr, uint32_t saved[8])
         saved[i] = p[i];
 }
 
-/*
- * Amplitude-invariant fast atan2 in Q14 ([-16384, +16384] == [-pi, +pi]).
- * Uses Cortex-A7 hardware SDIV (1 division per output FM sample) and is
- * 100% immune to baseband AGC gain steps across 1 ms subframes.
- */
-static inline int16_t fast_atan2_q14(int32_t y, int32_t x)
-{
-    int32_t ax = x < 0 ? -x : x;
-    int32_t ay = y < 0 ? -y : y;
-    uint32_t mag = (uint32_t)ax + (uint32_t)ay;
-
-    if (mag == 0U)
-        return 0;
-    if (mag > 65535U) {
-        int sh = 16 - __builtin_clz(mag);
-        if (sh > 0) {
-            x >>= sh;
-            y >>= sh;
-            ax >>= sh;
-            ay >>= sh;
-            mag = (uint32_t)ax + (uint32_t)ay;
-        }
-    }
-    if (x >= 0) {
-        return (int16_t)((y << 13) / (int32_t)(mag + 1U));
-    } else {
-        int32_t q = 8192 + ((ax << 13) / (int32_t)(mag + 1U));
-        return (int16_t)(y >= 0 ? q : -q);
-    }
-}
-
-static uint32_t g_mag_ref;     /* slow-decaying carrier power reference for IQ squelch */
-static uint32_t g_sq_hold;     /* edge-blanking holdover samples after LNA dropout */
-static uint32_t g_st_squelch;  /* samples masked to CVBS_GAP_SAMPLE due to RF dropout */
+static uint32_t g_st_squelch; /* samples the NEON demod marked as dead carrier */
 
 /*
- * ARMv7 SIMD 30.72 Msps IQ -> int16 FM baseband at 30.72 / FM_DECIM Msps:
- *   - SHADD16 averages IQ pairs -> 15.36 Msps complex (2-sample boxcar LPF)
- *   - SMUAD(prev, cur)  = Re(cur * conj(prev)), SMUSDX(prev, cur) = Im(cur * conj(prev))
- *   - The FM_DECIM/2 phase-difference vectors of one output sample are summed coherently.
- *   - Hardware IQ-power squelch: when |xs|+|ys| collapses (X1643 LNA dropout, IQ RMS 2..6),
- *     emits CVBS_GAP_SAMPLE (-32768) directly at the source before atan2 can generate FM clicks.
+ * X1643 AGC: with a strong nearby VTX the front end cycles through three ~30 dB gain steps
+ * (IQ RMS ~4000 (12-bit clipping) / ~120 / ~8). Measured with grab_3states on a live AIR65 on R1:
+ * all three steps carry the same video (line autocorrelation 0.63..0.77), so the old absolute
+ * IQ-power squelch (128..512) blanked ~25-40 % of the video for nothing. The conj-product
+ * discriminator is amplitude-invariant; the only squelch left is for genuinely dead IQ.
  */
-static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *prev_z_io)
-{
-    uint32_t prev = *prev_z_io;
-    uint32_t k, j;
-    uint32_t slot_peak = 0;
-    uint32_t slot_sq = 0;
-    uint32_t sq_thr = 0;
-    uint32_t hold = g_sq_hold;
-
-    /* Decay carrier reference (~350 ms half-life) so empty channels still show snow */
-    g_mag_ref -= (g_mag_ref >> 9);
-    if (g_mag_ref >= 4096U) {
-        sq_thr = g_mag_ref >> 11;
-        if (sq_thr < 128U)
-            sq_thr = 128U;
-        else if (sq_thr > 512U)
-            sq_thr = 512U;
-    }
-
-    for (k = 0; k < FM_SLOT_SAMPLES; k++) {
-        const uint32_t *s = iq32 + k * FM_DECIM;
-        int32_t xs = 0, ys = 0;
-        uint32_t mag;
-
-        for (j = 0; j < FM_DECIM; j += 2) {
-            uint32_t z;
-            int32_t x, y;
-            __asm__("shadd16 %0, %1, %2" : "=r"(z) : "r"(s[j]), "r"(s[j + 1]));
-            __asm__("smuad   %0, %1, %2" : "=r"(x) : "r"(prev), "r"(z));
-            __asm__("smusdx  %0, %1, %2" : "=r"(y) : "r"(prev), "r"(z));
-            xs += x >> 2; /* 3 terms (FM_DECIM 6): >> 2 keeps the sum within int32 */
-            ys += y >> 2;
-            prev = z;
-        }
-
-        mag = (uint32_t)(xs < 0 ? -xs : xs) + (uint32_t)(ys < 0 ? -ys : ys);
-        if (mag > slot_peak)
-            slot_peak = mag;
-
-        if (sq_thr && mag < sq_thr) {
-            out[k] = (int16_t)-32768; /* CVBS_GAP_SAMPLE: only true dead-LNA dropouts */
-            hold = 4U;
-            slot_sq++;
-        } else if (hold) {
-            out[k] = (int16_t)-32768;
-            hold--;
-            slot_sq++;
-        } else {
-            out[k] = fast_atan2_q14(ys, xs);
-        }
-    }
-
-    g_st_squelch += slot_sq;
-
-    if (slot_peak > g_mag_ref)
-        g_mag_ref = slot_peak;
-    g_sq_hold = hold;
-    *prev_z_io = prev;
-}
+#define FM_NEON_PIECES 4U /* kernel_neon_begin() sections per slot: bounds preempt-off time */
 
 /*
  * /dev/analog_iq read(): reads fresh raw IQ bytes from [0xFAD76780 + off, +count].
@@ -270,16 +181,18 @@ static long analog_iq_read(void *filp, char *user_buf, size_t count, long long *
  * The producer sleeps with usleep_range() between slot edges (it only polls ~150 us around each
  * 1 ms edge) and idles completely when nobody has read for FM_IDLE_NS.
  */
-#define FM_RING_SLOTS   64U                      /* 64 ms of FM int16 (655,360 B at 5.12 Msps) */
+#define FM_RING_SLOTS   128U                     /* 128 ms of FM int16 */
 #define FM_RING_MASK    (FM_RING_SLOTS - 1U)
-#define FM_POS_SHIFT    14                       /* f_pos = ((seq + 1) << 14) | byte-in-slot */
+#define FM_POS_SHIFT    15                       /* f_pos = ((seq + 1) << 15) | byte-in-slot (slot <= 32 KiB) */
 #define FM_THREAD_PRIO  70                       /* above irq threads (50), below watchdog (99) */
 #define FM_IDLE_NS      300000000ULL             /* stop following the DMA 300 ms after last read */
 #define FM_EDGE_LEAD_NS 850000U                  /* sleep until ~150 us before the next edge */
 #define FM_GAP_NS       18000000ULL              /* no edge for 18 ms -> resync (keeps 6-15 ms pauses continuous) */
 #define FM_PAUSE_WAKE_NS 3850000U                /* radio pause: edge resumes ~4 ms after the last */
 #define FM_MAX_FILL_SLOTS 16U                    /* fill up to 16 ms of radio pause with gap samples */
-#define FM_PAUSE_TAIL_BLANK 1024U                /* last 200 us of pre-pause slot holds 3 ms-old stale IQ */
+#define FM_PAUSE_MIN_NS  2600000U                /* edge >= 2.6 ms after the last one: real radio pause */
+#define FM_GRID_SLACK_NS 100000U                 /* clock-skew slack when flooring dt to whole slots */
+#define FM_PAUSE_TAIL_BLANK (FM_SLOT_SAMPLES / 5U) /* last 200 us of the pre-pause slot hold 3 ms-old stale IQ */
 #define FM_GAP_FILL     0x80008000U              /* two CVBS_GAP_SAMPLE (-32768) int16 values */
 #define SCHED_FIFO      1
 
@@ -341,17 +254,26 @@ static int fm_sync_edge(uint8_t *slot_ptr[IQ_NUM_SLOTS], uint32_t saved[IQ_NUM_S
     return -1;
 }
 
-static void fm_publish_slot(const uint8_t *src, uint32_t *prev_z, int prev_valid, uint32_t tail_blank)
+static void fm_publish_slot(const uint8_t *src, struct fm_neon_state *st, int prev_valid, uint32_t tail_blank)
 {
     int16_t *dst = g_fm_ring[g_fm_wr_seq & FM_RING_MASK];
 
     v7_flush_kern_dcache_area((void *)src, IQ_SLOT_BYTES);
-    if (!prev_valid) {
-        const uint32_t *iq32 = (const uint32_t *)src;
-        __asm__("shadd16 %0, %1, %2" : "=r"(*prev_z) : "r"(iq32[0]), "r"(iq32[1]));
+    if (!prev_valid)
         g_fm_discont++;
+    {
+        const uint32_t per = (IQ_SLOT_BYTES / 4U / FM_CHUNK_RAW) / FM_NEON_PIECES;
+        uint32_t piece;
+        for (piece = 0; piece < FM_NEON_PIECES; piece++) {
+            /* Everything in analog_neon.o (the stream reset included) runs inside this section. */
+            kernel_neon_begin();
+            fm_neon_demod((const uint32_t *)src + (size_t)piece * per * FM_CHUNK_RAW,
+                          dst + (size_t)piece * per * FM_CHUNK_OUT, st, per, piece == 0U && !prev_valid);
+            kernel_neon_end();
+        }
+        g_st_squelch += st->n_dead;
+        st->n_dead = 0;
     }
-    demod_slot_diff_fm((const uint32_t *)src, dst, prev_z);
     if (tail_blank > 0U && tail_blank <= FM_SLOT_SAMPLES) {
         uint32_t i;
         for (i = FM_SLOT_SAMPLES - tail_blank; i < FM_SLOT_SAMPLES; i++)
@@ -404,11 +326,14 @@ static void fm_publish_gap(uint32_t n)
     }
 }
 
+static struct fm_neon_state g_fm_dem __attribute__((aligned(16)));
+
 static int fm_thread_fn(void *data)
 {
     uint8_t *slot_ptr[IQ_NUM_SLOTS];
     uint32_t saved[IQ_NUM_SLOTS][8];
-    uint32_t s, prev_z = 0;
+    uint32_t s;
+    unsigned long long t_grid = 0; /* estimated time of the most recent DMA slot edge */
     (void)data;
 
     for (s = 0; s < IQ_NUM_SLOTS; s++)
@@ -428,6 +353,7 @@ static int fm_thread_fn(void *data)
             continue;
         }
         t_edge = sched_clock();
+        t_grid = t_edge;
 
         /* Phase-locked: DMA is writing `cur`; when it enters cur+1, `cur` is complete and stays
          * intact for ~2 ms (until the DMA wraps around to it again). */
@@ -435,7 +361,7 @@ static int fm_thread_fn(void *data)
             uint32_t next = ((uint32_t)cur + 1U) % IQ_NUM_SLOTS;
             uint32_t next2 = ((uint32_t)cur + 2U) % IQ_NUM_SLOTS;
             unsigned long long now = sched_clock();
-            uint32_t since = (uint32_t)(now - t_edge);
+            uint32_t since = (uint32_t)(now - t_grid);
             int ch1, ch2;
 
             fm_stats_maybe_print();
@@ -460,14 +386,14 @@ static int fm_thread_fn(void *data)
                     int restarted = -1;
                     uint32_t s_i;
 
-                    fm_publish_slot(slot_ptr[cur], &prev_z, prev_valid, FM_PAUSE_TAIL_BLANK);
+                    fm_publish_slot(slot_ptr[cur], &g_fm_dem, prev_valid, FM_PAUSE_TAIL_BLANK);
                     prev_valid = 0;
                     for (s_i = 0; s_i < IQ_NUM_SLOTS; s_i++)
                         slot_head_snapshot(slot_ptr[s_i], saved[s_i]);
 
                     while (!kthread_should_stop() && fm_readers_active()) {
                         unsigned long long tn = sched_clock();
-                        uint32_t dt = (uint32_t)(tn - t_edge);
+                        uint32_t dt = (uint32_t)(tn - t_grid);
                         if (dt > FM_GAP_NS)
                             break;
                         if (dt < FM_PAUSE_WAKE_NS) {
@@ -481,13 +407,16 @@ static int fm_thread_fn(void *data)
                             }
                         }
                         if (restarted >= 0) {
-                            uint32_t n_ms = (dt + 500000U) / 1000000U;
+                            /* The restart edge is noticed 0..~0.9 ms AFTER it happened, never
+                             * before: floor (+100 us for clock skew) instead of round-to-nearest. */
+                            uint32_t n_ms = (dt + FM_GRID_SLACK_NS) / 1000000U;
                             uint32_t fill = n_ms > 1U ? n_ms - 1U : 0U;
                             int b = dt < 800000U ? 0 : dt < 1200000U ? 1 : dt < 1800000U ? 2 :
                                     dt < 2500000U ? 3 : dt < 5000000U ? 4 : 5;
                             g_st_edge_hist[b]++;
                             g_st_late_hist[3]++;
                             t_edge = tn;
+                            t_grid = tn;
                             if (fill > 0U && fill <= FM_MAX_FILL_SLOTS)
                                 fm_publish_gap(fill);
                             cur = restarted;
@@ -506,9 +435,8 @@ static int fm_thread_fn(void *data)
             }
             {
                 unsigned long long tn = sched_clock();
-                uint32_t dt = (uint32_t)(tn - t_edge);
+                uint32_t dt = (uint32_t)(tn - t_grid);       /* since the last (estimated) edge */
                 uint32_t k = ch2 ? 2U : 1U;                  /* slots the DMA advanced */
-                uint32_t n_ms = (dt + 500000U) / 1000000U;   /* real time elapsed, in slots */
                 int b = dt < 800000U ? 0 : dt < 1200000U ? 1 : dt < 1800000U ? 2 :
                         dt < 2500000U ? 3 : dt < 5000000U ? 4 : 5;
                 uint32_t late = dt > 1000000U ? dt - 1000000U : 0;
@@ -516,13 +444,26 @@ static int fm_thread_fn(void *data)
                 g_st_late_hist[late < 100000U ? 0 : late < 300000U ? 1 : late < 1000000U ? 2 : 3]++;
                 t_edge = tn;
 
-                if (n_ms <= k) {
-                    /* Normal cadence; if we noticed late (k == 2), `next` is complete too. */
-                    fm_publish_slot(slot_ptr[cur], &prev_z, prev_valid, 0U);
+                if (dt < FM_PAUSE_MIN_NS) {
+                    /*
+                     * Normal cadence. A wake-up up to ~1.6 ms late is just scheduler jitter: the
+                     * DMA advanced `k` slots and there is NO missing signal. (The old
+                     * round(dt/1ms) > k test turned every >500 us late wake-up into a fake 1 ms
+                     * radio pause: 15.7 NTSC lines of phase jump -> HSYNC relock.)
+                     * Track the edge grid: we can never notice an edge before it happened.
+                     */
+                    unsigned long long pred = t_grid + (unsigned long long)k * 1000000ULL;
+                    if (tn < pred)
+                        t_grid = tn;
+                    else if (tn - pred < 250000ULL)
+                        t_grid = pred + ((tn - pred) >> 2);
+                    else
+                        t_grid = pred;
+                    fm_publish_slot(slot_ptr[cur], &g_fm_dem, prev_valid, 0U);
                     prev_valid = 1;
                     if (k == 2U) {
                         g_fm_missed++;
-                        fm_publish_slot(slot_ptr[next], &prev_z, 1, 0U);
+                        fm_publish_slot(slot_ptr[next], &g_fm_dem, 1, 0U);
                     }
                 } else {
                     /*
@@ -532,11 +473,13 @@ static int fm_thread_fn(void *data)
                      * in its tail: blank the tail with CVBS_GAP_SAMPLE so cvbs_decoder never relocks
                      * to the stale phase, then fill the missing time with CVBS_GAP_SAMPLE.
                      */
-                    uint32_t fill = n_ms - 1U;
-                    fm_publish_slot(slot_ptr[cur], &prev_z, prev_valid, FM_PAUSE_TAIL_BLANK);
+                    uint32_t n_ms = (dt + FM_GRID_SLACK_NS) / 1000000U;
+                    uint32_t fill = n_ms > 1U ? n_ms - 1U : 0U;
+                    fm_publish_slot(slot_ptr[cur], &g_fm_dem, prev_valid, FM_PAUSE_TAIL_BLANK);
                     if (fill <= FM_MAX_FILL_SLOTS)
                         fm_publish_gap(fill);
                     prev_valid = 0;
+                    t_grid = tn;
                 }
                 cur = (int)((uint32_t)(cur + (int)k) % IQ_NUM_SLOTS);
             }
@@ -562,6 +505,18 @@ static long analog_fm_read(void *filp, char *user_buf, size_t count, long long *
         return -ENODEV;
     if (!ppos || count == 0)
         return -EINVAL;
+
+    /* Sentinel pread64 query: return active FM output sample rate in Hz (uint32_t). */
+    if (*ppos == ANALOG_FM_INFO_OFFSET) {
+        uint32_t fs_hz = FM_SLOT_SAMPLES * 1000U;
+        unsigned long dacr, rem;
+        if (count < sizeof(fs_hz))
+            return -EINVAL;
+        dacr = uaccess_save_and_enable();
+        rem = arm_copy_to_user(user_buf, (const uint8_t *)&fs_hz, sizeof(fs_hz));
+        uaccess_restore(dacr);
+        return rem ? -EFAULT : (long)sizeof(fs_hz);
+    }
 
     g_fm_last_read_ns = sched_clock();
     wr = g_fm_wr_seq;

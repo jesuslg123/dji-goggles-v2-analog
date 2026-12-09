@@ -1,6 +1,6 @@
 # Analógico en las Goggles V2: estado y próximos pasos
 
-Resumen actualizado al **2026‑12‑08**. El **plan de implementación paso a paso** está en [plan-implementacion-analogico.md](plan-implementacion-analogico.md) y el análisis técnico completo de esta sesión en [sesion-2026-12-08-hallazgos-y-arquitectura.md](sesion-2026-12-08-hallazgos-y-arquitectura.md); el resto de evidencias previas está en [radio-rx-chain.md](radio-rx-chain.md), [radio-bench.md](radio-bench.md), [../analog/README.md](../analog/README.md) y [../analog/probe/README.md](../analog/probe/README.md).
+Resumen actualizado al **2026‑12‑09**. El **plan de implementación paso a paso** está en [plan-implementacion-analogico.md](plan-implementacion-analogico.md), la auditoría comparativa con Goggles 3 (`OpenDJI-Analog v8.0` y `fuck-visor`) y los hallazgos forenses del AGC X1643 están en [referencias-goggles3-opendji-visor.md](referencias-goggles3-opendji-visor.md), y el análisis previo en [sesion-2026-12-08-hallazgos-y-arquitectura.md](sesion-2026-12-08-hallazgos-y-arquitectura.md); el resto de evidencias está en [radio-rx-chain.md](radio-rx-chain.md), [radio-bench.md](radio-bench.md), [../analog/README.md](../analog/README.md) y [../analog/probe/README.md](../analog/probe/README.md).
 
 Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** supuesto, **[?]** desconocido.
 
@@ -63,6 +63,7 @@ Etiquetas: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** su
   - Modo `snap` acelerado con lectura `pread64` en bloque único y pipeline ping‑pong de 2 hilos (sin `usleep`), mejorando notablemente el refresco pero limitado físicamente a ~6,6 MB/s por el acceso *Strongly-Ordered* desde Linux.
 - **Experimento de ancho de banda en modo silencioso [C]:**
   - Probado `tag 4` (`HDVT_SDR_CFG_ID_BANDWIDTH`) con valores `0` y `1` junto con `SILENT_IND=1`: la búsqueda inicial (ICS) mantiene fijo `rate 30720 kHz, bw 4` (20 MHz).
+  - 2026‑12‑08: repetido ya sintonizado, con la etiqueta 4 en el mismo TLV que la frecuencia (`analog_tune --bw N`, orden MODE, SILENT_IND=1, BANDWIDTH, FREQ) y valores `0..3`: el registro RF sigue en `rate 30720 kHz, bw 4` con todos; solo cambia la ganancia. Sin reinicios. La radio ignora esta etiqueta en modo silencioso; conseguir 15,36 Msps exigiría encontrar en `cp_RTOSa.bin` qué ruta aplica `E_HLC_SET_DEFINED_FREQ_BW`.
 
 ### Investigación: cómo leer `0xFAD76780` más rápido sin parchear la radio [C]
 - **Diagnóstico (`analog/view/physmap.c` actualizado a `mmap64`):**
@@ -103,6 +104,18 @@ Sin parchear `cp.img` ni ejecutar código en Cortex‑R7/CEVA, ya funciona de ex
    - Comprobar si existen comandos oficiales/fábrica (`dji_hg_wm150`, `sdrs_log_cmd`, `amt_test_cmd`, tags TLV adicionales de `SET_VT_CONFIG_INFO`) que desactiven el AGC o la pausa de 3 ms en RX‑only, o si hay una segunda cadena RX / búfer IQ alternativo en `0xFAB00000..0xFADD1000`.
    - Optimizar el demodulador en kernel (NEON en kernel con `kernel_neon_begin()` o `dw_axi_dmac` para liberar CPU de lectura SRAM) para poder subir a `7,68–15,36 Msps` con filtrado paso‑bajo / notch de croma + de‑énfasis + decodificación de color PAL/NTSC.
    - Analizar por qué en vivo `analog_view` tiene más `relocks` que `dd` + decodificación offline sobre el mismo `/dev/analog_fm` (latencia de `read()`, contención de bus con `duss_disp` / `mem_sync`, o variaciones de nivel en el AIR65).
+
+## 2d. Resolución de causas raíz RF/DSP, 10,24 Msps NEON y Color PAL/NTSC NV12 (2026‑12‑09)
+
+Detalle completo en [referencias-goggles3-opendji-visor.md](referencias-goggles3-opendji-visor.md):
+- **Causa raíz RF/AGC resuelta sin parchear la radio `[C]`:**
+  - Localizadas las tablas AGC del X1643 en `cp_X164a.bin` (`0x11610C74` / `0x11610E4C`, DDR protegida por TZASC) y el descriptor vivo de slots IQ en DTCM Non‑Secure `0xF800E4C0`.
+  - Demostrado sobre los 3 estados reales del AGC frente al AIR65 en R1 (`slot_A.iq` RMS `4218`, `slot_B.iq` RMS `114,3`, `slot_C.iq` RMS `8,74`) que **los 3 estados portan vídeo FM coherente y *colorburst* NTSC completo de 40 IRE**. Con prefiltro complejo `[1, 2, 1]/4` a `30,72 Msps` + supresión de falsos `-32768` (`FM_TINY`) + despiker de mediana, los niveles FM permanecen invariantes en los 54 dB de excursión del AGC (`gaps = 0` en A/B/C) y los *relocks* en `n1.raw` caen de **`164` a `2`** (`+1 969` líneas recuperadas).
+- **Demodulador FM NEON en kernel sin *spills* (`analog/kmod/analog_neon.c`):**
+  - Pila de `fm_neon_demod` reducida de `1 108 B` a **`124 B`** (`.bss`), 0 *spills* NEON y 0 *stalls* `vmov.16` en los bucles FIR de 12 taps (`FM_DECIM=3` → **`10,24 Msps`** y `FM_DECIM=4` → **`7,68 Msps`**), más consulta automática de `fs_hz` en `ANALOG_FM_INFO_OFFSET` (`0x7FFF0000LL`).
+- **Separación Y/C exacta + Color PAL/NTSC NV12 + Visor a 50/60 Hz (`analog/src/cvbs_decoder.c`, `analog/view/analog_view.c`):**
+  - Separador de sincronismos LPF ~550 kHz con compensación exacta de retardo, *fast‑path* NEON de 8 muestras, notch Y/C trigonométrico exacto de 3 taps (`-∞ dB` en `f_sc`), demodulación de croma a tasa nativa + filtro *boxcar* `8×4` de fase cero, PLL de *colorburst* con *rephase* instantáneo tras pausa de `3,2 ms`, peine 1H PAL, ACC y *color killer* por coherencia (`8/8` barras SMPTE/EBU con `max_err = 7 LSB`).
+  - Eliminado el salto de campos alternos (`g_fm_render_div`) y el descarte de filas impares en `analog_view.c` que degradaba los trazos horizontales de 1 línea del OSD MAX7456 en vivo respecto a `fm_offline`, presentando ambos planos **NV12 (`Y` + `CbCr`)** a 50/60 Hz completos.
 
 ## 3. Qué tienes que hacer tú
 

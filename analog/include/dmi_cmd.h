@@ -33,6 +33,7 @@
 /* TLV tags for SET_VT_CONFIG_INFO (each entry is 3 bytes: u8 tag, u16 val LE) */
 #define DMI_VT_TAG_FREQ 1u        /* HDVT_SDR_CFG_ID_FREQ (value = nf = MHz - 3186) */
 #define DMI_VT_TAG_MODE 3u        /* sent as 0 by listen_brdcast */
+#define DMI_VT_TAG_BANDWIDTH 4u   /* HDVT_SDR_CFG_ID_BANDWIDTH (id; meaning of values under test) */
 #define DMI_VT_TAG_SILENT_IND 10u /* HDVT_SDR_CFG_ID_SILENT_IND (1 = TX silent / RX-only) */
 
 /* Official frequency range accepted by cp_RTOSa.bin (band table 0x10185A1C) */

@@ -4,19 +4,21 @@
 #include <stdint.h>
 
 /*
- * Composite video (CVBS) decoder, luma only.
+ * Composite video (CVBS) decoder with Y/C comb-notch separation and PAL/NTSC NV12 colour.
  *
  * Input: demodulated baseband video (int16, any DC offset and gain; sync tips
- * must be the most negative level). Output: 8-bit interlaced luma frames.
+ * must be the most negative level).
+ * Output:
+ *   - frame:    8-bit luma plane (720 x 480 NTSC / 720 x 576 PAL)
+ *   - frame_uv: 8-bit interleaved NV12 CbCr plane (720 x 240 NTSC / 720 x 288 PAL, 128 = neutral)
  *
- * - Sync slicer with adaptive levels (sync tip / blanking measured every line).
- * - Horizontal flywheel: accepts sync edges only near the predicted line start,
- *   so mid-line equalizing pulses and noise are ignored; coasts through dropouts.
- * - Vertical sync by broad-pulse detection; field parity from the phase of the
- *   first broad pulse relative to the line grid.
- * - Active video resampled to CVBS_OUT_WIDTH pixels with linear interpolation.
- *
- * Not implemented yet: colour (PAL/NTSC chroma), chroma notch, de-emphasis.
+ * - Dedicated ~550 kHz sync-separator LPF (crushes 3.58/4.43 MHz chroma & FM clicks before slicing)
+ *   with exact step-delay compensation and fast NEON active-video block scanning.
+ * - Horizontal flywheel with strict coast-gated re-acquisition (immune to dark-scene/OSD hijacks).
+ * - Vertical sync by broad-pulse detection with field-timing gate.
+ * - Continuous-clock subcarrier burst PLL (NTSC 3.579545 MHz + PAL 4.433619 MHz swinging burst),
+ *   coherence-gated colour killer, Automatic Colour Control (ACC), fractional +-0.5*T_sc luma
+ *   comb-notch + HF peaking, and 1H PAL U/V delay comb.
  */
 
 #define CVBS_OUT_WIDTH 720
@@ -27,8 +29,8 @@
  * decoder coasts through it without slicing and leaves those rows untouched.
  */
 #define CVBS_GAP_SAMPLE (-32768)
-#define CVBS_UP_SRC_MAX 512 /* fast renderer: max input samples per active line */
-#define CVBS_RING_BITS 12 /* 4096-sample history; must hold > 2 lines */
+#define CVBS_UP_SRC_MAX 1152 /* fast NEON renderer: max input samples per active line (up to 15.36 Msps) */
+#define CVBS_RING_BITS 13    /* 8192-sample history; holds > 2 PAL lines up to 30.72 Msps */
 
 typedef enum {
     CVBS_PAL = 0, /* 625 lines, 64 us/line, 288 active lines per field */
@@ -46,14 +48,23 @@ typedef struct {
     int32_t step_q16;      /* active length / CVBS_OUT_WIDTH, Q16 */
     int32_t tip_from, tip_to;     /* samples, sync tip measurement window */
     int32_t blank_from, blank_to; /* samples, back porch measurement window */
+    int32_t burst_from, burst_to; /* samples, back porch colourburst window (5.3..7.8 us) */
     int32_t hsync_min, hsync_max; /* samples, pulse width classes */
     int32_t broad_min;
+    int std_is_ntsc;
     int first_k[2];        /* first active line index k per field (0 = first line after vsync) */
     int active_lines;      /* per field */
     int white_num, white_den; /* (white - blank) / (blank - sync tip): PAL 7/3, NTSC 5/2 */
     int field_k_lo, field_k_hi; /* plausible k at the next vsync (field length check) */
 
-    /* slicer */
+    /* slicer & ~550 kHz LM1881-style sync separator */
+    int32_t sync_lpf;
+    int sync_lpf_shift;
+    int sync_lpf_init;
+    int32_t sync_delay_q8; /* exact midpoint step-delay of sync_lpf in Q8 samples */
+    int32_t prev_s;        /* previous sync_lpf value for sub-sample edge interpolation */
+    uint32_t unlock_samps; /* samples spent unlocked (for coarse mn/mx trap recovery) */
+    uint32_t reacquire_win;
     int32_t mn, mx;     /* coarse trackers used before lock */
     int32_t tip, blank; /* measured levels */
     int levels_valid;
@@ -88,9 +99,11 @@ typedef struct {
     int rows_written;
     int skip_render;      /* caller-set load shedding: keep sync/flywheel, draw no lines */
     int in_gap;           /* current sample is CVBS_GAP_SAMPLE */
-    int have_gap;         /* last_gap_t is valid */
-    uint32_t gap_start_t; /* sample time of the first sample of the most recent gap run */
-    uint32_t last_gap_t;  /* sample time of the most recent gap sample */
+    int have_gap;         /* last_gap_t is valid (only for true gaps >= hsync_min) */
+    uint32_t cur_gap_start_t;
+    uint32_t cur_gap_len;
+    uint32_t gap_start_t; /* sample time of the first sample of the most recent true gap run */
+    uint32_t last_gap_t;  /* sample time of the most recent true gap sample */
     int good_fields;      /* bit0: last field 1 valid, bit1: last field 2 valid */
 
     uint32_t t; /* absolute sample counter (wraps) */
@@ -98,14 +111,35 @@ typedef struct {
 
     /*
      * Fast line renderer (NEON): levels/gain are applied on the input sample grid, then each group
-     * of 8 output pixels takes its two neighbours from a 16-byte window with vtbl2 and blends them
-     * (same single linear interpolation as the generic path). up_ok = 0 -> generic path.
+     * of 8 output pixels takes its two neighbours from a 16-byte window with vtbl2 and blends them.
      */
     int up_ok;
     int up_src_n;                                   /* input samples per active line (+2) */
     int32_t up_xstep[CVBS_OUT_WIDTH];               /* x * step_q16 */
 
+    /* Subcarrier colourburst PLL, Y/C comb-notch & NV12 CbCr demodulator */
+    int chroma_capable;        /* 1 when fs_hz is above 2 * f_sc (unaliased subcarrier) */
+    int notch_stride;          /* integer tap spacing m (1..4) with cos(m * w_sc) <= 0 */
+    int32_t notch_a_q15;       /* center tap of exact zero-at-f_sc 3-tap luma notch */
+    int32_t notch_b_q15;       /* side taps of exact zero-at-f_sc 3-tap luma notch */
+    uint32_t fsc_dphi_q32;     /* 2^32 * f_sc / fs_hz */
+    int32_t pll_c, pll_s;      /* coherent burst phasor (Q14-scaled raw units) */
+    int32_t pll_inst_amp;      /* instantaneous burst amplitude tracker (for coherence gate) */
+    int32_t pll_dphi_line;     /* tracked VTX crystal drift (Q32 phase units per line) */
+    int32_t pal_prev_bc;
+    int32_t pal_prev_bs;
+    int pal_v_sign;            /* +1 or -1 PAL V-axis alternation */
+    int pll_init;              /* 0 = uninit, 1 = 1st line, 2 = locked */
+    int pll_rephase;           /* 1 = snap carrier phase on first burst after a radio gap */
+    int color_locked;          /* 1 = active colour decoding + Y/C comb-notch, 0 = monochrome */
+    int pal_comb_valid;
+    int16_t pal_prev_u[CVBS_OUT_WIDTH / 2];
+    int16_t pal_prev_v[CVBS_OUT_WIDTH / 2];
+
     uint8_t frame[CVBS_OUT_WIDTH * CVBS_OUT_MAX_HEIGHT];
+    uint8_t frame_uv[CVBS_OUT_WIDTH * (CVBS_OUT_MAX_HEIGHT / 2)]; /* NV12 interleaved Cb, Cr */
+    int32_t stale_t;                       /* samples: a row older than this missed an update */
+    uint32_t row_t[CVBS_OUT_MAX_HEIGHT];   /* sample time each row was last drawn */
     int height;
     cvbs_frame_cb on_frame;
     cvbs_line_cb on_line;
@@ -115,6 +149,7 @@ typedef struct {
     uint32_t frames;
     uint32_t fields;
     uint32_t lines_rendered;
+    uint32_t color_lines;
     uint32_t coasted_lines;
     uint32_t lock_losses;
     uint32_t false_vsyncs; /* VSYNCs rejected by the field-timing gate */
