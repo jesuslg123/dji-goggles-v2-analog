@@ -147,6 +147,7 @@ typedef struct {
     struct duss_frame_buffer_s fb[NBUF];
     duss_hal_mem_handle_t mem[NBUF];
     uint8_t *va[NBUF];
+    uint8_t uv_neutral[NBUF];           /* CbCr plane already holds 128 */
     int front;
     int use_vsync;
     mem_sync_fn mem_sync;
@@ -279,9 +280,10 @@ static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, const uint8_t *uv,
         for (y = 0; y < uv_h; y++)
             memcpy(dst_uv + (size_t)(y + uv_off) * YUV_STRIDE, uv + (size_t)y * (size_t)w,
                    (size_t)(copy_w & ~1));
-    } else {
+    } else if (!dc->uv_neutral[back]) {
         memset(dst_uv, 128, (size_t)YUV_STRIDE * (YUV_H / 2));
     }
+    dc->uv_neutral[back] = (uint8_t)(uv == NULL);
 
     if (dc->osd_text[0]) {
         int box_w = ((int)strlen(dc->osd_text) * 12 + 24) & ~1;
@@ -597,6 +599,7 @@ typedef struct {
     uint8_t img[3][CVBS_OUT_WIDTH * CVBS_OUT_MAX_HEIGHT];
     uint8_t uv[3][CVBS_OUT_WIDTH * (CVBS_OUT_MAX_HEIGHT / 2)];
     int h[3];
+    uint8_t has_uv[3];                  /* 0 = black and white field */
     int w_idx, ready_idx, r_idx; /* writer / newest ready / presenter-owned */
     int fresh;                   /* ready_idx holds a field not presented yet */
     volatile int stop;
@@ -629,13 +632,43 @@ static void handoff_publish(field_handoff_t *ho, int h)
 }
 
 /*
- * Backlog detector for load shedding: /dev/analog_fm blocks until data is due, so a full 4 ms read
- * that returns at once means we are behind real time. FM_BEHIND_READS such reads in a row (~40 ms
- * of backlog, the kernel ring holds 128 ms) turn on skip_render; one read that waits turns it off.
+ * Backlog detector for load shedding. The kernel stream tracks wall time (radio pauses are filled
+ * with gap samples), so (elapsed time - time worth of samples read) growing above its floor is how
+ * far behind we are. Above FM_LAG_ON_MS we stop rendering until back under FM_LAG_OFF_MS, well
+ * before the 64 ms kernel ring laps us (which drops samples and makes the picture jump). A step
+ * above FM_LAG_LOST_MS means samples were already dropped: take it as the new floor.
  */
-#define FM_BEHIND_READS 10
+#define FM_LAG_ON_MS    20.0
+#define FM_LAG_OFF_MS    8.0
+#define FM_LAG_LOST_MS  55.0
+#define FM_MAX_SKIP        2   /* never drop more fields in a row: the picture must keep moving */
+static int g_fm_skip_run;
 static int g_fm_behind;
-static uint32_t g_fm_fast_reads, g_fm_skipped;
+static uint32_t g_fm_skipped, g_fm_lost;
+
+static void fm_update_backlog(const struct timespec *t0, const struct timespec *now, uint64_t bytes)
+{
+    static double floor_ms;
+    static uint64_t prev_bytes;
+    double lag = (double)(now->tv_sec - t0->tv_sec) * 1e3 + (double)(now->tv_nsec - t0->tv_nsec) / 1e6 -
+                 (double)(bytes / 2) * 1e3 / (double)g_fm_fs_hz;
+
+    if (bytes < prev_bytes || prev_bytes == 0)
+        floor_ms = lag; /* new stream */
+    prev_bytes = bytes;
+    if (lag - floor_ms > FM_LAG_LOST_MS) {
+        floor_ms = lag;
+        g_fm_lost++;
+    } else if (lag < floor_ms) {
+        floor_ms = lag;
+    } else {
+        floor_ms += 0.001; /* follow clock skew, ~0.25 ms/s */
+    }
+    if (lag - floor_ms > FM_LAG_ON_MS)
+        g_fm_behind = 1;
+    else if (lag - floor_ms < FM_LAG_OFF_MS)
+        g_fm_behind = 0;
+}
 
 static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
 {
@@ -666,37 +699,37 @@ static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
      * 3.2 ms radio-pause coast lines <16.7 ms fresh, matching fm_offline 1:1); only shed load
      * dynamically if g_fm_behind triggers.
      */
-    {
-        int skipped = g_fm_cvbs.skip_render;
-        g_fm_cvbs.skip_render = g_fm_behind;
-        if (skipped) {
-            g_fm_skipped++;
-            return;
-        }
+    if (g_fm_behind && g_fm_skip_run < FM_MAX_SKIP) {
+        g_fm_skip_run++;
+        g_fm_skipped++;
+        return;
     }
+    g_fm_skip_run = 0;
     /* Skip stubs (field cut short by a sync glitch); snow/free-run fields still pass. */
     if (new_lines < (uint32_t)g_fm_cvbs.active_lines / 2u)
         return;
     if (h > CVBS_OUT_MAX_HEIGHT)
         h = CVBS_OUT_MAX_HEIGHT;
     memcpy(dst, luma, (size_t)CVBS_OUT_WIDTH * (size_t)h);
-    memcpy(dst_uv, g_fm_cvbs.frame_uv, (size_t)CVBS_OUT_WIDTH * (size_t)(h / 2));
+    ho->has_uv[ho->w_idx] = (uint8_t)(g_fm_cvbs.color_locked != 0);
+    if (g_fm_cvbs.color_locked)
+        memcpy(dst_uv, g_fm_cvbs.frame_uv, (size_t)CVBS_OUT_WIDTH * (size_t)(h / 2));
     handoff_publish(ho, h);
 }
 
 static void publish_black(field_handoff_t *ho)
 {
     memset(ho->img[ho->w_idx], 0, sizeof(ho->img[0]));
-    memset(ho->uv[ho->w_idx], 128, sizeof(ho->uv[0]));
+    ho->has_uv[ho->w_idx] = 0;
     handoff_publish(ho, g_fm_cvbs.height);
 }
 
 static void *present_thread(void *arg)
 {
     field_handoff_t *ho = (field_handoff_t *)arg;
-    setpriority(PRIO_PROCESS, (id_t)gettid(), -4);
+    setpriority(PRIO_PROCESS, (id_t)gettid(), -14);
     for (;;) {
-        int idx, h;
+        int idx, h, has_uv;
         pthread_mutex_lock(&ho->mtx);
         while (!ho->fresh && !ho->stop)
             pthread_cond_wait(&ho->cond, &ho->mtx);
@@ -709,9 +742,10 @@ static void *present_thread(void *arg)
         ho->r_idx = idx;
         ho->fresh = 0;
         h = ho->h[idx];
+        has_uv = ho->has_uv[idx];
         pthread_mutex_unlock(&ho->mtx);
 
-        present_nv12(ho->dc, ho->img[idx], ho->uv[idx], CVBS_OUT_WIDTH, h);
+        present_nv12(ho->dc, ho->img[idx], has_uv ? ho->uv[idx] : NULL, CVBS_OUT_WIDTH, h);
         ho->presented++;
     }
     return NULL;
@@ -780,28 +814,17 @@ static int fm_stream_loop(disp_ctx_t *dc)
         ssize_t got;
         struct timespec now;
 
-        {
-            struct timespec r0, r1;
-            int32_t us;
-            clock_gettime(CLOCK_MONOTONIC, &r0);
-            got = read(fd, g_fm_chunk, read_bytes);
-            clock_gettime(CLOCK_MONOTONIC, &r1);
-            if (got <= 0) {
-                usleep(5000);
-                continue;
-            }
-            us = (int32_t)((r1.tv_sec - r0.tv_sec) * 1000000 + (r1.tv_nsec - r0.tv_nsec) / 1000);
-            if (got == (ssize_t)read_bytes && us < 500) {
-                if (++g_fm_fast_reads >= FM_BEHIND_READS)
-                    g_fm_behind = 1;
-            } else {
-                g_fm_fast_reads = 0;
-                g_fm_behind = 0;
-            }
+        got = read(fd, g_fm_chunk, read_bytes);
+        if (got <= 0) {
+            usleep(5000);
+            continue;
         }
         bytes += (uint64_t)got;
         bytes_win += (uint64_t)got;
         reads++;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        fm_update_backlog(&t_start, &now, bytes);
+        g_fm_cvbs.skip_render = g_fm_behind && g_fm_skip_run < FM_MAX_SKIP;
         cvbs_decoder_process(&g_fm_cvbs, g_fm_chunk, (int)(got / 2));
 
         clock_gettime(CLOCK_MONOTONIC, &now);
@@ -836,11 +859,11 @@ static int fm_stream_loop(disp_ctx_t *dc)
             sf = fopen(FM_STATS_PATH, "w");
             if (sf) {
                 fprintf(sf, "std=%s fs=%u rate=%.2fMB/s (exp %.2f) fields=%.1f/s votes=%u/%u "
-                            "published=%u presented=%u dropped=%u skipped=%u relocks=%u locked=%d "
+                            "published=%u presented=%u dropped=%u skipped=%u lost=%u relocks=%u locked=%d "
                             "color=%d clines=%u losses=%u lv=%d tip=%d blank=%d thr=%d mn=%d mx=%d\n",
                         std == CVBS_PAL ? "PAL" : "NTSC", g_fm_fs_hz, (double)bytes_win / secs / 1e6,
                         g_fm_fs_hz * 2.0 / 1e6,
-                        (double)df / secs, vp, vn, g_ho.published, g_ho.presented, g_ho.dropped, g_fm_skipped,
+                        (double)df / secs, vp, vn, g_ho.published, g_ho.presented, g_ho.dropped, g_fm_skipped, g_fm_lost,
                         g_fm_cvbs.relocks, g_fm_cvbs.locked, g_fm_cvbs.color_locked, g_fm_cvbs.color_lines,
                         g_fm_cvbs.lock_losses, g_fm_cvbs.levels_valid, g_fm_cvbs.tip, g_fm_cvbs.blank,
                         g_fm_cvbs.thr, g_fm_cvbs.mn, g_fm_cvbs.mx);
