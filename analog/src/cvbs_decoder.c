@@ -520,7 +520,7 @@ static void demod_line_chroma_nv12(cvbs_decoder_t *d, const int16_t *c_pad, uint
     uint32_t ph0, dphi_eff, th;
     int32_t scale_cb_q14, scale_cr_q14;
     int n_c = d->up_src_n + 11;
-    int use_pal_comb = (!d->std_is_ntsc && d->pal_comb_valid);
+    int use_1h_comb = d->pal_comb_valid;
     int k, cx;
 
     if (white_span < 256)
@@ -579,9 +579,9 @@ static void demod_line_chroma_nv12(cvbs_decoder_t *d, const int16_t *c_pad, uint
         int32_t vf = (v_val * scale_cr_q14) >> 14;
         int32_t cb, cr;
 
-        if (!d->std_is_ntsc) {
-            int32_t uo = use_pal_comb ? ((uf + d->pal_prev_u[cx]) >> 1) : uf;
-            int32_t vo = use_pal_comb ? ((vf + d->pal_prev_v[cx]) >> 1) : vf;
+        {
+            int32_t uo = use_1h_comb ? ((uf + d->pal_prev_u[cx]) >> 1) : uf;
+            int32_t vo = use_1h_comb ? ((vf + d->pal_prev_v[cx]) >> 1) : vf;
             d->pal_prev_u[cx] = (int16_t)uf;
             d->pal_prev_v[cx] = (int16_t)vf;
             uf = uo;
@@ -594,8 +594,7 @@ static void demod_line_chroma_nv12(cvbs_decoder_t *d, const int16_t *c_pad, uint
         uv_out[2 * cx]     = (uint8_t)cb;
         uv_out[2 * cx + 1] = (uint8_t)cr;
     }
-    if (!d->std_is_ntsc)
-        d->pal_comb_valid = 1;
+    d->pal_comb_valid = 1;
     d->color_lines++;
 }
 
