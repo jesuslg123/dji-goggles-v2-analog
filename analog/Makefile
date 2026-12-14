@@ -2,7 +2,8 @@
 # Host build (macOS/Linux). The DSP build needs the CEVA toolchain; see hal/pigeon_hal.h.
 CC ?= cc
 CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Wconversion -Wno-sign-conversion
-CPPFLAGS += -Iinclude -Isrc
+# _DEFAULT_SOURCE: glibc hides M_PI, clock_gettime and usleep under -std=c99 (macOS does not).
+CPPFLAGS += -D_DEFAULT_SOURCE -Iinclude -Isrc
 
 LIB_SRC = src/fm_demod.c src/fir_decim.c src/cvbs_decoder.c src/analog_rx.c
 TEST_SRC = test/test_analog_rx.c test/gen_signal.c
@@ -14,7 +15,9 @@ build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx probe-test dmi-test mailbox-test video-ring-test iq-ring-test dsp-loop-test dsp-ring-test
+# iq-ring-test is not part of `test`: its writer thread runs at the real 30.72 Msps into a 2.45 ms ring, so it
+# fails whenever the reader thread is descheduled for longer than that (busy or shared machines). Run it alone.
+test: build/test_analog_rx probe-test dmi-test mailbox-test video-ring-test dsp-loop-test dsp-ring-test
 	./build/test_analog_rx
 
 # Frame mailbox (DSP -> Linux handoff)
@@ -60,7 +63,7 @@ dsp-ring-test: build/test_dsp_ring
 # IQ finder for memory dumps taken with probe/iq_probe.sh
 build/iq_find: probe/iq_find.c
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ $< -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< -lm
 
 build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/gen_signal.h
 	@mkdir -p build

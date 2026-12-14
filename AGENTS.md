@@ -26,6 +26,7 @@ to need otherwise; stop and ask the human instead.
 
 - Host tests, run before and after every change in `analog/src` or
   `analog/include`: `cd analog && make test` must end with `all passed`.
+  `make iq-ring-test` is timing-sensitive (real-rate writer thread): run it alone on an idle machine.
 - Kernel module: `sh analog/kmod/build.sh` (`FM_DECIM=3` or `4`; other values
   hit `#error`). The script fails if VFP/NEON code leaks outside
   `analog_neon.c`: keep all NEON there, entered only through `fm_neon_demod()`.

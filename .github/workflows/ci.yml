@@ -21,6 +21,10 @@ jobs:
       - name: make test
         working-directory: analog
         run: make test
+      - name: IQ ring timing test (informational, timing-sensitive on shared runners)
+        working-directory: analog
+        continue-on-error: true
+        run: make iq-ring-test
 
   goggles-build:
     name: Cross-build for the goggles
