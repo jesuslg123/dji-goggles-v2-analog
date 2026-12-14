@@ -42,7 +42,7 @@ Measured on Goggles V2, firmware 10.05.20.64, DIY mode, wtfos.
 |---|---|
 | RX-only tuning to any 5.8 GHz channel (`analog_tune`, e.g. `R1`) | ✅ confirmed, transmitter silent |
 | IQ capture from the radio's SRAM ring (30.72 Msps) by `analog_dma.ko` | ✅ ~390 MB/s in kernel |
-| FM demodulation in the kernel module, continuous stream on `/dev/analog_fm` | ⚠️ the 5.12 Msps module of commit `1384b10` keeps up (no dropped blocks); the faster SIMD32 demod now on `main` does not yet (6 of 15 MB/s live) |
+| FM demodulation in the kernel module, continuous stream on `/dev/analog_fm` | ⚠️ the 5.12 Msps module of commit `d753681` keeps up (no dropped blocks); the faster SIMD32 demod now on `main` does not yet (6 of 15 MB/s live) |
 | Composite decoder: sync, PAL/NTSC auto-detect, colour (NV12) | ✅ host-tested; black and white on hardware at 5.12 Msps |
 | On-screen viewer `analog_view` (wtfos mod), channel/band switching with the 5D joystick | ✅ ~43 fps presented |
 
@@ -70,7 +70,7 @@ Where help is most needed, roughly in order of impact.
    the viewer share a single core, which is saturated. That caps the FM rate
    at 5.12 Msps: soft picture, chroma subcarrier aliasing, no colour on
    hardware. The faster SIMD32 demodulator on `main` builds but is still too
-   slow live (6 of 15 MB/s); use the `1384b10` module for now
+   slow live (6 of 15 MB/s); use the `d753681` module for now
    ([getting started](docs/getting-started.md)).
 4. **Weak or noisy signal [I].** With a weak VTX the picture fills with
    snow; with no signal at all the decoder free-runs and uses the whole CPU.

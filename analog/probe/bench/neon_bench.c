@@ -81,6 +81,6 @@ int main(int argc, char **argv)
         scalar_demod_slot(iq, out, &prev);
         t[i] = now_us() - t0;
     }
-    report("scalar (a72a664, /6)", t, iters);
+    report("scalar (6169a49, /6)", t, iters);
     return 0;
 }

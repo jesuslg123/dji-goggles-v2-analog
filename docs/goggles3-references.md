@@ -94,4 +94,4 @@ Capturing and analysing sample by sample the **3 real gain states** the X1643 cy
 3. **`analog/view/analog_view.c`:**
    - Automatic `fs_hz` lookup from `/dev/analog_fm`, full presentation at **50/60 FPS** and copying of both **NV12 planes (`DUSS_PIXFMT_YUV8_SP420_YUV = 2`: `Y` + `CbCr`)** with UV neutralisation under the Mini‑OSD banner and guaranteed `SILENT_IND=0` restore on exit with Back (`0xC8/0xC9/0xCB/0xCC`).
 
-> **Later measurement (2026‑12‑12):** live on the goggles, the 10.24/7.68 Msps NEON demodulator described in §4.1 could not keep up (single core saturated); the module in use is the 5.12 Msps scalar one from commit `1384b10`. See the README's "Current limitations".
+> **Later measurement (2026‑12‑12):** live on the goggles, the 10.24/7.68 Msps NEON demodulator described in §4.1 could not keep up (single core saturated); the module in use is the 5.12 Msps scalar one from commit `d753681`. See the README's "Current limitations".

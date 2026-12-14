@@ -35,8 +35,8 @@ sh analog/kmod/build.sh
 
 > **Known issue:** this module's SIMD32 demodulator does not yet keep up live
 > (measured 6 of 15 MB/s at `FM_DECIM=4`). For a working picture today, build
-> the module from commit `1384b10` (5.12 Msps, black and white):
-> `git checkout 1384b10 -- analog/kmod && sh analog/kmod/build.sh`,
+> the module from commit `d753681` (5.12 Msps, black and white):
+> `git checkout d753681 -- analog/kmod && sh analog/kmod/build.sh`,
 > then `git checkout HEAD -- analog/kmod`.
 
 Viewer and tools (`analog/view/dist/`: `libanalog_view.so`, `analog_tune`,

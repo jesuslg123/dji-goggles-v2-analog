@@ -37,8 +37,8 @@ to need otherwise; stop and ask the human instead.
 - **One Cortex-A7 core** runs Linux, DJI's UI, the module and the viewer. CPU
   is the bottleneck, not memory bandwidth: AXI-DMA was tried and rejected
   (~8 % saving). Float NEON demodulation at the raw 30.72 Msps rate is too slow;
-  so is the SIMD32 demod of `12ed508` live (6 of 15 MB/s at `FM_DECIM=4`).
-  The scalar 5.12 Msps module from `1384b10` is the last one measured to keep up.
+  so is the SIMD32 demod of `167f95a` live (6 of 15 MB/s at `FM_DECIM=4`).
+  The scalar 5.12 Msps module from `d753681` is the last one measured to keep up.
 - **The radio stops writing the IQ ring ~3 ms every ~20 ms** (~15 % of air
   time). The module fills pauses with `CVBS_GAP_SAMPLE` (-32768) so the stream
   stays time-continuous; the decoder coasts through them. Software cannot

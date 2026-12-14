@@ -4,7 +4,7 @@ Summary updated on **2026‑12‑09**. The **step-by-step implementation plan** 
 
 Tags: **[C]** confirmed (binary or hardware), **[I]** inferred, **[S]** assumed, **[?]** unknown.
 
-> **Later status (2026‑12‑12):** the live module on the goggles is the 5.12 Msps scalar one from commit `1384b10`; the NEON demodulator of §2d does not keep up live. The README's "Current limitations" is the up-to-date summary.
+> **Later status (2026‑12‑12):** the live module on the goggles is the 5.12 Msps scalar one from commit `d753681`; the NEON demodulator of §2d does not keep up live. The README's "Current limitations" is the up-to-date summary.
 
 ## 1. What we know
 
@@ -83,7 +83,7 @@ Tags: **[C]** confirmed (binary or hardware), **[I]** inferred, **[S]** assumed,
 ### What is missing for continuous live video (60/50 fps)
 1. **Speeding up IQ capture → Linux (Linux DMA or Phase 4):** either through the **DesignWare AXI‑DMA (`dw_axi_dmac`) / `ioremap_wc`** experiment in a Linux `.ko` module (without patching the radio), or through the *freestanding* producer [r7_fm_bridge.c](../analog/hal/r7_fm_bridge.c) writing `video_ring_t` (7.68 MB/s) at `0x0B6DA000` (the `analog_view` viewer is already ready in `vring:0B6DA000` mode).
 
-## 2c. Current state of the 100 % Linux AP continuous pipeline (2026‑12‑08, branch `analog-dsp` @ `1384b10`)
+## 2c. Current state of the 100 % Linux AP continuous pipeline (2026‑12‑08, commit `d753681`)
 
 Without patching `cp.img` or running code on the Cortex‑R7/CEVA, native 5.8 GHz analog reception from **"Built‑in AV"** in the top menu now works end to end:
 
@@ -91,7 +91,7 @@ Without patching `cp.img` or running code on the Cortex‑R7/CEVA, native 5.8 GH
 - **Exact geometry of the hardware IQ ring (`analog/probe/ring_period.c`):** `0xFAD76780..0xFADD0780` = **`368,640 B` (`0x5A000`, `3 × 1.000 ms`)** at `30.72 Msps × 4 B`.
 - **Kernel module `analog_dma.ko` (`analog/kmod/analog_dma.c`):**
   - `ioremap_cache` + `v7_flush_kern_dcache_area` reaches **`388.1 MB/s`** in kernel (**`196.4 MB/s`** on `/dev/analog_iq` through `arm_copy_to_user` with DACR bracketing `CONFIG_CPU_SW_DOMAIN_PAN`, 30× faster than `/dev/fmem`).
-  - A `SCHED_FIFO 70` `kthread` follows the 3 slots of `1.000 ms` with `usleep_range`, demodulates FM in kernel with 1-cycle ARMv7 SIMD (`SHADD16` + `SMUAD` + `SMUSDX`) + `fast_atan2_q14` with hardware `SDIV` (immune to AGC jumps) and publishes into a continuous `64 ms` FM ring (`/dev/analog_fm`) at **`5.12 Msps` (`FM_DECIM=6`, `10.24 MB/s`)**. *(On the current branch `FM_DECIM` only accepts 3 or 4; the 5.12 Msps module is built from commit `1384b10`, see [getting-started.md](getting-started.md).)*
+  - A `SCHED_FIFO 70` `kthread` follows the 3 slots of `1.000 ms` with `usleep_range`, demodulates FM in kernel with 1-cycle ARMv7 SIMD (`SHADD16` + `SMUAD` + `SMUSDX`) + `fast_atan2_q14` with hardware `SDIV` (immune to AGC jumps) and publishes into a continuous `64 ms` FM ring (`/dev/analog_fm`) at **`5.12 Msps` (`FM_DECIM=6`, `10.24 MB/s`)**. *(On the current branch `FM_DECIM` only accepts 3 or 4; the 5.12 Msps module is built from commit `d753681`, see [getting-started.md](getting-started.md).)*
   - **Periodic radio pauses (`~3 ms` every `~20 ms`) [C]:** the hardware stops writing the last slot ~150 µs before each pause (leaving samples from 3 ms earlier with a `-30` sample offset). The last `200 µs` are blanked (`FM_PAUSE_TAIL_BLANK`) with `CVBS_GAP_SAMPLE (-32768)`, the pause is filled up to `16 ms` (`FM_GAP_NS=18 ms`) and the 3 slots are watched on restart (`cur==0` fix). In a continuous 3.0 s capture (`docs/img/r1_3s_50fps.gif`): **148/149 fields within ±1 px vertically and 149/149 within ±1 px horizontally (`lock_losses=0`, `false_vs=0`)**.
   - **Squelch on IQ power at the source (`mag < [128, 512]`):** masks dead LNA drops (`IQ RMS = 2..10`) before `atan2`.
 - **Viewer `analog_view` (`analog/view/analog_view.c`) and CVBS decoder (`analog/src/cvbs_decoder.c`):**

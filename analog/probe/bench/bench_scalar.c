@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * bench_scalar.c: the committed scalar FM demod (SHADD16 + SMUAD/SMUSDX + SDIV pseudo-atan, FM_DECIM 6)
- * copied from analog_dma.c at a72a664, for timing comparisons in neon_bench. No squelch.
+ * copied from analog_dma.c at 6169a49, for timing comparisons in neon_bench. No squelch.
  */
 #include <stdint.h>
 
