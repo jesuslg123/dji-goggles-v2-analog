@@ -57,8 +57,7 @@ to need otherwise; stop and ask the human instead.
 - Tag every claim **[C]** confirmed (hardware or binary), **[I]** inferred,
   **[S]** assumed, **[?]** unknown, and say how it was measured. An agent's
   reasoning alone is never [C].
-- New research notes may be English or Spanish; README and CONTRIBUTING are
-  kept in both.
+- Write docs, comments and commit messages in English.
 - New source files start with `SPDX-License-Identifier: GPL-2.0-only`.
 - Commit messages say what was tested on the goggles and what was not, and end
   with the `Co-Authored-By` trailer of the assisting agent.

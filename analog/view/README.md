@@ -1,40 +1,42 @@
-# analog_view: mostrar imagen en las Goggles V2
+# analog_view: showing a picture on the Goggles V2
 
-Mod de prueba de la **salida de imagen** del receptor analógico. Muestra en las pantallas un cuadro en grises (PGM). Más adelante recibirá los cuadros del receptor que corra en la radio.
+Test mod for the analog receiver's **image output**. It shows a greyscale frame (PGM) on the screens. Later it will receive frames from the receiver running on the radio.
 
-> **Nota de revisión (2026‑12‑08):** ver [../../docs/sesion-2026-12-08-hallazgos-y-arquitectura.md](../../docs/sesion-2026-12-08-hallazgos-y-arquitectura.md).
-> - **Causa de los cuelgues/reinicios a los ~6 s identificada [C/I]:** `libduml_hal.so` / `libduml_frwk.so` abren `/dev/watchdog` (`Watchdog_Init`/`Watchdog_Feed`) y solo ceden el watchdog al kernel al salir por `SIGINT`; parar `dji_gls_wm150` y lanzar `dji_gls_wm150_original` a mano desde `adb` rompe el ciclo de watchdog y `RCCommon`. Debe cargarse siempre mediante `wtfos-modloader`.
-> - **Latencia y estabilidad de refresco:** `analog_view.c` reserva hoy `2 × 4,66 MB` pero hace `push_frame` una sola vez sobre `fb[0]` y sobreescribe `va[0]` en caliente con `mem_sync` cada 8 ms. Debe cambiarse a **double‑buffering real** (`fb[0]` ↔ `fb[1]`, `768 × 480/576` NV12 = ~550–660 KB por buffer) sincronizado con `duss_hal_display_wait_sync_signal`.
-> - **Dirección del buzón:** no usar `0x11F00000` (pisa `.data` de `XC4500 #1`); usar `0x0B6DA000`.
+> **Review note (2026‑12‑08):** see [../../docs/session-2026-12-08-findings-and-architecture.md](../../docs/session-2026-12-08-findings-and-architecture.md).
+> - **Cause of the hangs/reboots after ~6 s identified [C/I]:** `libduml_hal.so` / `libduml_frwk.so` open `/dev/watchdog` (`Watchdog_Init`/`Watchdog_Feed`) and only hand the watchdog back to the kernel when exiting on `SIGINT`; stopping `dji_gls_wm150` and starting `dji_gls_wm150_original` by hand from `adb` breaks the watchdog cycle and `RCCommon`. It must always be loaded through `wtfos-modloader`.
+> - **Latency and refresh stability:** `analog_view.c` currently allocates `2 × 4.66 MB` but calls `push_frame` only once on `fb[0]` and overwrites `va[0]` live with `mem_sync` every 8 ms. It should change to **real double-buffering** (`fb[0]` ↔ `fb[1]`, `768 × 480/576` NV12 = ~550–660 KB per buffer) synchronised with `duss_hal_display_wait_sync_signal`.
+> - **Mailbox address:** do not use `0x11F00000` (it overwrites `.data` of `XC4500 #1`); use `0x0B6DA000`.
 
-Etiquetas: **[C]** confirmado, **[I]** inferido, **[S]** supuesto, **[?]** desconocido.
+Tags: **[C]** confirmed, **[I]** inferred, **[S]** assumed, **[?]** unknown.
 
-## Resultado (2026‑12‑02)
+## Result (2026‑12‑02)
 
-**[C] Funciona.** Con el mod cargado en el interfaz de las gafas, la carta de ajuste decodificada por `analog_rx` (`analog/build/clean.pgm`, 720 × 576) **se ve en las pantallas**, confirmado por el usuario. `push_frame` devuelve 0 y el interfaz sigue funcionando.
+**[C] It works.** With the mod loaded in the goggles' UI, the test card decoded by `analog_rx` (`analog/build/clean.pgm`, 720 × 576) **shows on the screens**, confirmed by the user. `push_frame` returns 0 and the UI keeps working.
 
-## Cómo funciona
+## How it works
 
-Mismo método que [fpv-wtf/msp-osd](https://github.com/fpv-wtf/msp-osd) (`jni/hw/dji_display.c`, `jni/displayport_osd_shim.c`), reimplementado sin copiar código (msp-osd es GPL‑3):
+Same method as [fpv-wtf/msp-osd](https://github.com/fpv-wtf/msp-osd) (`jni/hw/dji_display.c`, `jni/displayport_osd_shim.c`), reimplemented without copying code (msp-osd is GPL‑3):
 
-1. Se carga **dentro de `dji_gls_wm150_original`**. El interfaz tiene `/dev/dmi_display_tx` en exclusiva, así que una app aparte no puede pintar (probado con `test_disp`).
-2. Intercepta dos funciones de `libduml_hal.so`:
-   - `duss_hal_mem_alloc`: la primera llamada da el manejador ion del interfaz;
-   - `duss_hal_display_aquire_plane`: cuando el interfaz reserva su plano 5, da la instancia de pantalla.
-3. Un hilo propio espera esos manejadores (en la prueba llegaron a los 1,1 s) y:
-   - reserva un plano extra (`aquire_plane` con modo 6 en V2, id pedido 6);
-   - configura la mezcla: `is_enable 1`, `blending_alg 1`, `order 2`, sin alfa global, `voffset 575`;
-   - reserva 2 búferes ion de `0x473100` bytes (1440 × 810 × 4) y los mapea;
-   - dibuja en el búfer 1, lo copia al 0 y hace **un único `push_frame`** del búfer 0. Las actualizaciones posteriores se escriben directamente en el búfer 0, que el hardware sigue leyendo.
-4. Formato en V2: `DUSS_PIXFMT_RGBA8888_GOGGLES_V2` = **20012**, 1440 × 810, stride 5760. Bytes por píxel: **B, G, R, A invertido** (0 = opaco, 255 = transparente).
+1. It is loaded **inside `dji_gls_wm150_original`**. The UI holds `/dev/dmi_display_tx` exclusively, so a separate app cannot draw (tested with `test_disp`).
+2. It hooks two functions of `libduml_hal.so`:
+   - `duss_hal_mem_alloc`: the first call yields the UI's ion handle;
+   - `duss_hal_display_aquire_plane`: when the UI acquires its plane 5, it yields the display instance.
+3. Its own thread waits for those handles (in the test they arrived after 1.1 s) and:
+   - acquires an extra plane (`aquire_plane` with mode 6 on V2, requested id 6);
+   - configures blending: `is_enable 1`, `blending_alg 1`, `order 2`, no global alpha, `voffset 575`;
+   - allocates 2 ion buffers of `0x473100` bytes (1440 × 810 × 4) and maps them;
+   - draws into buffer 1, copies it to 0 and does **a single `push_frame`** of buffer 0. Later updates are written straight into buffer 0, which the hardware keeps reading.
+4. Format on V2: `DUSS_PIXFMT_RGBA8888_GOGGLES_V2` = **20012**, 1440 × 810, stride 5760. Bytes per pixel: **B, G, R, inverted A** (0 = opaque, 255 = transparent).
 
-| Hecho | Certeza |
+| Fact | Certainty |
 |---|---|
-| Estructura `duss_frame_buffer`: empieza por `duss_object { int ref_count; void *lock; void (*on_released)(); }`. Sin `ref_count`, `push_frame` lee el formato como búfer y el interfaz se cae (`SIGSEGV` en `duss_hal_mem_get_size(0x4e2c)`) | [C] tombstone del primer intento |
-| La imagen sale encajada a toda la altura del plano (810 filas) y centrada | [C] visto por el usuario / [S] colocación exacta en cada ojo |
-| Qué hace exactamente el modo de plano 6 y el valor de `voffset` en V2 | [?] |
+| `duss_frame_buffer` structure: starts with `duss_object { int ref_count; void *lock; void (*on_released)(); }`. Without `ref_count`, `push_frame` reads the format as a buffer and the UI crashes (`SIGSEGV` in `duss_hal_mem_get_size(0x4e2c)`) | [C] tombstone of the first attempt |
+| The picture is fitted to the plane's full height (810 rows) and centred | [C] seen by the user / [S] exact placement in each eye |
+| What plane mode 6 and the `voffset` value do exactly on V2 | [?] |
 
-## Probarlo a mano
+## Trying it by hand
+
+> Superseded for normal use: load it with wtfos-modloader ([wtfos/README.md](wtfos/README.md), [docs/getting-started.md](../../docs/getting-started.md)). Starting the UI by hand breaks the watchdog cycle (see the note above).
 
 ```bash
 ./build.sh
@@ -48,62 +50,64 @@ adb push dist/libanalog_view.so /tmp/libanalog_view.so
 adb push ../build/clean.pgm /blackbox/analog_view.pgm
 ```
 
-Para el interfaz normal y arranca uno con el mod. La sesión de `adb` tiene que quedarse abierta: si se cierra, el interfaz arrancado a mano muere.
+Stop the normal UI and start one with the mod. The `adb` session must stay open: if it closes, the hand-started UI dies.
 
 ```bash
 adb shell 'setprop dji.glasses_wm150_service 0; sleep 3; cd /system/bin; LD_PRELOAD=/tmp/libanalog_view.so exec dji_gls_wm150_original -g -f'
 ```
 
-Para volver a la normalidad (con modloader, msp-osd, etc.):
+To go back to normal (with modloader, msp-osd, etc.):
 
 ```bash
 adb shell 'kill $(busybox pidof dji_gls_wm150_original); sleep 3; setprop dji.glasses_wm150_service 1'
 ```
 
-Log del mod: `/blackbox/analog_view.log`. La imagen dura `ANALOG_VIEW_SECONDS` (45 s) y después el plano se oculta. Modo de píxel en `/blackbox/analog_view.cfg`: `rgba` (por defecto, 1440 × 810), `nv12` (720 × 576 centrado) o `y8` (no admitido por la pantalla).
+Mod log: `/blackbox/analog_view.log`. The picture lasts `ANALOG_VIEW_SECONDS` (45 s) and then the plane is hidden. Pixel mode in `/blackbox/analog_view.cfg`: `rgba` (default, 1440 × 810), `nv12` (720 × 576 centred) or `y8` (not supported by the display).
 
-**Notas:**
+**Notes:**
 
-- Arrancando `dji_gls_wm150_original` a mano no se cargan los mods de wtfos (msp-osd, low‑band). Para uso normal habría que empaquetarlo para modloader y comprobar que convive con msp-osd, que intercepta las mismas funciones y usa el mismo id de plano.
-- El canal de vídeo del interfaz se puede seguir con `GlassVideoChnlUIManager::setNextVideoChannel` (1 reproducción, 3 vídeo en directo, 4 AV‑IN, según msp-osd).
+- Starting `dji_gls_wm150_original` by hand does not load the wtfos mods (msp-osd, low-band). For normal use it has to be packaged for modloader and checked to coexist with msp-osd, which hooks the same functions and uses the same plane id.
+- The UI's video channel can be followed with `GlassVideoChnlUIManager::setNextVideoChannel` (1 playback, 3 live video, 4 AV‑IN, according to msp-osd).
 
-## Formatos y memoria (2026‑12‑02, en hardware)
+## Formats and memory (2026‑12‑02, on hardware)
 
-| Hecho | Certeza | Evidencia |
+| Fact | Certainty | Evidence |
 |---|---|---|
-| El plano extra acepta **NV12** (`DUSS_PIXFMT_YUV8_SP420_YUV` = 2) de 720 × 576, stride 768, sin escalar: la carta se ve más pequeña y centrada | [C] | visto por el usuario, `push_frame` 0 |
-| `DUSS_PIXFMT_SINGLE_PLANE_8BIT` (40000, solo luma) **no se admite** | [C] | `push_frame` −1001 |
-| Los búferes ion del mod están en la memoria física **0x18825000 y 0x18C99000**, las mismas direcciones en dos arranques distintos, fuera de las zonas ion del device tree (0x13F00000–0x17300000, 0x1B300000–0x1B700000) | [C] | log del mod |
-| Esa memoria la lee el motor de pantalla (lado del R7) a partir de la dirección física que le pasa Linux, así que los maestros de bus del lado de la radio llegan a ella | [I] | `push_frame` funciona con esos búferes |
-| Si los DSP de la radio pueden direccionar esa memoria | [?] | mapa de direcciones de los DSP desconocido |
-| **Linux puede mapear la DDR del módem** con `mmap` de `/dev/mem` (solo lectura); `/dev/fmem` no admite `mmap` | [C] | `physmap` sobre 0x0B6DA000 y 0x11A00000, datos iguales a `dd` |
-| Copia desde esa DDR mapeada: **~54 MB/s** (con o sin `O_SYNC`) → 7,7 ms por cuadro de luma 720 × 576, ~19 % de un núcleo a 25 fps | [C] | `physmap ... bench` |
+| The extra plane accepts **NV12** (`DUSS_PIXFMT_YUV8_SP420_YUV` = 2) at 720 × 576, stride 768, unscaled: the card looks smaller and centred | [C] | seen by the user, `push_frame` 0 |
+| `DUSS_PIXFMT_SINGLE_PLANE_8BIT` (40000, luma only) **is not supported** | [C] | `push_frame` −1001 |
+| The mod's ion buffers are at physical memory **0x18825000 and 0x18C99000**, the same addresses across two different boots, outside the device tree's ion zones (0x13F00000–0x17300000, 0x1B300000–0x1B700000) | [C] | mod log |
+| That memory is read by the display engine (R7 side) from the physical address Linux passes it, so radio-side bus masters reach it | [I] | `push_frame` works with those buffers |
+| Whether the radio's DSPs can address that memory | [?] | DSP address map unknown |
+| **Linux can map the modem's DDR** with `mmap` of `/dev/mem` (read only); `/dev/fmem` does not support `mmap` | [C] | `physmap` on 0x0B6DA000 and 0x11A00000, data identical to `dd` |
+| Copying from that mapped DDR: **~54 MB/s** (with or without `O_SYNC`) → 7.7 ms per 720 × 576 luma frame, ~19 % of a core at 25 fps | [C] | `physmap ... bench` |
 
-`physmap.c` es la herramienta de esas medidas (solo lectura; usar solo direcciones de las regiones de `sdrs_log`).
+`physmap.c` is the tool for those measurements (read only; use only addresses from the `sdrs_log` regions).
 
-## Intercambio de cuadros radio → Linux (diseño)
+## Radio → Linux frame exchange (design)
 
-Opción elegida **[S]**, porque no exige que la radio conozca direcciones de Linux:
+Option chosen **[S]**, because it does not require the radio to know Linux addresses:
 
-1. El receptor en la radio escribe cada cuadro (luma 720 × 576, 8 bits) en un anillo de 2–3 cuadros dentro de **DDR del módem** que controle su propio firmware. Delante va una cabecera con magic, ancho, alto, stride, contador de secuencia por cuadro y cuadro listo.
-2. El mod de Linux mapea esa zona con `/dev/mem`, sondea el contador (p. ej. cada 5 ms) y copia la luma del último cuadro completo al plano Y del búfer **NV12** que se muestra. La crominancia es fija a 128 y el `push_frame` se hace una sola vez.
-3. Coste en Linux medido: ~8 ms por cuadro de copia.
+1. The receiver on the radio writes each frame (720 × 576 luma, 8 bits) into a ring of 2–3 frames inside **modem DDR** controlled by its own firmware. A header goes in front with magic, width, height, stride, a per-frame sequence counter and frame-ready.
+2. The Linux mod maps that area with `/dev/mem`, polls the counter (e.g. every 5 ms) and copies the luma of the latest complete frame into the Y plane of the displayed **NV12** buffer. Chroma is fixed at 128 and `push_frame` is done once.
+3. Measured cost on Linux: ~8 ms of copying per frame.
 
-Pendiente **[?]**: qué dirección de la DDR del módem usará el firmware propio de la radio para ese anillo. Debe ser una zona que el firmware de serie no use, o que el firmware propio reserve. La convención (dirección fija y formato de cabecera) se fija cuando exista el código de la radio.
+Pending **[?]**: which modem DDR address the custom radio firmware will use for that ring. It must be an area the stock firmware does not use, or that the custom firmware reserves. The convention (fixed address and header format) is set once the radio code exists.
 
-## Siguiente paso
+## Next step
 
-Conectarlo con el receptor siguiendo el diseño de arriba en cuanto haya código de radio que escriba cuadros.
+Connect it to the receiver following the design above as soon as there is radio code writing frames.
 
-## Modos con el receptor (2026‑12‑02)
+## Modes with the receiver (2026‑12‑02)
 
-`/blackbox/analog_view.mailbox` elige de dónde salen los cuadros:
+`/blackbox/analog_view.mailbox` chooses where frames come from:
 
-| Contenido del fichero | Modo | Estado |
+| File contents | Mode | Status |
 |---|---|---|
-| (no existe) | cuadro estático de `/blackbox/analog_view.pgm` o patrón de prueba, 45 s | **[C]** funciona |
-| `HEXADDR` (0x0B6DA000, 0x11A00000 o 0x11F00000, alineada a 4 KB) | vivo: copia el cuadro más reciente del buzón del DSP (`include/frame_mailbox.h`) | compila; sin DSP no se puede probar **[?]** |
-| `file:/ruta` | vivo desde un fichero (con `dist/mailbox_feed` como radio falsa) | se vio moverse la línea; luego las gafas se colgaron **[C]** |
-| `snap` | instantáneas: lee el buffer de IQ, decodifica en el ARM y pinta franjas rotando | sin verificar **[?]** |
+| (does not exist) | static frame from `/blackbox/analog_view.pgm` or test pattern, 45 s | **[C]** works |
+| `HEXADDR` (0x0B6DA000, 0x11A00000 or 0x11F00000, 4 KB aligned) | live: copies the most recent frame from the DSP mailbox (`include/frame_mailbox.h`) | builds; cannot be tested without the DSP **[?]** |
+| `file:/path` | live from a file (with `dist/mailbox_feed` as a fake radio) | the line was seen moving; then the goggles hung **[C]** |
+| `snap` | snapshots: reads the IQ buffer, decodes on the ARM and draws rotating strips | unverified **[?]** |
 
-Parar: `touch /blackbox/analog_view.stop`. Registro: `/blackbox/analog_view.log` (cada 2–3 s). `touch /blackbox/analog_view.nosync` desactiva la sincronización de caché por cuadro (más rápido). Ver el estado de fiabilidad en `analog/README.md`, «Estado final del visor».
+Stop: `touch /blackbox/analog_view.stop`. Log: `/blackbox/analog_view.log` (every 2–3 s). `touch /blackbox/analog_view.nosync` disables per-frame cache sync (faster). See the reliability status in `analog/README.md`, "Final state of the viewer".
+
+*Current behaviour (later than this table): `snap` reads the continuous `/dev/analog_fm` stream from `analog_dma.ko` when it is loaded, and `vring:0B6DA000` reads a baseband video ring; see [wtfos/README.md](wtfos/README.md) and [docs/getting-started.md](../../docs/getting-started.md).*

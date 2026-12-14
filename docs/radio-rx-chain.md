@@ -1,41 +1,41 @@
-# Radio de las Goggles V2: cadena de recepción
+# Goggles V2 radio: receive chain
 
-Notas de ingeniería inversa sobre cómo se procesa la señal de radio en las DJI Goggles V2 (gl170), desde la antena hasta el vídeo en pantalla. Este documento se va ampliando a medida que avanza el análisis.
+Reverse-engineering notes on how the radio signal is processed in the DJI Goggles V2 (gl170), from the antenna to the video on screen. This document grows as the analysis advances.
 
-## Niveles de certeza
+## Certainty levels
 
-Cada afirmación lleva una etiqueta:
+Each claim carries a tag:
 
-| Etiqueta | Significado |
+| Tag | Meaning |
 |---|---|
-| **[C] Confirmado** | Está literalmente en el binario (cadena, tabla, cabecera) o se ha medido en hardware. Se cita fichero y offset. |
-| **[I] Inferido** | Deducido de nombres de funciones, mensajes de error o terminología, sin desensamblar el código. Muy probable, pero no verificado. |
-| **[S] Supuesto** | Hipótesis basada en conocimiento general (LTE, CEVA, otros chips DJI). Puede ser incorrecta. |
+| **[C] Confirmed** | It is literally in the binary (string, table, header) or has been measured on hardware. File and offset are cited. |
+| **[I] Inferred** | Deduced from function names, error messages or terminology, without disassembling the code. Very likely, but not verified. |
+| **[S] Assumed** | Hypothesis based on general knowledge (LTE, CEVA, other DJI chips). It may be wrong. |
 
-Ningún punto de este documento procede todavía de desensamblado. Cuando se desensamble una función, la etiqueta pasará a [C] y se anotará la dirección.
+When this document started, none of its points came from disassembly. When a function is disassembled, the tag moves to [C] and the address is noted (sections 6.5 and later are from disassembly).
 
-## Fuentes
+## Sources
 
-| Fichero | Origen | Notas |
+| File | Origin | Notes |
 |---|---|---|
-| `cp.img` | `~/Downloads/gl170_v01.07.0000/decrypted/pkg/cp.img` (firmware V01.07.0000, build 10.05.20.64, fecha de cabecera 2023‑03‑21) | Descifrado con `dji_imah_fwsig.py`, clave TBIE‑2020‑02, firma no verificable (`-f`). Solo lectura: va firmado y no se puede modificar. |
-| `cp_RTOSa.bin` | Módulo de `cp.img`, modo DIY (wm150_gls, Vista/Air Unit) | sha256 `81b1ef3bc182b098…` |
-| `cp_X164a.bin` | Ídem, DSP CEVA X1643 | sha256 `48433319754cbd9a…` |
-| `cp_X450a.bin` | Ídem, DSP CEVA XC4500 #0 | sha256 `3ff5b01e3c94a04d…` |
-| `cp_X451a.bin` | Ídem, DSP CEVA XC4500 #1 | sha256 `c92fe09c3ca330eb…` |
-| `lib/modules/pigeon_modem.ko` | Este repositorio (build 10.00.16.84) | Driver del lado Linux. Es de un build anterior al del `cp.img`. |
+| `cp.img` | Firmware package `gl170_v01.07.0000`, `decrypted/pkg/cp.img` (firmware V01.07.0000, build 10.05.20.64, header date 2023‑03‑21; see [firmware-reference](firmware-reference.md)) | Decrypted with `dji_imah_fwsig.py`, key TBIE‑2020‑02, signature not verifiable (`-f`). Read-only: it is signed and cannot be modified. |
+| `cp_RTOSa.bin` | Module of `cp.img`, DIY mode (wm150_gls, Vista/Air Unit) | sha256 `81b1ef3bc182b098…` |
+| `cp_X164a.bin` | Same, CEVA X1643 DSP | sha256 `48433319754cbd9a…` |
+| `cp_X450a.bin` | Same, CEVA XC4500 #0 DSP | sha256 `3ff5b01e3c94a04d…` |
+| `cp_X451a.bin` | Same, CEVA XC4500 #1 DSP | sha256 `c92fe09c3ca330eb…` |
+| `lib/modules/pigeon_modem.ko` | Goggles rootfs (build 10.00.16.84) | Linux-side driver. It is from an older build than the `cp.img`. |
 
-Los offsets son posiciones dentro de cada `.bin` extraído (no direcciones de memoria). Las direcciones de carga están en las cabeceras `.ini` de cada módulo (por ejemplo, los RTOS enlazan en `0x10020000`).
+Offsets are positions inside each extracted `.bin` (not memory addresses). Load addresses are in each module's `.ini` headers (for example, the RTOS images link at `0x10020000`).
 
-Solo se ha mirado el conjunto de imágenes del modo DIY (sufijo `a`). Los modos O3, Avata y FPV usan otras imágenes (sufijos sin letra, `c`, `d`) que no se han revisado para esto.
+Only the DIY-mode image set (suffix `a`) has been examined. The O3, Avata and FPV modes use other images (suffixes with no letter, `c`, `d`) that have not been reviewed for this.
 
-## 1. Arquitectura: qué núcleo hace qué
+## 1. Architecture: which core does what
 
-**[C]** `cp_LIST.bin` asigna una imagen a cada núcleo, por modo (wm170_gls, wm150_gls, upgrade_rcss, wm169_gls, wm169_air_unit_gls):
+**[C]** `cp_LIST.bin` assigns an image to each core, per mode (wm170_gls, wm150_gls, upgrade_rcss, wm169_gls, wm169_air_unit_gls):
 
-| Núcleo | Imagen (`cp_LIST.bin`) | Módulo DIY | Dirección de carga |
+| Core | Image (`cp_LIST.bin`) | DIY module | Load address |
 |---|---|---|---|
-| ARM Cortex‑R7 | `pigeon_rta7.bin` (0xac) | `RTOSa` | `0x10420000` (enlaza en `0x10020000`) |
+| ARM Cortex‑R7 | `pigeon_rta7.bin` (0xac) | `RTOSa` | `0x10420000` (links at `0x10020000`) |
 | ARM Cortex‑M0 | `pigeon_m0.bin` (0x2c8) | `M0IMa` | `0x10000000` |
 | CEVA X1643 | `x1643.bin` (0x4e4) | `X164a` | `0x13000000` |
 | CEVA XC4500 #0 | `xc4500_0.bin` (0x700) | `X450a` | `0x14000000` |
@@ -43,374 +43,376 @@ Solo se ha mirado el conjunto de imágenes del modo DIY (sufijo `a`). Los modos 
 | — | `share_info.bin` (0xb38) | `SHRIa` | — |
 | — | — | `RFNVa`, `PHYSa` | `0x0B000000`, `0xBBD8000` |
 
-- **[I]** Que "rta7" sea Cortex‑R7 y que x1643/xc4500 sean los DSP CEVA‑X1643 y CEVA‑XC4500 se deduce de los nombres.
-- **[I]** `RFNV` = NVRAM de calibración RF. Se apoya en la cadena `RF_NVRAM LOAD ERR` del X1643 (0xacf68).
-- **[S]** `PHYS` = parámetros de capa física. Solo se basa en el nombre y en una cabecera pequeña sin interpretar.
-- **[I]** El X1643 tiene compilación `Jul  3 2020` (0xae160).
+- **[I]** That "rta7" is a Cortex‑R7 and that x1643/xc4500 are the CEVA‑X1643 and CEVA‑XC4500 DSPs is deduced from the names.
+- **[I]** `RFNV` = RF calibration NVRAM. Based on the X1643 string `RF_NVRAM LOAD ERR` (0xacf68).
+- **[S]** `PHYS` = physical-layer parameters. Based only on the name and a small uninterpreted header.
+- **[I]** The X1643 was built on `Jul  3 2020` (0xae160).
 
-**[I] Base LTE.** Toda la terminología es de LTE: subtrama, SFN, PDCCH, PDSCH, PUCCH, TB/CB, HARQ, cell search, RRC/RRM. Las rutas de fuentes son `../PigeonPs/custom/hlc/…`, `../PigeonPs/custom/mac/…`.
-**[S]** El PHY parece derivado de una pila LTE comercial (estilo LeadCore) adaptada por DJI.
+**[I] LTE base.** All the terminology is LTE: subframe, SFN, PDCCH, PDSCH, PUCCH, TB/CB, HARQ, cell search, RRC/RRM. Source paths are `../PigeonPs/custom/hlc/…`, `../PigeonPs/custom/mac/…`.
+**[S]** The PHY looks derived from a commercial LTE stack (LeadCore style) adapted by DJI.
 
-## 2. Recorrido de la señal (recepción, aire → gafas)
+## 2. Signal path (receive, air → goggles)
 
 ```
-antena ×2 → RF (LNA/PA, PLL) → ADC → Rx DFE (HW) → [XC4500 #0] sync + FFT + estimación de canal
-         → [XC4500 #1] ecualización MIMO + demapeo QAM → [HW BRP] decodificación de canal + HARQ
-         → [R7] MAC → AES → H.264 → vdec HW → LCDC/MIPI → pantallas
-                     └→ mensajes ICC / memoria compartida → Linux (pigeon_modem.ko)
+antenna ×2 → RF (LNA/PA, PLL) → ADC → Rx DFE (HW) → [XC4500 #0] sync + FFT + channel estimation
+         → [XC4500 #1] MIMO equalisation + QAM demapping → [HW BRP] channel decoding + HARQ
+         → [R7] MAC → AES → H.264 → HW vdec → LCDC/MIPI → screens
+                     └→ ICC messages / shared memory → Linux (pigeon_modem.ko)
 ```
 
-El X1643 no está en el camino de los datos. Coordina y temporiza todo lo anterior (RF, AGC, DFE, HARQ).
+The X1643 is not on the data path. It coordinates and times everything above (RF, AGC, DFE, HARQ).
 
-### 2.1 Antena y RF
+### 2.1 Antenna and RF
 
-- **[C]** El X1643 contiene el driver RF. Mensajes de error: `PLL LOCK FAIL` (0xabdec), `synt freq set value err` (0xad05c), `RC CAL FAIL` (0xac550), `input nf err` (0xabdfc), `2G freq offset is not support` (0xabe0c), `chain_num err` (0xabe4c).
-- **[C]** Habla con el hardware por I2C y SPI: `I2C0 ret:%d` (0xac73c, también I2C3/4/5), `INVALID SPI ID` (0xac7fc).
-- **[C]** Política del amplificador de potencia por banda: `UAVSS: 2G PABYPASS` (0xad5b0), `UAVSS: 5G NO_PABYPASS` (0xad5c4).
-  - **[I]** En 2,4 GHz se salta el PA; en 5,8 GHz se usa.
-- **[I]** Dos cadenas de recepción. Se basa en `chain_num`, `rx ant error` y en que el R7 registra `DRssi0` y `Drssi1` (0x267f4, 0x267fc).
-- **[C] (en hardware, ver memoria del proyecto)** La frecuencia se pasa como `nf` = MHz − 3186. El registro de radio `DlFreq 2398` coincidió con 5584 MHz medido con el cronómetro de vueltas.
-  - **[I]** Que el X1643 reciba ese mismo `nf` se basa en `input nf err` y `nf is error`.
-- **[S]** Qué transceptor RF es (integrado en el SoC o externo) está sin identificar.
+- **[C]** The X1643 contains the RF driver. Error messages: `PLL LOCK FAIL` (0xabdec), `synt freq set value err` (0xad05c), `RC CAL FAIL` (0xac550), `input nf err` (0xabdfc), `2G freq offset is not support` (0xabe0c), `chain_num err` (0xabe4c).
+- **[C]** It talks to the hardware over I2C and SPI: `I2C0 ret:%d` (0xac73c, also I2C3/4/5), `INVALID SPI ID` (0xac7fc).
+- **[C]** Power amplifier policy per band: `UAVSS: 2G PABYPASS` (0xad5b0), `UAVSS: 5G NO_PABYPASS` (0xad5c4).
+  - **[I]** At 2.4 GHz the PA is bypassed; at 5.8 GHz it is used.
+- **[I]** Two receive chains. Based on `chain_num`, `rx ant error` and the R7 logging `DRssi0` and `Drssi1` (0x267f4, 0x267fc).
+- **[C] (on hardware, see project memory)** The frequency is passed as `nf` = MHz − 3186. The radio log `DlFreq 2398` matched 5584 MHz measured with the lap timer.
+  - **[I]** That the X1643 receives that same `nf` is based on `input nf err` and `nf is error`.
+- **[S]** Which RF transceiver it is (integrated in the SoC or external) is unidentified.
 
-### 2.2 ADC y frontal digital (Rx DFE)
+### 2.2 ADC and digital front end (Rx DFE)
 
-- **[C]** El X1643 configura un bloque "Rx DFE": `DdRxDfeInitAddWinCoef: rxdfe path index error!` (0xab91c), `rx dfe bitmap err`.
-- **[I]** El DFE es hardware y aplica ventana/filtrado por cada camino de antena. Se deduce de "path index" y de que el DSP solo escribe coeficientes.
-- **[S]** El DFE incluye diezmado, corrección DC/IQ y conversión de frecuencia, como en un frontal LTE típico. No hay cadenas que lo confirmen.
-- **[C]** Hay mensajes `DAC ABB MAPPING ERROR` (lado TX, ABB = analog baseband).
+- **[C]** The X1643 configures an "Rx DFE" block: `DdRxDfeInitAddWinCoef: rxdfe path index error!` (0xab91c), `rx dfe bitmap err`.
+- **[I]** The DFE is hardware and applies windowing/filtering per antenna path. Deduced from "path index" and from the DSP only writing coefficients.
+- **[S]** The DFE includes decimation, DC/IQ correction and frequency conversion, as in a typical LTE front end. No strings confirm it.
+- **[C]** There are `DAC ABB MAPPING ERROR` messages (TX side, ABB = analog baseband).
 
 ### 2.3 AGC
 
-- **[C]** El AGC está en el X1643: `agc can't get fine` (0xac5cc), `agc index out of range.` (0xad018), `DEBUG MGAP AGC` (0xae068).
-- **[I]** Es un lazo por software con una tabla de ganancias indexada y una fase gruesa y otra fina ("can't get fine").
-- **[I]** Usa huecos de medida (MGAP) para medir. No es compatible con LBT a la vez: `Cannot support LBT and MGAP in the same time!` (0xae4b0).
-- **[C] (2026‑12‑09)** Tablas de ganancia del AGC localizadas en la sección `.data` DDR de `cp_X164a.bin`: **`0x11610C74`** (2,4 GHz, ≥ 58 entradas × 8 B) y **`0x11610E4C`** (5,8 GHz, ≥ 58 entradas × 8 B), formato `int16[4] = {gain_dB (-46..+27), lna_idx (0..3), tia_idx (0..2), pga_idx}`, más tabla auxiliar en **`0x11611060`** (stride 6 B). Residen en DDR protegida por `f0480000.tzasc`. `cp_RFNVa.bin` (`0x0000..0x5FFF`) usa tablas firmadas `int8` con centinela `0x9c` (`-100`, entrada deshabilitada), idénticas a `pwr.bin` de Sparrow2 (Goggles 3).
+- **[C]** The AGC is in the X1643: `agc can't get fine` (0xac5cc), `agc index out of range.` (0xad018), `DEBUG MGAP AGC` (0xae068).
+- **[I]** It is a software loop with an indexed gain table and a coarse and a fine phase ("can't get fine").
+- **[I]** It uses measurement gaps (MGAP) to measure. It is not compatible with LBT at the same time: `Cannot support LBT and MGAP in the same time!` (0xae4b0).
+- **[C] (2026‑12‑09)** AGC gain tables located in the DDR `.data` section of `cp_X164a.bin`: **`0x11610C74`** (2.4 GHz, ≥ 58 entries × 8 B) and **`0x11610E4C`** (5.8 GHz, ≥ 58 entries × 8 B), format `int16[4] = {gain_dB (-46..+27), lna_idx (0..3), tia_idx (0..2), pga_idx}`, plus an auxiliary table at **`0x11611060`** (6 B stride). They live in DDR protected by `f0480000.tzasc`. `cp_RFNVa.bin` (`0x0000..0x5FFF`) uses signed `int8` tables with sentinel `0x9c` (`-100`, disabled entry), identical to Sparrow2's `pwr.bin` (Goggles 3).
 
-### 2.4 Temporización (trama y TPU)
+### 2.4 Timing (frame and TPU)
 
-- **[C]** El X1643 gestiona un temporizador de trama y una unidad de "timing points": `DjiFrameTimerCreate` (0xad210), `TP INSTR OVERFLOW` (0xad170), `spi cmd num overflow`, `TP gap time overflow`, conversiones `dd_local2abs` y `dd_net2local`.
-- **[I]** Los comandos SPI al RF (cambios de ganancia o frecuencia) se programan para ejecutarse en instantes concretos de cada subtrama, como en un módem LTE.
-- **[I]** La subtrama dura 1 ms. Los presupuestos de tiempo de los DSP son de 1 a 1,2 ms (ver 2.5 y 2.6).
+- **[C]** The X1643 manages a frame timer and a "timing points" unit: `DjiFrameTimerCreate` (0xad210), `TP INSTR OVERFLOW` (0xad170), `spi cmd num overflow`, `TP gap time overflow`, conversions `dd_local2abs` and `dd_net2local`.
+- **[I]** SPI commands to the RF (gain or frequency changes) are scheduled to run at specific instants of each subframe, as in an LTE modem.
+- **[I]** The subframe lasts 1 ms. The DSPs' time budgets are 1 to 1.2 ms (see 2.5 and 2.6).
 
-### 2.5 Sincronización, FFT y estimación de canal (XC4500 #0)
+### 2.5 Synchronisation, FFT and channel estimation (XC4500 #0)
 
-- **[C]** Sincronización: `slot_peak_pos error!` (0x75764), `sync: wrong ics mode` (0x75718), `Bin Try Index Error!` (0x755c8), `sync: do not support bw<=5Mhz`, `Not Support DL 5M Sync!`.
-  - **[I]** ICS = búsqueda inicial del enlace ("initial cell search"). El pico de slot es la detección del sincronismo.
-  - **[S]** "Bin try" es la búsqueda del error de frecuencia (CFO) probando varios desplazamientos.
+- **[C]** Synchronisation: `slot_peak_pos error!` (0x75764), `sync: wrong ics mode` (0x75718), `Bin Try Index Error!` (0x755c8), `sync: do not support bw<=5Mhz`, `Not Support DL 5M Sync!`.
+  - **[I]** ICS = initial link search ("initial cell search"). The slot peak is sync detection.
+  - **[S]** "Bin try" is the frequency error (CFO) search trying several offsets.
 - **[C]** FFT: `wrong ifft size` (0x755b8), `fft m int msg invalid` (0x75a38).
-- **[C]** Estimación de canal con presupuesto de tiempo: `DL RxChEst runs longer than 1.2ms` (0x75998), `UL RxChEst runs longer than 1ms`, `invalid rs type` (0x75858).
-  - **[I]** Usa señales de referencia (RS) piloto, como LTE.
-- **[C]** Conversión a dB: `algo_cf linear to db outdata format is error!` (0x75a90).
-  - **[I]** Aquí se calculan las medidas de potencia y SNR que luego reporta el X1643 (`SIGNAL:slave=%d,time=%ld, snr=%d`, X1643 0xae0e8).
+- **[C]** Channel estimation with a time budget: `DL RxChEst runs longer than 1.2ms` (0x75998), `UL RxChEst runs longer than 1ms`, `invalid rs type` (0x75858).
+  - **[I]** It uses pilot reference signals (RS), like LTE.
+- **[C]** Conversion to dB: `algo_cf linear to db outdata format is error!` (0x75a90).
+  - **[I]** This is where the power and SNR measurements later reported by the X1643 are computed (`SIGNAL:slave=%d,time=%ld, snr=%d`, X1643 0xae0e8).
 
-### 2.6 Demodulación (XC4500 #1)
+### 2.6 Demodulation (XC4500 #1)
 
 - **[C]** MIMO: `DdMimoMemAllocLookup: invalid bw ind` (0x678fc), `mimo error int !`.
-  - **[I]** Combina o ecualiza las dos antenas de recepción. Puede ser MRC o MIMO real; no se sabe cuál.
-- **[C]** Modulación: `e_modulation_type error` (0x679e8), `not soupport modulation type!!!!` (0x67b6c).
-  - **[I]** Demapeo QAM a bits blandos (LLR).
-- **[C]** Tareas: `AlgoSc2RxPriTask`, `AlgoSc2RxSecTask`, `AlgoSc2TxTask`, `AlgoSc2BitRevTask` (0x67e24).
-  - **[S]** BitRev = reordenación de bits (desentrelazado) antes del decodificador.
-- **[C]** Presupuesto: `DL RxDemod runs longer than 1ms` (0x67ad8).
+  - **[I]** Combines or equalises the two receive antennas. It may be MRC or real MIMO; unknown which.
+- **[C]** Modulation: `e_modulation_type error` (0x679e8), `not soupport modulation type!!!!` (0x67b6c).
+  - **[I]** QAM demapping to soft bits (LLR).
+- **[C]** Tasks: `AlgoSc2RxPriTask`, `AlgoSc2RxSecTask`, `AlgoSc2TxTask`, `AlgoSc2BitRevTask` (0x67e24).
+  - **[S]** BitRev = bit reordering (deinterleaving) before the decoder.
+- **[C]** Budget: `DL RxDemod runs longer than 1ms` (0x67ad8).
 - **[C]** `SRC os number error` (0x67a78), `SRC bandwith error`.
-  - **[S]** SRC = conversor de frecuencia de muestreo con factor de sobremuestreo. Sin confirmar.
+  - **[S]** SRC = sample rate converter with an oversampling factor. Unconfirmed.
 
-### 2.7 Decodificación de canal y HARQ
+### 2.7 Channel decoding and HARQ
 
-- **[C]** `DdTxBrpOneTbComputeCbInfo: F is not zero.` (X1643 0xab718). También aparece en el X451.
-  - **[I]** Es la segmentación de un bloque de transporte (TB) en bloques de código (CB) con F bits de relleno, exactamente el procedimiento del turbo‑código de LTE (TS 36.212). Indica codificación de tipo turbo, no LDPC.
-  - **[I]** "BRP" (bit rate processing) es un acelerador hardware: `DdTxBrp: Reset Overtime!`, `1 Tb Complete Overtime!`. Las cadenas encontradas son del lado TX.
-  - **[S]** La decodificación RX también se hace en el BRP. No hay cadena equivalente "DdRxBrp" que lo confirme.
-- **[C]** HARQ en el X1643: `DL HARQ index error` (0xadea4), `UL HARQ index error`, `UAV not support harq`, `UL not support harq!`.
-  - **[I]** Hay retransmisiones HARQ en bajada y no en subida.
+- **[C]** `DdTxBrpOneTbComputeCbInfo: F is not zero.` (X1643 0xab718). Also appears in the X451.
+  - **[I]** It is the segmentation of a transport block (TB) into code blocks (CB) with F filler bits, exactly LTE's turbo-code procedure (TS 36.212). It points to turbo-type coding, not LDPC.
+  - **[I]** "BRP" (bit rate processing) is a hardware accelerator: `DdTxBrp: Reset Overtime!`, `1 Tb Complete Overtime!`. The strings found are TX side.
+  - **[S]** RX decoding is also done in the BRP. No equivalent "DdRxBrp" string confirms it.
+- **[C]** HARQ in the X1643: `DL HARQ index error` (0xadea4), `UL HARQ index error`, `UAV not support harq`, `UL not support harq!`.
+  - **[I]** There are HARQ retransmissions on the downlink and not on the uplink.
 
-### 2.8 Capas altas en el R7 (RTOSa)
+### 2.8 Upper layers on the R7 (RTOSa)
 
-- **[C]** Ficheros fuente: `dji_hlc.c` (0x15f1f), `dji_rrc.c` (0x3e40b), `dji_rrm.c` (0x45ee7), `dji_tbs_map.c` (0x4ebcb), `dji_hlc_x1643_intf.c` (0x3c91b), `dji_apcp_shram_intf.c` (0x1591f), `media_mac_if.c` (0x6b6e7), `dji_aes.c` (0x7cfce).
-  - **[I]** HLC = control de enlace. Decide frecuencia, ancho de banda y MCS, y envía órdenes al X1643. RRC/RRM gestionan estados y recursos. `tbs_map` traduce el MCS a tamaño de bloque.
-- **[C]** Cifrado: `sdr_sec, AES256 …` (0x805a0), `algo_type == E_SECURE_AES_256 || algo_type == E_SECURE_AES_128`, claves de sesión guardadas en `data/sdr_sec_record`.
-  - **[I]** El flujo de vídeo va cifrado con AES y se descifra en el R7.
-- **[C]** Decodificador de vídeo y pantalla en el mismo RTOS: `h264hwd_decoder.c` (0xce4d0), `wl_codec_vdec` (0x113609), LCDC/MIPI DSI, `LT9611` (0x71139, salida HDMI).
-  - **[I]** El H.264 se decodifica en hardware controlado por el R7 y se envía directamente a las pantallas. Linux no participa en el camino del vídeo.
-  - **[S]** En los modos que no son DIY el reparto podría cambiar. Sin revisar.
-- **[C]** Registros visibles: `DlFreq` (0x26738), `DRssi0`, `Drssi1`.
-- **[C]** Escaneo de canales de carreras: `P_L1C_HLC_SCAN_RACING_CHN_IND: num=%d, bw=%d, mode=%d, ch_info=[…]` (0x190f44).
-  - **[I]** Devuelve por canal un valor de ocupación y potencia. Es lo más parecido a un analizador de espectro que existe, pero no da la señal.
+- **[C]** Source files: `dji_hlc.c` (0x15f1f), `dji_rrc.c` (0x3e40b), `dji_rrm.c` (0x45ee7), `dji_tbs_map.c` (0x4ebcb), `dji_hlc_x1643_intf.c` (0x3c91b), `dji_apcp_shram_intf.c` (0x1591f), `media_mac_if.c` (0x6b6e7), `dji_aes.c` (0x7cfce).
+  - **[I]** HLC = link control. Decides frequency, bandwidth and MCS, and sends orders to the X1643. RRC/RRM manage states and resources. `tbs_map` translates MCS into block size.
+- **[C]** Encryption: `sdr_sec, AES256 …` (0x805a0), `algo_type == E_SECURE_AES_256 || algo_type == E_SECURE_AES_128`, session keys stored in `data/sdr_sec_record`.
+  - **[I]** The video stream is AES-encrypted and decrypted on the R7.
+- **[C]** Video decoder and display in the same RTOS: `h264hwd_decoder.c` (0xce4d0), `wl_codec_vdec` (0x113609), LCDC/MIPI DSI, `LT9611` (0x71139, HDMI output).
+  - **[I]** H.264 is decoded in hardware controlled by the R7 and sent directly to the screens. Linux is not on the video path.
+  - **[S]** In non-DIY modes the split could change. Not reviewed.
+- **[C]** Visible logs: `DlFreq` (0x26738), `DRssi0`, `Drssi1`.
+- **[C]** Racing channel scan: `P_L1C_HLC_SCAN_RACING_CHN_IND: num=%d, bw=%d, mode=%d, ch_info=[…]` (0x190f44).
+  - **[I]** Returns an occupancy and power value per channel. It is the closest thing to a spectrum analyser that exists, but it does not give the signal.
 
-### 2.9 Lado Linux
+### 2.9 Linux side
 
-- **[C]** `pigeon_modem.ko` está compilado desde `…/driver/icc_v2/…` (0x7c32a). Hace de puente: abre canales ICC, mapea memoria de recepción y entrega paquetes (`GET_BRIDGE_RX_PKT` 0x8a77, `fail to remap rx memory` 0x8064).
-- **[I]** Por ahí pasan mensajes de control, estado y registros del CP, no muestras IQ.
-- **[I]** El R7 tiene un interfaz de memoria compartida AP/CP (`dji_apcp_shram_intf.c`). Encaja con la estructura compartida `0x0B52A000` vista en el análisis del emparejamiento (bindfix).
+- **[C]** `pigeon_modem.ko` is built from `…/driver/icc_v2/…` (0x7c32a). It acts as a bridge: opens ICC channels, maps receive memory and delivers packets (`GET_BRIDGE_RX_PKT` 0x8a77, `fail to remap rx memory` 0x8064).
+- **[I]** What goes through it is control messages, status and CP logs, not IQ samples.
+- **[I]** The R7 has an AP/CP shared memory interface (`dji_apcp_shram_intf.c`). It fits the shared structure at `0x0B52A000` seen in the pairing analysis (bindfix).
 
-## 3. Formato del enlace
+## 3. Link format
 
-| Dato | Valor | Certeza | Evidencia |
+| Item | Value | Certainty | Evidence |
 |---|---|---|---|
-| Anchos de bajada | 10 / 20 / 40 MHz | [C] | assert en RTOSa con `E_L1C_BANDWIDTH_10M/20M/40M` (0x1910aa) |
-| Ancho de subida | 1,4 MHz | [C] | `pMsg->t_config.u16_ul_bandwidth == E_L1C_BANDWIDTH_1P4M` (0x1842b) |
-| Bajada < 10 MHz | no admitida en sincronización | [C] | `sync: do not support bw<=5Mhz` (X450) |
-| Canales de bajada | PDCCH0, PDCCH1 (control), PDSCH (datos/vídeo) | [C] nombres / [I] función | `pdcch0 only`, `pdsch sync type error` (X450); `pdcch0payload.bin`, `pdschpayload.bin` (X164) |
-| Canales de subida | PUCCH1, PRSCH | [C] nombres / [I] función | `PUCCH1 Payload Overflow` (X164 0xae3a0), `prsch rx ant error` (X450 0x75cf4) |
-| Subtrama | 1 ms | [I] | presupuestos de 1 / 1,2 ms en X450/X451 |
-| Modulación | OFDM en bajada | [I] | FFT/IFFT, RS, estimación de canal |
-| Codificación | tipo turbo (segmentación LTE) | [I] | `F is not zero` |
-| LBT / huecos de medida | existen | [C] | `Cannot support LBT and MGAP…` |
-| Frecuencia | `nf` = MHz − 3186 | [C] (hardware) | `DlFreq 2398` = 5584 MHz |
+| Downlink bandwidths | 10 / 20 / 40 MHz | [C] | assert in RTOSa with `E_L1C_BANDWIDTH_10M/20M/40M` (0x1910aa) |
+| Uplink bandwidth | 1.4 MHz | [C] | `pMsg->t_config.u16_ul_bandwidth == E_L1C_BANDWIDTH_1P4M` (0x1842b) |
+| Downlink < 10 MHz | not supported in sync | [C] | `sync: do not support bw<=5Mhz` (X450) |
+| Downlink channels | PDCCH0, PDCCH1 (control), PDSCH (data/video) | [C] names / [I] function | `pdcch0 only`, `pdsch sync type error` (X450); `pdcch0payload.bin`, `pdschpayload.bin` (X164) |
+| Uplink channels | PUCCH1, PRSCH | [C] names / [I] function | `PUCCH1 Payload Overflow` (X164 0xae3a0), `prsch rx ant error` (X450 0x75cf4) |
+| Subframe | 1 ms | [I] | 1 / 1.2 ms budgets in X450/X451 |
+| Modulation | OFDM on the downlink | [I] | FFT/IFFT, RS, channel estimation |
+| Coding | turbo type (LTE segmentation) | [I] | `F is not zero` |
+| LBT / measurement gaps | exist | [C] | `Cannot support LBT and MGAP…` |
+| Frequency | `nf` = MHz − 3186 | [C] (hardware) | `DlFreq 2398` = 5584 MHz |
 
-## 4. Implicaciones para los proyectos
+## 4. Implications for the projects
 
-| Afirmación | Certeza |
+*(Written before 2026‑12‑08; later superseded in part: the project now reads the IQ ring from a Linux kernel module and demodulates FM on the Cortex‑A7, see [analog-status.md](analog-status.md).)*
+
+| Claim | Certainty |
 |---|---|
-| Las muestras IQ solo existen en el DFE y en la memoria de los DSP. | [I] |
-| No hay ninguna vía que *exporte* IQ a Linux en tiempo real. Sí se puede leer memoria física con `/dev/fmem` (sección 6.3), lo que permitiría instantáneas si se localiza el búfer. | [I] sin exportación; [C] `/dev/fmem` |
-| El `cp.img` va firmado (PRAK) y no se puede re‑firmar, así que cambiar el procesado de los DSP (por ejemplo, para demodular FM analógico) no es viable. | [C] firma no verificable con claves públicas; [I] que el arranque la compruebe |
-| Lo que sí se puede controlar desde Linux: frecuencia (mod low‑band, verificado en hardware), ancho de banda y MCS mediante mensajes, y leer RSSI/SNR/escaneo. | [C] frecuencia; [I] el resto |
+| IQ samples only exist in the DFE and in DSP memory. | [I] |
+| There is no path that *exports* IQ to Linux in real time. Physical memory can be read with `/dev/fmem` (section 6.3), which would allow snapshots if the buffer is located. | [I] no export; [C] `/dev/fmem` |
+| `cp.img` is signed (PRAK) and cannot be re-signed, so changing the DSPs' processing (for example, to demodulate analog FM) is not viable. | [C] signature not verifiable with public keys; [I] that boot checks it |
+| What can be controlled from Linux: frequency (low-band mod, verified on hardware), bandwidth and MCS through messages, and reading RSSI/SNR/scan. | [C] frequency; [I] the rest |
 
-## 5. IQ, demodulación y recepción de analógico
+## 5. IQ, demodulation and analog reception
 
-### 5.1 Qué parte de la cadena depende del tipo de señal
+### 5.1 Which part of the chain depends on the signal type
 
-| Etapa | ¿Sirve para cualquier señal? | Certeza |
+| Stage | Works for any signal? | Certainty |
 |---|---|---|
-| Antena, LNA, PLL (2.1) | Sí. Sintoniza cualquier frecuencia dentro de su rango; el mod low‑band lo demuestra (5584 MHz). | [C] frecuencia fuera de tabla; [S] rango exacto del sintetizador |
-| ADC + Rx DFE (2.2) | Sí. Entrega muestras IQ de lo que haya en el canal, sea cual sea el tipo de modulación. | [C] búfer IQ visto en hardware (6.4); [S] frecuencia de muestreo |
-| AGC (2.3) | Casi. Ajusta la ganancia según potencia, pero sus medidas se programan en la trama DJI. | [I] |
-| Sync / FFT / estimación de canal (2.5) | **No.** Busca el sincronismo de la señal DJI. Si no lo encuentra, no pasa nada a las etapas siguientes. | [I] |
-| Demodulación y decodificación (2.6, 2.7) | **No.** OFDM + QAM + turbo, específico del enlace DJI. | [I] |
+| Antenna, LNA, PLL (2.1) | Yes. Tunes any frequency within its range; the low-band mod proves it (5584 MHz). | [C] off-table frequency; [S] exact synthesiser range |
+| ADC + Rx DFE (2.2) | Yes. Delivers IQ samples of whatever is in the channel, whatever the modulation. | [C] IQ buffer seen on hardware (6.4); [S] sample rate |
+| AGC (2.3) | Almost. Adjusts the gain by power, but its measurements are scheduled in the DJI frame. | [I] |
+| Sync / FFT / channel estimation (2.5) | **No.** Looks for the DJI signal's sync. If it doesn't find it, nothing passes to the following stages. | [I] |
+| Demodulation and decoding (2.6, 2.7) | **No.** OFDM + QAM + turbo, specific to the DJI link. | [I] |
 
-**[I]** Las muestras IQ son el último punto donde la señal es "genérica". Recibir otra modulación (por ejemplo FM analógico) exigiría código nuevo justo ahí, en lugar de la etapa de sincronización.
+**[I]** The IQ samples are the last point where the signal is "generic". Receiving another modulation (for example analog FM) would require new code right there, in place of the sync stage.
 
-### 5.2 Qué haría falta para analógico (FM, 5,8 GHz)
+### 5.2 What analog would need (FM, 5.8 GHz)
 
-Pasos de un receptor de vídeo analógico y quién los haría:
+Steps of an analog video receiver and who would do them:
 
-| Paso | Dónde tendría que ejecutarse | Viable | Certeza |
+| Step | Where it would have to run | Viable | Certainty |
 |---|---|---|---|
-| Sintonizar 5,3–5,9 GHz | RF actual | Sí | [C] rango probado en 5584 MHz; [S] resto |
-| Filtrar ~20 MHz de canal | DFE en modo 20 MHz | Sí, la banda pasante es ~19 MHz (62 % de 30,72 Msps) | [C] forma del filtro medida; [I] fs = 30,72 Msps |
-| Discriminador FM (IQ → vídeo compuesto) | Código nuevo en un DSP CEVA | **No**: código de DSP firmado | [C] firma PRAK no verificable con claves públicas; [I] que se compruebe al arrancar |
-| Decodificar PAL/NTSC (sincronismos, color) | Código nuevo en DSP o R7 | **No**: firmado | ídem |
-| Llevar la imagen a las pantallas | Pipeline LCDC del R7 | Solo desde el R7 (firmado) | [I] |
+| Tune 5.3–5.9 GHz | Current RF | Yes | [C] range tested at 5584 MHz; [S] the rest |
+| Filter ~20 MHz of channel | DFE in 20 MHz mode | Yes, the passband is ~19 MHz (62 % of 30.72 Msps) | [C] filter shape measured; [I] fs = 30.72 Msps |
+| FM discriminator (IQ → composite video) | New code on a CEVA DSP | **No**: signed DSP code | [C] PRAK signature not verifiable with public keys; [I] that it is checked at boot |
+| Decode PAL/NTSC (sync, colour) | New code on DSP or R7 | **No**: signed | same |
+| Bring the picture to the screens | R7's LCDC pipeline | Only from the R7 (signed) | [I] |
 
-### 5.3 Formas de sacar IQ que existen
+### 5.3 Existing ways to get IQ out
 
-- **[C]** Estadísticas del enlace visibles en el registro del R7 (cadenas contiguas en `cp_RTOSa.bin` 0x26738–0x26814): `DlFreq`, `DlBw`, `UlMcs`, `DlMcs`, `TxPower`, `goodput`, `fSINR`, `noise0`, `noise1`, `SINR0`, `SINR1`, `RSSI0`, `RSSI1`, `RSRP0`, `RSRP1`, `DRssi0`, `Drssi1`, `fFO1`.
-  - **[I]** Son valores agregados (dB, offset de frecuencia), no muestras.
-- **[C]** Escaneo de canales de carreras (2.8): ocupación por canal.
-- **[C]** `DIAG recv DUMP_MEM_REQ %x, %d` (0x4d80): lectura de memoria por diagnóstico.
-  - **[S]** En teoría podría leer un búfer IQ de la memoria de un DSP. En la práctica serían instantáneas sueltas, sin tiempo real: inútil para vídeo y sin probar.
+- **[C]** Link statistics visible in the R7 log (contiguous strings in `cp_RTOSa.bin` 0x26738–0x26814): `DlFreq`, `DlBw`, `UlMcs`, `DlMcs`, `TxPower`, `goodput`, `fSINR`, `noise0`, `noise1`, `SINR0`, `SINR1`, `RSSI0`, `RSSI1`, `RSRP0`, `RSRP1`, `DRssi0`, `Drssi1`, `fFO1`.
+  - **[I]** They are aggregate values (dB, frequency offset), not samples.
+- **[C]** Racing channel scan (2.8): occupancy per channel.
+- **[C]** `DIAG recv DUMP_MEM_REQ %x, %d` (0x4d80): memory read for diagnostics.
+  - **[S]** In theory it could read an IQ buffer from a DSP's memory. In practice it would be isolated snapshots, not real time: useless for video and untested.
 - **[C]** `CPA7_dump_file`, `DSP0_dump_file`, `DSP1_dump_file` (0x24434–0x24454).
-  - **[I]** Volcados de memoria tras un fallo (assert), no un flujo de datos.
+  - **[I]** Memory dumps after a failure (assert), not a data stream.
 - **[C]** `u32_tpu_snapshot_type` (X1643 0xac8bc).
-  - **[S]** Es una captura de tiempos de la TPU, no de muestras.
+  - **[S]** It is a TPU timing capture, not samples.
 
-- **[C]** Linux puede leer memoria física con `/dev/fmem`, incluidas las memorias de los DSP que vuelca `sdrs_log` (sección 6.3).
-  - **[S]** Si el búfer IQ está en una de ellas, se pueden sacar instantáneas de IQ desde Linux. Sería lento y sin tiempo real, pero basta para localizar el búfer y estudiar su formato.
+- **[C]** Linux can read physical memory with `/dev/fmem`, including the DSP memories that `sdrs_log` dumps (section 6.3).
+  - **[S]** If the IQ buffer is in one of them, IQ snapshots can be taken from Linux. It would be slow and not real time, but enough to locate the buffer and study its format.
 
-**[I] Conclusión:** no hay ningún flujo IQ continuo hacia Linux. Como mucho, instantáneas por `/dev/fmem`.
+**[I] Conclusion:** there is no continuous IQ stream to Linux. At most, snapshots through `/dev/fmem`.
 
-### 5.4 La vía que sí existe: AV‑in (ADV7280)
+### 5.4 The path that does exist: AV‑in (ADV7280)
 
-- **[C]** El R7 tiene un driver completo del decodificador de vídeo analógico ADV7280M (`adv7280m: … init`, `set_video_standard`, `video_streamon`, `read_status`, `free_run`; 0x926e4–0x93964) y el mensaje `ANALOG_MODE_SET_REQ:` (0x352d4).
-- **[I]** Ese chip recibe vídeo compuesto por un pin físico (entrada AV) y lo convierte a digital para las pantallas. Ya hace el paso "decodificar PAL/NTSC" en hardware.
-- **[S]** La forma realista de ver analógico en las gafas es un receptor externo de 5,8 GHz (módulo tipo RX5808) conectado a esa entrada AV. No necesita tocar firmware firmado.
-- **[S]** No se sabe cómo lo hace el mod analógico de Visor para Goggles 3; su web pública no da detalles.
+- **[C]** The R7 has a full driver for the ADV7280M analog video decoder (`adv7280m: … init`, `set_video_standard`, `video_streamon`, `read_status`, `free_run`; 0x926e4–0x93964) and the message `ANALOG_MODE_SET_REQ:` (0x352d4).
+- **[I]** That chip receives composite video on a physical pin (AV input) and converts it to digital for the screens. It already does the "decode PAL/NTSC" step in hardware.
+- **[S]** The realistic way to see analog on the goggles is an external 5.8 GHz receiver (RX5808-type module) connected to that AV input. It does not need to touch signed firmware.
+- **[S]** How Visor's analog mod for Goggles 3 does it is unknown; its public website gives no details.
 
-## 6. Mapa de memoria y canales AP↔CP
+## 6. Memory map and AP↔CP channels
 
-Fuente: device tree de Linux en `normal.img` (firmware V01.07, descifrado con TBIE‑2020‑02). Hay 6 DTB; el de nuestras gafas es `DTB2`, modelo "DJI Pigeon WM170 GLASS V2". El nodo `modem` es idéntico en el DTB7 (WM150 GLASS V5).
+Source: Linux device tree in `normal.img` (firmware V01.07, decrypted with TBIE‑2020‑02). There are 6 DTBs; our goggles' one is `DTB2`, model "DJI Pigeon WM170 GLASS V2". The `modem` node is identical in DTB7 (WM150 GLASS V5).
 
-### 6.1 Memoria
+### 6.1 Memory
 
-| Rango | Uso | Certeza |
+| Range | Use | Certainty |
 |---|---|---|
-| `0x08000000`–`0x13F00000` | `modem_rsv_region@0`, `no-map`: DDR reservada al CP (imágenes, búferes) | [C] |
+| `0x08000000`–`0x13F00000` | `modem_rsv_region@0`, `no-map`: DDR reserved for the CP (images, buffers) | [C] |
 | `0x1B700000`–`0x3D000000` | `modem_rsv_region@1`, `no-map` | [C] |
-| `0x60000000`, 8 MB | `modem,top_sys`: registros del subsistema módem | [C] nombre / [S] que el DFE, la TPU y el ABB estén aquí |
-| `0xFFFC1000`, 4 KB | `modem,top_share`: SRAM compartida (el estado del enlace en `0xFFFC111D` del bindfix cae aquí) | [C] |
-| `0x0B52A000`, 64 KB | `modem,nvram_uncal_share` (la estructura compartida del análisis de emparejamiento) | [C] |
+| `0x60000000`, 8 MB | `modem,top_sys`: modem subsystem registers | [C] name / [S] that the DFE, TPU and ABB are here |
+| `0xFFFC1000`, 4 KB | `modem,top_share`: shared SRAM (the link state at `0xFFFC111D` from bindfix falls here) | [C] |
+| `0x0B52A000`, 64 KB | `modem,nvram_uncal_share` (the shared structure from the pairing analysis) | [C] |
 | `0x0B53A000`, 128 KB | `modem,nvram_cal_share` | [C] |
 
-### 6.2 Canales ICC (AP = Linux, ap1 = R7, dsp0–2 = X1643, XC4500 #0, #1)
+### 6.2 ICC channels (AP = Linux, ap1 = R7, dsp0–2 = X1643, XC4500 #0, #1)
 
-| Canal | ICC | Memoria compartida | Notas |
+| Channel | ICC | Shared memory | Notes |
 |---|---|---|---|
-| `dmi_log_x1643` / `xc4500_0` / `xc4500_1` / `rta7` | ap0↔dsp0/1/2, ap0↔ap1 | `0x13500000`… | registros (logs) de cada núcleo [C] |
-| `dmi_msg_remote_cmd`, `local_cmd`, `amt_cmd` | ap0↔ap1 1.0/2.0/3.0 | `0x13678000`… | mensajes de control [C] |
-| `dmi_data_video` | ap1→ap0 6.0 | `0x0DBDA000`, 512 KB, paquetes de 2 KB | vídeo crudo del R7 a Linux [C] nombre |
-| `dmi_display_tx` / `dmi_display_rx` | ap0→ap1 8.0 / ap1→ap0 8.0 | — | **canal de pantalla de Linux al R7** [C] nombre / [S] que permita enviar imágenes |
+| `dmi_log_x1643` / `xc4500_0` / `xc4500_1` / `rta7` | ap0↔dsp0/1/2, ap0↔ap1 | `0x13500000`… | logs of each core [C] |
+| `dmi_msg_remote_cmd`, `local_cmd`, `amt_cmd` | ap0↔ap1 1.0/2.0/3.0 | `0x13678000`… | control messages [C] |
+| `dmi_data_video` | ap1→ap0 6.0 | `0x0DBDA000`, 512 KB, 2 KB packets | raw video from the R7 to Linux [C] name |
+| `dmi_display_tx` / `dmi_display_rx` | ap0→ap1 8.0 / ap1→ap0 8.0 | — | **display channel from Linux to the R7** [C] name / [S] that it allows sending images |
 | `dmi_media_video` | ap1→ap0 11.0 | `0x35000000`, 12 MB | [C] |
 | `dmi_liveview_store` | ap1→ap0 10.0 | `0x3C000000`, 6 MB | [C] |
 
-**[S]** `dmi_display_tx` podría ser la vía para mostrar imagen sin tocar el R7: el DSP deja el cuadro en DDR compartida, Linux lo recoge y lo envía por ese canal. Sin verificar.
+**[S]** `dmi_display_tx` could be the way to show a picture without touching the R7: the DSP leaves the frame in shared DDR, Linux picks it up and sends it through that channel. Unverified.
 
-### 6.3 Acceso a memoria física, TZASC, MMU del R7 y formato de los DSP CEVA (actualizado 2026‑12‑08)
+### 6.3 Physical memory access, TZASC, R7 MMU and CEVA DSP format (updated 2026‑12‑08)
 
-- **[C]** El kernel incluye el driver `fmem` (cadena `fmem` en el kernel descomprimido). `bin/dump_p1_bw.sh` lee DDR con `busybox dd if=/dev/fmem`.
-- **[C]** `bin/sdrs_log` vuelca, cuando muere un DSP, estas regiones (`busybox dd if=/dev/fmem bs=1K skip=<dir/1024> count=<KB>`): `0xF8000000` 64 KB, `0xF8800000` 512 KB, `0xF9000000` 512 KB, `0xFAC52000` 88 KB, `0xFAD40000` 512 KB, `0xFFFC0000` 16 KB, `0x0B6DA000` 5 MB, `0x118FF000` 4 KB, `0x11A00000` 4100 KB, `0x11F00000` 4 MB.
-- **[C] (2026‑12‑08)** Tabla MMU/MPU del Cortex‑R7 en `cp_RTOSa.bin` (`VMA 0x1017F6B8..0x1017FA90`) y formato en bloques de 32 bytes `(mem_type, byte_size, dsp_addr, 0…)` decodificado en `cp_X164a/X450a/X451a.bin` (ver detalle completo en [sesion-2026-12-08-hallazgos-y-arquitectura.md](sesion-2026-12-08-hallazgos-y-arquitectura.md)):
-  - `0xF8000000` = DTCM de X1643; `0xF8800000` / `0xF8A00000` = DTCM (512 KB) / PTCM (192 KB) de XC4500 #0; `0xF9000000` / `0xF9200000` = DTCM / PTCM de XC4500 #1.
-  - `0xFAB00000..0xFAF00000` (4 MB) = SRAM compartida de banda base L1 (incluye `0xFAC62000` cargada por `cp_X164a.bin` y el anillo IQ en `0xFAD76780`). **Confirma mapeo físico 1:1** de los DSP hacia la SRAM `0xFAxxxxxx` y la DDR.
-  - `0x11A00000:4100K` y `0x11F00000:4096K` contienen las secciones `.data` en DDR de `XC4500 #0` (`0x11A84E40..0x11AC4000`) y `XC4500 #1` (`0x11F84E40..0x11FC4340`); **no son simples regiones vacías de log**.
-  - El reinicio al leer `0x10420000` desde Linux lo causa el controlador TrustZone `f0480000.tzasc` (`tzasc_bug_on` en `start_dji_system_wm150.sh`).
-- **[C] (2026‑12‑08) Sintonía fija RX‑only y escritura arbitraria en RAM por `/dev/dmi_msg_local_cmd` (`0xFEEDFACE`):**
-  - `SET_VT_CONFIG_INFO` con `SILENT_IND=1` (tag 10) + `FREQ=nf` (tag 1), usado por `listen_brdcast` (modo Audience), detiene los saltos de búsqueda en las gafas, silencia el transmisor y sintoniza cualquier frecuencia entre **5270 y 5924 MHz** (`nf` 2084–2738) sin usar AMT (`0x100518D0`, `0x1004CDA8`).
-  - `DATA_WRITE_REQ` (`cmd_set=3, cmd_id=7`, `0x1005204C`) ejecuta `*(uint32_t *)addr = value` sin filtro en el propio Cortex‑R7 (`core=0`, `0x10039300`) o lo reenvía a los DSP (`core!=0`, `0x10042194`), permitiendo *hot‑patching* en RAM volátil sin modificar ni re‑firmar `cp.img`.
-- Herramienta para buscar el búfer IQ en esos volcados: `analog/probe/` (rama `analog-dsp`).
+- **[C]** The kernel includes the `fmem` driver (string `fmem` in the decompressed kernel). `bin/dump_p1_bw.sh` reads DDR with `busybox dd if=/dev/fmem`.
+- **[C]** `bin/sdrs_log` dumps these regions when a DSP dies (`busybox dd if=/dev/fmem bs=1K skip=<addr/1024> count=<KB>`): `0xF8000000` 64 KB, `0xF8800000` 512 KB, `0xF9000000` 512 KB, `0xFAC52000` 88 KB, `0xFAD40000` 512 KB, `0xFFFC0000` 16 KB, `0x0B6DA000` 5 MB, `0x118FF000` 4 KB, `0x11A00000` 4100 KB, `0x11F00000` 4 MB.
+- **[C] (2026‑12‑08)** Cortex‑R7 MMU/MPU table in `cp_RTOSa.bin` (`VMA 0x1017F6B8..0x1017FA90`) and the 32-byte block format `(mem_type, byte_size, dsp_addr, 0…)` decoded in `cp_X164a/X450a/X451a.bin` (full details in [session-2026-12-08-findings-and-architecture.md](session-2026-12-08-findings-and-architecture.md)):
+  - `0xF8000000` = X1643 DTCM; `0xF8800000` / `0xF8A00000` = DTCM (512 KB) / PTCM (192 KB) of XC4500 #0; `0xF9000000` / `0xF9200000` = DTCM / PTCM of XC4500 #1.
+  - `0xFAB00000..0xFAF00000` (4 MB) = L1 shared baseband SRAM (includes `0xFAC62000` loaded by `cp_X164a.bin` and the IQ ring at `0xFAD76780`). **Confirms a 1:1 physical mapping** from the DSPs to the `0xFAxxxxxx` SRAM and DDR.
+  - `0x11A00000:4100K` and `0x11F00000:4096K` hold the DDR `.data` sections of `XC4500 #0` (`0x11A84E40..0x11AC4000`) and `XC4500 #1` (`0x11F84E40..0x11FC4340`); **they are not just empty log regions**.
+  - The reboot when reading `0x10420000` from Linux is caused by the TrustZone controller `f0480000.tzasc` (`tzasc_bug_on` in `start_dji_system_wm150.sh`).
+- **[C] (2026‑12‑08) Fixed RX-only tuning and arbitrary RAM writes through `/dev/dmi_msg_local_cmd` (`0xFEEDFACE`):**
+  - `SET_VT_CONFIG_INFO` with `SILENT_IND=1` (tag 10) + `FREQ=nf` (tag 1), used by `listen_brdcast` (Audience mode), stops the search hops on the goggles, silences the transmitter and tunes any frequency between **5270 and 5924 MHz** (`nf` 2084–2738) without AMT (`0x100518D0`, `0x1004CDA8`).
+  - `DATA_WRITE_REQ` (`cmd_set=3, cmd_id=7`, `0x1005204C`) executes `*(uint32_t *)addr = value` unfiltered on the Cortex‑R7 itself (`core=0`, `0x10039300`) or forwards it to the DSPs (`core!=0`, `0x10042194`), allowing *hot-patching* in volatile RAM without modifying or re-signing `cp.img`.
+- Tool for finding the IQ buffer in those dumps: `analog/probe/`.
 
-### 6.4 Búfer IQ localizado (hardware, 2026‑11‑29)
+### 6.4 IQ buffer located (hardware, 2026‑11‑29)
 
-- **[C]** Leer las memorias de los DSP por `/dev/fmem` con la radio en marcha funciona sin perturbarla (3 volcados, contador de trama avanzando, sin reinicios).
-- **[C]** Búfer vivo con muestras IQ desde `0xFAD76780` hasta al menos `0xFADC0000` (301 184 bytes = 75 296 muestras complejas): I,Q intercalados, int16 little‑endian.
-- **[C]** Sin enlace contiene ruido gaussiano a −47 dBFS, filtrado digitalmente (banda plana en el 62 % de fs, −56 dB fuera de banda) y con una muesca en DC.
-- **[I]** Es la salida del Rx DFE (2.2), no el ADC crudo, en un receptor de conversión directa.
-- **[S]** fs = 30,72 Msps. Sin medir.
-- **[C]** Con enlace (5735 MHz, MCS 22) el mismo búfer contiene otra cosa: espectro plano, envolvente casi constante, ráfagas cada ~4796 muestras. Ninguna región volcada tiene entonces IQ temporal filtrado.
-- **[I]** Es memoria de trabajo de un DSP que se reutiliza: IQ temporal solo mientras busca el enlace.
-- **[S]** Es el búfer de captura de la búsqueda inicial (ICS, 2.5).
-- **[C]** Con un VTX analógico fuerte a 3 MHz (R3, 5732 MHz) la **cola** del búfer (desde +24 KB) quedó **congelada** (0 % de cambios entre volcados) con el vídeo del VTX dentro, y el log mostró `dschNum 1, dschErr 1`. En la línea base sin VTX ni Vista (P0, 300 volcados, [radio-bench.md](radio-bench.md) §6) la cola **nunca** se congela y `dschNum` nunca pasa de 0: ambas cosas son específicas del VTX **[C]**. La cabeza del búfer a rms ~2 (36 dB menos), que antes atribuí al VTX, sale también sin él **[C]**. El FM no aparece en la cabeza.
-- **[I]** Con el firmware de serie este búfer no sirve para recibir analógico en tiempo real.
-- **[C]** Pero la zona que quedó congelada contiene una captura de 69 152 muestras cuya salida FM tiene un periodo de línea de vídeo de 1951,2 muestras (34 líneas).
-- **[I]** Es el vídeo del VTX, en NTSC, y **fs = 30,72 Msps** (NTSC daría 30,70 MHz, ±0,15 %).
-- **[C]** Al pasarla por `analog_rx` no engancha: solo ~9,4 µs por línea tienen amplitud fuerte (borrado, en el borde de la banda pasante, −0,319 fs); el resto llega 30–50 dB atenuado.
-- **[I]** La excursión FM del VTX caía casi entera fuera de la banda pasante (~19 MHz). Para recibir analógico, la radio tiene que estar centrada en el VTX.
-- **[C]** Con el VTX en A8 (5725) la señal desaparece; en A7 (5745) aparece una línea en +0,252 fs, pero débil y sin estructura de línea.
-- **[I]** El espectro no está reflejado.
-- **[I]** Con el firmware de serie no se ha conseguido ninguna captura con el FM dentro de banda, así que el receptor sigue sin validar con señal real.
-- **[C]** En `0xF8000000` hay registros de configuración RF: `nf`, índice de ancho de banda (4), `30720`/`61440` kHz y 4 valores de ganancia (60 con ruido, 20–21 con enlace, **[I]** índice de ganancia). Junto a ellos, la tabla LTE de frecuencias de muestreo (1920…61440 kHz) y tamaños de FFT (128…4096).
-- **[I]** fs = 30,72 Msps, con alta confianza: lo dicen la tabla y la medida del periodo de línea.
-- **[C]** Mientras busca, la radio salta de frecuencia (5745 y 5839 MHz vistos). El `DlFreq` del log se queda congelado tras perder el enlace y no refleja la frecuencia real.
-- **[C]** Con el VTX en F6 (5840 MHz) los registros estaban a 1,4 MHz (1920 kHz), 5766 MHz y ganancia −10. Ese estado **también ocurre sin VTX ni Vista** (P0b: son 1,40 s de cada ciclo de búsqueda de 3,07 s, el 46 % del tiempo), así que **no** es una reacción a la interferencia **[C]**; **[I]** es parte del ciclo de búsqueda.
-- Detalle y siguientes experimentos: `analog/probe/README.md`.
+- **[C]** Reading the DSP memories through `/dev/fmem` with the radio running works without disturbing it (3 dumps, frame counter advancing, no reboots).
+- **[C]** Live buffer with IQ samples from `0xFAD76780` up to at least `0xFADC0000` (301 184 bytes = 75 296 complex samples): interleaved I,Q, int16 little-endian.
+- **[C]** Without a link it holds Gaussian noise at −47 dBFS, digitally filtered (flat band over 62 % of fs, −56 dB out of band) and with a notch at DC.
+- **[I]** It is the Rx DFE's output (2.2), not the raw ADC, in a direct-conversion receiver.
+- **[S]** fs = 30.72 Msps. Not measured.
+- **[C]** With a link (5735 MHz, MCS 22) the same buffer holds something else: flat spectrum, almost constant envelope, bursts every ~4796 samples. No dumped region then holds filtered time-domain IQ.
+- **[I]** It is a DSP's working memory that gets reused: time-domain IQ only while searching for the link.
+- **[S]** It is the initial search (ICS, 2.5) capture buffer.
+- **[C]** With a strong analog VTX 3 MHz away (R3, 5732 MHz) the buffer **tail** (from +24 KB) was **frozen** (0 % change between dumps) with the VTX's video inside, and the log showed `dschNum 1, dschErr 1`. In the baseline with no VTX or Vista (P0, 300 dumps, [radio-bench.md](radio-bench.md) §6) the tail **never** freezes and `dschNum` never goes above 0: both are specific to the VTX **[C]**. The buffer head at rms ~2 (36 dB lower), which I had attributed to the VTX, also appears without it **[C]**. The FM does not appear in the head.
+- **[I]** With the stock firmware this buffer is no use for receiving analog in real time.
+- **[C]** But the frozen area contains a 69 152-sample capture whose FM output has a video line period of 1951.2 samples (34 lines).
+- **[I]** It is the VTX's video, in NTSC, and **fs = 30.72 Msps** (NTSC would give 30.70 MHz, ±0.15 %).
+- **[C]** Passing it through `analog_rx` does not lock: only ~9.4 µs per line has strong amplitude (blanking, at the edge of the passband, −0.319 fs); the rest arrives 30–50 dB attenuated.
+- **[I]** The VTX's FM excursion fell almost entirely outside the passband (~19 MHz). To receive analog, the radio has to be centred on the VTX.
+- **[C]** With the VTX on A8 (5725) the signal disappears; on A7 (5745) a line appears at +0.252 fs, but weak and with no line structure.
+- **[I]** The spectrum is not mirrored.
+- **[I]** With the stock firmware no capture with the FM in band has been obtained, so the receiver is still not validated with a real signal. *(Later solved with `SILENT_IND=1` tuning, see [analog-status.md](analog-status.md) §2b.)*
+- **[C]** At `0xF8000000` there are RF configuration registers: `nf`, bandwidth index (4), `30720`/`61440` kHz and 4 gain values (60 with noise, 20–21 with a link, **[I]** gain index). Next to them, the LTE table of sample rates (1920…61440 kHz) and FFT sizes (128…4096).
+- **[I]** fs = 30.72 Msps, with high confidence: the table and the line-period measurement both say so.
+- **[C]** While searching, the radio hops frequency (5745 and 5839 MHz seen). The log's `DlFreq` stays frozen after the link is lost and does not reflect the real frequency.
+- **[C]** With the VTX on F6 (5840 MHz) the registers were at 1.4 MHz (1920 kHz), 5766 MHz and gain −10. That state **also happens with no VTX or Vista** (P0b: it is 1.40 s of each 3.07 s search cycle, 46 % of the time), so it is **not** a reaction to the interference **[C]**; **[I]** it is part of the search cycle.
+- Details and next experiments: `analog/probe/README.md`.
 
-## 6.5 Cómo manda el R7 la sintonía a L1 (desensamblado, 2026‑11‑29)
+## 6.5 How the R7 sends tuning to L1 (disassembly, 2026‑11‑29)
 
-Herramienta: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 cp_RTOSa.bin`.
+Tool: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 cp_RTOSa.bin`.
 
-| Hecho | Certeza | Evidencia |
+| Fact | Certainty | Evidence |
 |---|---|---|
-| El código del R7 (RTOSa) es **ARM de 32 bits**, no Thumb | [C] | tablas de saltos y cargas `ldr rX, [pc, #…]` coherentes solo en modo ARM |
-| Los logs no referencian sus cadenas: se emiten con un identificador numérico (`movw r0, #id` + `bl 0x100227d8`). Por eso muchas cadenas no tienen referencias | [C] | p. ej. id `0x210b` en el manejador de `SET_DEFINED_FREQ_BW` |
-| `0x10038950` construye un mensaje de **32 bytes, tipo 10**, con `nf` (de `ctx+0x7c`) en +24, índice de ancho de banda (de `ctx+0x7e`) en +26 y un argumento en +28, y lo envía con `0x1005c114(ctx->byte0, msg)` | [C] instrucciones | |
-| Ese mensaje es la orden de sintonía hacia L1 (X1643) | [I] | campos nf/bw; `assert` exige bw ∈ {3, 4, 5} = 10/20/40 MHz |
-| `0x10038a70` es la **rutina de salto de frecuencia en búsqueda**: recorre una lista de hasta 40 entradas (`ctx+0xa4` índice, módulo 40), con `nf` u16 en `ctx+0xa8+2·i` y código de ancho de banda u8 en `ctx+0x148+i`; copia la entrada a `ctx+0x7c/+0x7e` y llama a `0x10038950` | [C] instrucciones / [I] significado | encaja con los saltos 5745/5839 MHz vistos en los registros RF |
-| El manejador de `E_HLC_SET_DEFINED_FREQ_BW` (cerca de `0x100558fc`) lee el código de ancho de banda (`+12`) y la frecuencia (`+14`) pedidos de una estructura global en `0x10C6E398`, los compara con `ctx+0x7e/+0x7c` y, si cambian, llama a `0x10037cb4` (frecuencia), `0x100379e8` (ancho de banda) y `0x10038950` (envío a L1) | [C] instrucciones / [I] nombres | |
-| `0x10038548` prepara la búsqueda con **frecuencias fijas en el código**: caso normal A = 2653 (**5839 MHz**) y B = 2559 (**5745 MHz**), código de ancho de banda 2; si `0x100372f8() == 7`, solo 5745; si `ctx[1] == 0` y no, solo 5839; si `0x10038518()` (área 0xC01/0xC41), inválidas; en otra banda (`0x10036198() != 1`), 1010 y 1067/2550 con código 3 | [C] constantes (`movw r0, #0xa5d` / `#0x9ff`) | |
-| `0x10038490` rellena las 40 entradas eligiendo A o B con un generador pseudoaleatorio (LFSR en `0x1003833c`, semilla en `ctx+0x70`) | [C] instrucciones / [I] LFSR | |
-| Esto coincide con lo medido en hardware: los registros RF alternan 5745 y 5839 MHz mientras la radio busca | [C] | sección 6.4 |
-| En la estructura global `0x10C6E398`: **`+14` = nf (u16)** y **`+12` = código de ancho de banda (u8)**. Escritores: inicialización en `0x10039454` (`+14 = ctx+0x98`), el manejador de `0x1004f6c0` (copia la frecuencia de un mensaje a `+14` y directamente a `ctx+0x7c`) y un parser TLV en `0x100511c8` (frecuencia u16 validada con `0x10065100`, que devuelve 0xFF si no está permitida; elemento de tipo 4 = ancho de banda < 3) | [C] instrucciones / [I] significado | |
-| El mensaje TLV es la configuración de canal que manda Linux al elegir canal (el camino que usó el mod low‑band) | [S] | |
-| **(2026‑12‑08)** Parser TLV de `SET_VT_CONFIG_INFO` = `0x10050ff0` (llamado desde `0x100530f0`). Etiqueta 4: valor `< 3` se guarda en `global+12` y marca "ancho de banda cambiado"; valor `≥ 3` marca error y **descarta el mensaje entero** | [C] | `0x10051288–0x100512f4`, salida en `0x100517bc` |
-| El ancho de banda pedido solo se aplica si `ctx[1] == 0` (unidad de aire): rama `0x100519c4` → código vía `0x100375dc`/`0x100361cc` (1→5, 2→4, 3→3, 4→2 = 40/20/10/5 MHz) → `ctx+0x7e` → orden de sintonía tipo 10 (`0x10038950`) | [C] instrucciones | |
-| En las gafas (`ctx[1] != 0`) la rama de `SILENT_IND` llama a `0x10050c80` → `0x10041114`, que manda a L1 un mensaje **tipo 9 sin campo de ancho de banda** (solo `nf | 0xB0000000`). L1 conserva el ancho de banda de la última orden tipo 10, la del salto de búsqueda (código 2 → `bw 4`, 20 MHz) | [C] instrucciones / [I] que L1 lo conserva | explica `rate 30720 kHz, bw 4` fijo en las pruebas de `analog_tune --bw` |
-| La lista de búsqueda usa código 3 (10 MHz) solo en la otra banda (`0x10036198() != 1`); en 5,8 GHz siempre código 2 | [C] | `0x10038548` |
-| Conclusión: **no hay orden desde Linux que ponga las gafas a 10 MHz / 15,36 Msps**. Solo quedaría escribir la RAM del R7 (`DATA_WRITE_REQ`) en `ctx+0x7e` o en la lista `ctx+0x148`, pero `ctx` es una estructura grande (> 3 MB) pasada por pila, sin dirección estática conocida, y la RAM del R7 no se puede leer en vivo | [C] / [I] | |
-| Con un canal manual elegido y sin Vista, la radio deja de saltar 5745/5839 y se queda en ese canal | — | no comprobable: las gafas no dejan elegir canal sin la unidad de aire enlazada |
-| Al perder el enlace, la radio abandona el canal en ≤ 3 s y vuelve a saltar 5839/5745 | [C] | bucle de volcados, `analog/probe/README.md` |
-| La Vista, al perder el enlace, transmite en 5839 MHz (una de las frecuencias fijas de búsqueda) para reencontrar las gafas | [I] | señal tipo DJI fuerte en 5839 con la Vista encendida tras perder el enlace por interferencia |
+| The R7 code (RTOSa) is **32-bit ARM**, not Thumb | [C] | jump tables and `ldr rX, [pc, #…]` loads only consistent in ARM mode |
+| The logs do not reference their strings: they are emitted with a numeric identifier (`movw r0, #id` + `bl 0x100227d8`). That is why many strings have no references | [C] | e.g. id `0x210b` in the `SET_DEFINED_FREQ_BW` handler |
+| `0x10038950` builds a **32-byte, type 10** message, with `nf` (from `ctx+0x7c`) at +24, bandwidth index (from `ctx+0x7e`) at +26 and an argument at +28, and sends it with `0x1005c114(ctx->byte0, msg)` | [C] instructions | |
+| That message is the tuning order to L1 (X1643) | [I] | nf/bw fields; an `assert` requires bw ∈ {3, 4, 5} = 10/20/40 MHz |
+| `0x10038a70` is the **search frequency-hopping routine**: walks a list of up to 40 entries (`ctx+0xa4` index, modulo 40), with u16 `nf` at `ctx+0xa8+2·i` and a u8 bandwidth code at `ctx+0x148+i`; copies the entry to `ctx+0x7c/+0x7e` and calls `0x10038950` | [C] instructions / [I] meaning | fits the 5745/5839 MHz hops seen in the RF registers |
+| The `E_HLC_SET_DEFINED_FREQ_BW` handler (near `0x100558fc`) reads the requested bandwidth code (`+12`) and frequency (`+14`) from a global structure at `0x10C6E398`, compares them with `ctx+0x7e/+0x7c` and, if they change, calls `0x10037cb4` (frequency), `0x100379e8` (bandwidth) and `0x10038950` (send to L1) | [C] instructions / [I] names | |
+| `0x10038548` prepares the search with **frequencies fixed in the code**: normal case A = 2653 (**5839 MHz**) and B = 2559 (**5745 MHz**), bandwidth code 2; if `0x100372f8() == 7`, only 5745; if `ctx[1] == 0` and not, only 5839; if `0x10038518()` (area 0xC01/0xC41), invalid; in the other band (`0x10036198() != 1`), 1010 and 1067/2550 with code 3 | [C] constants (`movw r0, #0xa5d` / `#0x9ff`) | |
+| `0x10038490` fills the 40 entries choosing A or B with a pseudo-random generator (LFSR at `0x1003833c`, seed at `ctx+0x70`) | [C] instructions / [I] LFSR | |
+| This matches what was measured on hardware: the RF registers alternate 5745 and 5839 MHz while the radio searches | [C] | section 6.4 |
+| In the global structure `0x10C6E398`: **`+14` = nf (u16)** and **`+12` = bandwidth code (u8)**. Writers: initialisation at `0x10039454` (`+14 = ctx+0x98`), the handler at `0x1004f6c0` (copies a message's frequency to `+14` and directly to `ctx+0x7c`) and a TLV parser at `0x100511c8` (u16 frequency validated with `0x10065100`, which returns 0xFF if not allowed; element type 4 = bandwidth < 3) | [C] instructions / [I] meaning | |
+| The TLV message is the channel configuration Linux sends when a channel is chosen (the path the low-band mod used) | [S] | |
+| **(2026‑12‑08)** `SET_VT_CONFIG_INFO` TLV parser = `0x10050ff0` (called from `0x100530f0`). Tag 4: a value `< 3` is stored in `global+12` and marks "bandwidth changed"; a value `≥ 3` marks an error and **discards the whole message** | [C] | `0x10051288–0x100512f4`, exit at `0x100517bc` |
+| The requested bandwidth is only applied if `ctx[1] == 0` (air unit): branch `0x100519c4` → code via `0x100375dc`/`0x100361cc` (1→5, 2→4, 3→3, 4→2 = 40/20/10/5 MHz) → `ctx+0x7e` → type 10 tuning order (`0x10038950`) | [C] instructions | |
+| On the goggles (`ctx[1] != 0`) the `SILENT_IND` branch calls `0x10050c80` → `0x10041114`, which sends L1 a **type 9 message with no bandwidth field** (only `nf | 0xB0000000`). L1 keeps the bandwidth of the last type 10 order, the search hop's (code 2 → `bw 4`, 20 MHz) | [C] instructions / [I] that L1 keeps it | explains the fixed `rate 30720 kHz, bw 4` in the `analog_tune --bw` tests |
+| The search list uses code 3 (10 MHz) only in the other band (`0x10036198() != 1`); at 5.8 GHz always code 2 | [C] | `0x10038548` |
+| Conclusion: **there is no order from Linux that puts the goggles at 10 MHz / 15.36 Msps**. The only option left would be writing the R7's RAM (`DATA_WRITE_REQ`) at `ctx+0x7e` or in the `ctx+0x148` list, but `ctx` is a large structure (> 3 MB) passed on the stack, with no known static address, and the R7's RAM cannot be read live | [C] / [I] | |
+| With a manual channel chosen and no Vista, the radio stops hopping 5745/5839 and stays on that channel | — | not testable: the goggles do not allow choosing a channel without the air unit linked |
+| After losing the link, the radio leaves the channel within ≤ 3 s and goes back to hopping 5839/5745 | [C] | dump loop, `analog/probe/README.md` |
+| The Vista, after losing the link, transmits on 5839 MHz (one of the fixed search frequencies) to find the goggles again | [I] | strong DJI-type signal at 5839 with the Vista on after losing the link due to interference |
 
-**Aviso [C]:** leer por `/dev/fmem` la dirección física `0x10420000` (donde se suponía cargado el código del R7) **reinicia las gafas** al instante (2026‑11‑29: uptime a 9 s, el fichero de salida ni llegó a crearse). Probablemente la zona está protegida por hardware. No leer direcciones fuera de las regiones que vuelca `sdrs_log` (sección 6.3), que sí son seguras. La RAM del R7 (`0x10C6xxxx`) queda sin poder leerse en vivo por este camino.
+**Warning [C]:** reading physical address `0x10420000` through `/dev/fmem` (where the R7 code was supposed to be loaded) **reboots the goggles** instantly (2026‑11‑29: uptime back to 9 s, the output file was never even created). The area is probably hardware-protected. Do not read addresses outside the regions `sdrs_log` dumps (section 6.3), which are safe. The R7's RAM (`0x10C6xxxx`) cannot be read live this way.
 
-### 6.5.1 Búsqueda del AGC en el código del X1643 (2026‑12‑08)
+### 6.5.1 Looking for the AGC in the X1643 code (2026‑12‑08)
 
-| Hecho | Certeza | Evidencia |
+| Fact | Certainty | Evidence |
 |---|---|---|
-| `cp_X164a.bin` desempaquetado en segmentos: código PTCM `0x0..0x2FF80`, código DDR `0x11400000..0x11426D00`, datos DTCM `0x1A00..0xE2C0`, datos DDR `0x11604E40..`, SRAM `0xFAC62000` | [C] | cabeceras de 32 bytes (§6.3) |
-| Cadenas del AGC en datos DDR: `agc can't get fine` `0x1164E42C`, `agc index out of range.` `0x1164EE58`, `DEBUG MGAP AGC` `0x1164FE88`. Ninguna dirección aparece tal cual en el código ni en tablas de punteros: el CEVA codifica los inmediatos repartidos por los bits de la instrucción | [C] búsqueda / [I] causa | |
-| El bloque de estado del AGC (`0xF8004220..0x42A0`) es `.bss` (ceros en la imagen); no hay parámetros iniciales del AGC junto a él | [C] | comparación imagen ↔ volcado vivo |
-| El valor de 16 bits `0x4238` aparece 6 veces en `0x1141C601..0x1141C78D` (código DDR): candidato a la rutina del AGC. Sin confirmar: con instrucciones de longitud variable, las coincidencias pueden ser casuales | [S] | |
-| Intento de deducir la codificación desde el binario: palabras de 16 bits; `0x3CA0` es casi seguro NOP (palabra más frecuente, en tiradas de 1–4); la secuencia `5880 5820` seguida de NOP aparece 323 veces en el código DDR cada 26–60 bytes, candidata a retorno de función (~600 funciones) | [I] estadística | |
-| Ni direcciones absolutas (`0x114xxxxx`, cadenas `0x1164xxxx`) ni direcciones de funciones aparecen como campos de 16/32 bits legibles: los inmediatos van repartidos por bits. Sin el manual del ISA o el ensamblador de CEVA no se ha podido identificar la instrucción de llamada | [C] búsqueda | |
-| No hay desensamblador público (Ghidra, IDA, binutils) para CEVA‑X1643; leer la rutina exige deducir antes la codificación de instrucciones | [C] búsqueda web | |
-| **(2026‑12‑09)** Tablas de ganancia AGC localizadas en `cp_X164a.bin`: `0x11610C74` (2,4 GHz) y **`0x11610E4C`** (5,8 GHz), entradas `int16[4] = {gain_dB, lna_idx, tia_idx, pga_idx}` + `0x11611060` (stride 6 B) | [C] binario | ver [referencias-goggles3-opendji-visor.md](referencias-goggles3-opendji-visor.md) §3.1 |
-| **(2026‑12‑09)** Descriptor vivo de captura IQ en DTCM Non‑Secure del X1643 **`0xF800E4C0`** (espejado en `+0x1820/+0x1840/+0xC0C4`): `{start_ptr, end_ptr = 0xFADD0780, nf, gain[0..1]}`, con `start_ptr` rotando `0xFAD76780 → 0xFAD94780 → 0xFADB2780` cada `1,000 ms`; potencias IQ por antena en `0xF8004238..0x425C`, ganancias `g[0..3]` en `0xF8004268..0x4270` e índices/punteros NVRAM (`0x0B52B118/0x0B52B1D0`) en `0xF8009F10..0x9F2C` | [C] 314 volcados hardware | `analog/probe/captures/` |
-| **(2026‑12‑09)** Los 3 estados reales del AGC en `SILENT_IND=1` (`RMS ≈ 4218`, `114,3` y `8,74`) contienen vídeo FM coherente + *colorburst* NTSC de 40 IRE completo; no hace falta parchear el AGC en el X1643 | [C] capturas `slot_A/B/C.iq` | [referencias-goggles3-opendji-visor.md](referencias-goggles3-opendji-visor.md) §3.2 |
+| `cp_X164a.bin` unpacked into segments: PTCM code `0x0..0x2FF80`, DDR code `0x11400000..0x11426D00`, DTCM data `0x1A00..0xE2C0`, DDR data `0x11604E40..`, SRAM `0xFAC62000` | [C] | 32-byte headers (§6.3) |
+| AGC strings in DDR data: `agc can't get fine` `0x1164E42C`, `agc index out of range.` `0x1164EE58`, `DEBUG MGAP AGC` `0x1164FE88`. No address appears as-is in the code or in pointer tables: the CEVA encodes immediates spread across the instruction bits | [C] search / [I] cause | |
+| The AGC state block (`0xF8004220..0x42A0`) is `.bss` (zeros in the image); there are no initial AGC parameters next to it | [C] | image ↔ live dump comparison |
+| The 16-bit value `0x4238` appears 6 times in `0x1141C601..0x1141C78D` (DDR code): candidate for the AGC routine. Unconfirmed: with variable-length instructions, matches may be coincidental | [S] | |
+| Attempt to deduce the encoding from the binary: 16-bit words; `0x3CA0` is almost certainly a NOP (most frequent word, in runs of 1–4); the sequence `5880 5820` followed by a NOP appears 323 times in the DDR code every 26–60 bytes, a candidate for function return (~600 functions) | [I] statistics | |
+| Neither absolute addresses (`0x114xxxxx`, strings `0x1164xxxx`) nor function addresses appear as readable 16/32-bit fields: immediates are spread across bits. Without the ISA manual or CEVA's assembler the call instruction could not be identified | [C] search | |
+| There is no public disassembler (Ghidra, IDA, binutils) for CEVA‑X1643; reading the routine requires first deducing the instruction encoding | [C] web search | |
+| **(2026‑12‑09)** AGC gain tables located in `cp_X164a.bin`: `0x11610C74` (2.4 GHz) and **`0x11610E4C`** (5.8 GHz), entries `int16[4] = {gain_dB, lna_idx, tia_idx, pga_idx}` + `0x11611060` (6 B stride) | [C] binary | see [goggles3-references.md](goggles3-references.md) §3.1 |
+| **(2026‑12‑09)** Live IQ capture descriptor in the X1643's Non‑Secure DTCM **`0xF800E4C0`** (mirrored at `+0x1820/+0x1840/+0xC0C4`): `{start_ptr, end_ptr = 0xFADD0780, nf, gain[0..1]}`, with `start_ptr` rotating `0xFAD76780 → 0xFAD94780 → 0xFADB2780` every `1.000 ms`; IQ power per antenna at `0xF8004238..0x425C`, gains `g[0..3]` at `0xF8004268..0x4270` and NVRAM indices/pointers (`0x0B52B118/0x0B52B1D0`) at `0xF8009F10..0x9F2C` | [C] 314 hardware dumps | `analog/probe/captures/` |
+| **(2026‑12‑09)** The 3 real AGC states in `SILENT_IND=1` (`RMS ≈ 4218`, `114.3` and `8.74`) contain coherent FM video + a full 40 IRE NTSC *colour burst*; there is no need to patch the AGC in the X1643 | [C] captures `slot_A/B/C.iq` | [goggles3-references.md](goggles3-references.md) §3.2 |
 
-## 6.6 Modos de prueba (AMT, fábrica) y caminos hacia Linux (2026‑12‑02)
+## 6.6 Test modes (AMT, factory) and paths to Linux (2026‑12‑02)
 
-Motivación: un vídeo del usuario muestra otras gafas (modelo no identificable en los fotogramas; **[S]** Goggles 3 con un mod) recibiendo analógico con la radio interna, con un panel "ANALOG RECEIVER" que fija 5880 MHz, elige antena A–D y ajusta la ganancia. Se buscó en el firmware V2 un modo que fije frecuencia/ganancia/antena o saque IQ en tiempo real.
+Motivation: a video shows other goggles (model not identifiable in the frames; **[S]** Goggles 3 with a mod) receiving analog with the internal radio, with an "ANALOG RECEIVER" panel that fixes 5880 MHz, chooses antenna A–D and adjusts gain. The V2 firmware was searched for a mode that fixes frequency/gain/antenna or outputs IQ in real time.
 
-| Hecho | Certeza | Evidencia |
+| Fact | Certainty | Evidence |
 |---|---|---|
-| `bin/amt_test_cmd` no es de radio: gestiona efuse y la clave RPMB | [C] | cadenas `efuse_pro`, `rpmb_key_inject` |
-| AMT es un **puente PC ↔ procesador de radio**: `dji_hdvt_gnd` (y `dji_hg_wm150`) abren `/dev/dmi_msg_amt_cmd`, reenvían comandos que llegan del PC ("AMT forward cp command, cmdID=0x%x") y devuelven las respuestas ("forward to pc") | [C] cadenas / [I] flujo | |
-| Hay modo de fábrica en el lado Linux: `SDR_AP_CMD_SDR_FACTORY_REQ`, "factory link test, fix band", "factory link test mode, reconfig sdr" | [C] cadenas | `dji_hdvt_gnd` |
-| Hay petición de barrido de frecuencias y empuje de resultados: `hg_hdvt_sdr_scan freq req`, `chnl_freq_scan_stat_push` | [C] cadenas | `dji_hdvt_gnd` |
-| En el R7: `FACTORY_MODE_REQ`, `FACTORY_MODE_SET_REQ: from %d to %d`, `RRC_FACTORY_MODE_SET`, estados "to amt" / "amt to idle" y `DJI_MSG_AMT_EU_TEST_REQ` con `dl_freq`, `dl_bw`, `dl_mcs`, `ul_mcs`, `area_id`, `daa_flag` y **`forse_tx`** | [C] cadenas | |
-| `DJI_MSG_AMT_EU_TEST_REQ` es un modo de ensayo de conformidad (CE) que fija frecuencia y ancho de banda | [I] | campos del mensaje |
-| Incluye transmisión forzada (`forse_tx`): **no usar** las funciones de transmisión, que pueden emitir fuera de norma | [C] campo / precaución | |
-| Las funciones de `dji_amt.c` del R7 sobre todo reservan y reenvían mensajes a otras tareas; el tratamiento de las pruebas RF estaría en el X1643 (`AMT_MODE_CNF`), código CEVA sin desensamblador | [C] estructura / [I] reparto | desensamblado `0x1003472c…` |
-| **No hay rastro de captura o envío de IQ a Linux** en las cadenas de `dji_hdvt_gnd`, `dji_hg_wm150`, el R7 ni los DSP | [C] búsqueda | términos iq/capture/dump/snapshot/tone/rf_test |
-| Canales de alta velocidad hacia Linux (`dmi_data_video`, 512 KB en paquetes de 2 KB; `dmi_data_hs`, ion, 2 KB × 256) llevan el vídeo DJI ya comprimido, del orden de decenas de Mbit/s | [C] DTB / [I] caudal | |
-| Ese caudal (≈ 6 MB/s o menos) no alcanza para IQ crudo (≈ 123 MB/s) y queda justo para un vídeo analógico ya demodulado y diezmado, que habría que generar en la radio | [I] | |
+| `bin/amt_test_cmd` is not about the radio: it manages efuse and the RPMB key | [C] | strings `efuse_pro`, `rpmb_key_inject` |
+| AMT is a **PC ↔ radio processor bridge**: `dji_hdvt_gnd` (and `dji_hg_wm150`) open `/dev/dmi_msg_amt_cmd`, forward commands arriving from the PC ("AMT forward cp command, cmdID=0x%x") and return the replies ("forward to pc") | [C] strings / [I] flow | |
+| There is a factory mode on the Linux side: `SDR_AP_CMD_SDR_FACTORY_REQ`, "factory link test, fix band", "factory link test mode, reconfig sdr" | [C] strings | `dji_hdvt_gnd` |
+| There is a frequency sweep request and result push: `hg_hdvt_sdr_scan freq req`, `chnl_freq_scan_stat_push` | [C] strings | `dji_hdvt_gnd` |
+| On the R7: `FACTORY_MODE_REQ`, `FACTORY_MODE_SET_REQ: from %d to %d`, `RRC_FACTORY_MODE_SET`, states "to amt" / "amt to idle" and `DJI_MSG_AMT_EU_TEST_REQ` with `dl_freq`, `dl_bw`, `dl_mcs`, `ul_mcs`, `area_id`, `daa_flag` and **`forse_tx`** | [C] strings | |
+| `DJI_MSG_AMT_EU_TEST_REQ` is a conformance test mode (CE) that fixes frequency and bandwidth | [I] | message fields |
+| It includes forced transmission (`forse_tx`): **do not use** the transmit functions, which may emit out of compliance | [C] field / precaution | |
+| The R7's `dji_amt.c` functions mostly allocate and forward messages to other tasks; the handling of RF tests would be in the X1643 (`AMT_MODE_CNF`), CEVA code with no disassembler | [C] structure / [I] split | disassembly `0x1003472c…` |
+| **No trace of IQ capture or sending to Linux** in the strings of `dji_hdvt_gnd`, `dji_hg_wm150`, the R7 or the DSPs | [C] search | terms iq/capture/dump/snapshot/tone/rf_test |
+| High-speed channels to Linux (`dmi_data_video`, 512 KB in 2 KB packets; `dmi_data_hs`, ion, 2 KB × 256) carry the already-compressed DJI video, on the order of tens of Mbit/s | [C] DTB / [I] throughput | |
+| That throughput (≈ 6 MB/s or less) is not enough for raw IQ (≈ 123 MB/s) and only just enough for already-demodulated and decimated analog video, which would have to be produced in the radio | [I] | |
 
-### Formato de los mensajes AMT en el R7 (desensamblado)
+### Format of the AMT messages on the R7 (disassembly)
 
-| Hecho | Certeza | Evidencia |
+| Fact | Certainty | Evidence |
 |---|---|---|
-| Despachador AMT en `0x10034b60`: tipo = u16 en `msg+26`, menos `0x602`, tabla de saltos de **12 casos (tipos `0x602`–`0x60D`)**; carga útil desde `msg+32` | [C] | `sub r0, r0, #0x602; cmp r0, #12; addcc pc, pc, r0, lsl #2` |
-| Respuestas con `0x1003432c(id, resultado)`, ids `0x652`, `0x655`, `0x656`, `0x657`, `0x65a`, `0x65d` | [C] instrucciones / [I] significado | |
-| **`0x60C` = `DJI_MSG_AMT_EU_TEST_REQ`**. Carga: 8 × u16 LE: `test`, `area_id`, `daa_flag`, `forse_tx`, `dl_mcs`, `ul_mcs`, `dl_freq` (nf), `dl_bw` | [C] | orden de argumentos del `printf` en `0x10035154–0x10035194` |
-| `0x60C` solo se acepta si `ctx[1] == 0` y `0x1005d2c4(ctx+6) == 2`; si no, responde `0x652` con resultado 0 | [C] | `0x10035198–0x100351b0`, rama `0x10035394` |
-| En las gafas `ctx[1] != 0` (buscan en dos frecuencias, sección 6.5), así que **las gafas rechazarían `0x60C`**: el modo ensayo EU es de la unidad de aire | [I] | |
-| Si se acepta y `test == 0`: `global+14 = dl_freq`, `global+12 = f(dl_bw) − 1`, `ctx+0x7c = dl_freq`, `dl_bw` válido 3 o 4 → `ctx+0x7e`, y envía la orden de sintonía (`0x10038950`); `area_id`, `forse_tx`, MCS se guardan en globales | [C] | `0x1003527c–0x10035344` |
-| **`0x609`**: carga u16 = nf; lo clasifica en banda 0–5 con la tabla de `0x1018592c`, guarda nf y banda en globales y llama a `0x100417e0(ctx, banda)` (o a `0x1003450c` si está fuera de rango). **No comprueba `ctx[1]`** | [C] | `0x10034f9c–0x100350d4` |
-| `0x100417e0(ctx, banda)` **no sintoniza**: envía un mensaje de tipo 16 (28 bytes) con un único dato, `1 << banda` (máscara de bandas) | [C] | `0x100417e0–0x1004187c` |
-| `0x609` es una **medida por banda** (RSSI u ocupación) de fábrica: activa la banda, espera a recibir 4 resultados de esa banda (`0x1003449c`) y responde con un informe de 137 bytes (`0x1003450c`), tras lo cual borra la banda pedida | [I] | flujo de `0x1003449c`, `0x100346f0`, `0x1003450c` |
-| `0x609` y `0x60C` no sirven para dejar **las gafas** sintonizadas en una frecuencia arbitraria | [I] | `0x60C` exige `ctx[1] == 0`; `0x609` solo usa máscara de bandas |
-| **Resto de tipos AMT** (resumen de `0x10034bf4–0x10034f9c`, `0x100350d8–0x10035150`, `0x100353a4–0x10035444`): | | |
-| `0x602`: entra o sale del modo AMT (`u16 +0 == 1` → estado AMT vía `0x1005cc6c(3)` / `0x1005d2d4(ctx, 6)`); según `u16 +2`, llama a `0x10034260` o `0x10033fd8` con `u16 +4`, `u16 +6`; responde `0x652` | [C] instrucciones / [I] significado | |
-| `0x603`, `0x604`: construyen y envían mensajes internos (`0x1003488c`, `0x10034930`) | [C] | |
-| **`0x605`**: pasa los 12 bytes de la carga a `0x1005cd8c`, que los envía a la capa física como **mensaje interno de tipo 24** (36 bytes); el log imprime `u16 +2` y `u16 +4`; responde `0x655`. **No comprueba `ctx[1]`** | [C] | `0x10034dd8–0x10034e10`, `0x1005cd8c` |
-| `0x606`: guarda dos u32 de la carga en `ctx+100/104/112` (`ctx+0x70` es la semilla de la lista de saltos) y llama a `0x10039e80`, `0x10039e70`, `0x10041290` | [C] / [S] identificadores de emparejamiento | |
-| **`0x607`**: carga `u8 canal`, `u8 banda` (canal ≤ 13 si banda 0, ≤ 28 si banda 1); cancela temporizadores y llama a `0x1005ce40(ctx, banda, canal)`: `nf = base[banda] + canal × paso[banda]`, `ctx+0x7c = nf`, `ctx+0x7e = bw(banda+1)`. En la unidad de aire sintoniza directamente; **en las gafas** espera 2 s y envía el mensaje de tipo 24 con `{0, nf, bw, 0x7FFF, 1, 0x7FFF}`. No rechaza en las gafas | [C] | `0x10034ea8–0x10034f20`, `0x1005ce40–0x1005cfd8` |
-| Formato de la carga de `0x605` = 6 × u16 `{0, nf, índice_bw, 0x7FFF, 1, 0x7FFF}` (el mismo que construye `0x607` en las gafas) | [I] | analogía con `0x607` |
-| Valores iniciales de `base`/`paso` (`0x10185900`): `911, 906` / `20, 10`; no encajan con nf de 5,8 GHz. Cerca hay listas que parecen de canales: `2081…2361` (paso 40), `1009…1064`, `2545, 2652, 2601, 2641, 2561` | [C] valores / [?] significado | quizá se sobrescriben en ejecución |
-| `0x608`: consulta de estado (`0x1005d314`, `0x100343e8`) | [I] | |
-| `0x60A`/`0x60B`/`0x60D`: llamadas internas y cambio de modos de fábrica (`0x60D` con valores 16, 17, 8, 0 → `0x1005d608` / `0x1005d584`) | [C] instrucciones / [I] significado | |
-| Qué hace el X1643 con el mensaje de tipo 24 y qué son `0x7FFF` y `1`: **desconocido; podrían ser parámetros de transmisión** | [?] | |
-| **`0x605` (o `0x607`) es el mejor candidato para fijar la frecuencia de recepción de las gafas** | [S] | Probarlo exigiría enviar comandos AMT a la radio (entrar con `0x602`, luego `0x605`) y comprobar con los registros RF. No se ha enviado nada. Antes habría que asegurar que no activa transmisión |
-| Tabla de bandas `0x1018592c` (entradas inicio, paso, número, fin): 2,4 GHz nf 1001–1083; 5 GHz nf 2084–2183, 2184–2283, … hasta 2738 | [C] valores | |
-| En 2,4 GHz nf = MHz − 1400 (1001–1083 → 2401–2483 MHz); en 5 GHz nf = MHz − 3186 (2084–2738 → 5270–5924 MHz) | [I] 2,4 GHz / [C] 5 GHz | |
-| **Trama AMT en Linux** (`dji_hdvt_gnd`, Thumb): el mensaje que llega del PC lleva en `+20` una cabecera AMT: u16 magic = **`0x4D54`** ("TM"), u16 `amt_id`, u32 `payload_len`, y luego la carga | [C] | `0xa352–0xa3f0`: `ldrh r2,[r1,#20]; cmp r2,#0x4D54`; `ldrh r0,[r5,#22]`; `ldr [r5,#24]` |
-| Si `amt_id − 0x600 ≤ 79` (**`0x600`–`0x64F`**), se reenvía **tal cual** al procesador de radio: `write(fd_dmi_msg_amt_cmd, cabecera, payload_len + 8)` | [C] | `0xa3f0–0xa402` → `0x33460`, `write@plt` en `0x3359a` |
-| Los demás `amt_id` los atiende Linux (`DJI_AP_AMT_STATE_REQ`, `DJI_AP_GET_BOARD_ID_REQ`, `DJI_AP_GET_VERSION_REQ`, …) | [C] cadenas / [I] reparto | rama `0xa460` con `tbh` |
-| Los `amt_id` reenviados son los mismos tipos que despacha el R7 (`0x602`–`0x60D`); en el R7 el tipo aparece en `msg+26` y la carga en `msg+32` (cabecera ICC delante) | [I] | numeración coincidente |
+| AMT dispatcher at `0x10034b60`: type = u16 at `msg+26`, minus `0x602`, jump table of **12 cases (types `0x602`–`0x60D`)**; payload from `msg+32` | [C] | `sub r0, r0, #0x602; cmp r0, #12; addcc pc, pc, r0, lsl #2` |
+| Replies with `0x1003432c(id, result)`, ids `0x652`, `0x655`, `0x656`, `0x657`, `0x65a`, `0x65d` | [C] instructions / [I] meaning | |
+| **`0x60C` = `DJI_MSG_AMT_EU_TEST_REQ`**. Payload: 8 × u16 LE: `test`, `area_id`, `daa_flag`, `forse_tx`, `dl_mcs`, `ul_mcs`, `dl_freq` (nf), `dl_bw` | [C] | `printf` argument order at `0x10035154–0x10035194` |
+| `0x60C` is only accepted if `ctx[1] == 0` and `0x1005d2c4(ctx+6) == 2`; otherwise it replies `0x652` with result 0 | [C] | `0x10035198–0x100351b0`, branch `0x10035394` |
+| On the goggles `ctx[1] != 0` (they search on two frequencies, section 6.5), so **the goggles would reject `0x60C`**: the EU test mode belongs to the air unit | [I] | |
+| If accepted and `test == 0`: `global+14 = dl_freq`, `global+12 = f(dl_bw) − 1`, `ctx+0x7c = dl_freq`, `dl_bw` valid 3 or 4 → `ctx+0x7e`, and it sends the tuning order (`0x10038950`); `area_id`, `forse_tx`, MCS are stored in globals | [C] | `0x1003527c–0x10035344` |
+| **`0x609`**: u16 payload = nf; classifies it into band 0–5 with the table at `0x1018592c`, stores nf and band in globals and calls `0x100417e0(ctx, band)` (or `0x1003450c` if out of range). **It does not check `ctx[1]`** | [C] | `0x10034f9c–0x100350d4` |
+| `0x100417e0(ctx, band)` **does not tune**: it sends a type 16 message (28 bytes) with a single datum, `1 << band` (band mask) | [C] | `0x100417e0–0x1004187c` |
+| `0x609` is a factory **per-band measurement** (RSSI or occupancy): it enables the band, waits for 4 results from that band (`0x1003449c`) and replies with a 137-byte report (`0x1003450c`), after which it clears the requested band | [I] | flow of `0x1003449c`, `0x100346f0`, `0x1003450c` |
+| `0x609` and `0x60C` cannot leave **the goggles** tuned to an arbitrary frequency | [I] | `0x60C` requires `ctx[1] == 0`; `0x609` only uses a band mask |
+| **Other AMT types** (summary of `0x10034bf4–0x10034f9c`, `0x100350d8–0x10035150`, `0x100353a4–0x10035444`): | | |
+| `0x602`: enters or leaves AMT mode (`u16 +0 == 1` → AMT state via `0x1005cc6c(3)` / `0x1005d2d4(ctx, 6)`); depending on `u16 +2`, calls `0x10034260` or `0x10033fd8` with `u16 +4`, `u16 +6`; replies `0x652` | [C] instructions / [I] meaning | |
+| `0x603`, `0x604`: build and send internal messages (`0x1003488c`, `0x10034930`) | [C] | |
+| **`0x605`**: passes the payload's 12 bytes to `0x1005cd8c`, which sends them to the physical layer as an **internal type 24 message** (36 bytes); the log prints `u16 +2` and `u16 +4`; replies `0x655`. **It does not check `ctx[1]`** | [C] | `0x10034dd8–0x10034e10`, `0x1005cd8c` |
+| `0x606`: stores two u32 from the payload at `ctx+100/104/112` (`ctx+0x70` is the hop list seed) and calls `0x10039e80`, `0x10039e70`, `0x10041290` | [C] / [S] pairing identifiers | |
+| **`0x607`**: payload `u8 channel`, `u8 band` (channel ≤ 13 if band 0, ≤ 28 if band 1); cancels timers and calls `0x1005ce40(ctx, band, channel)`: `nf = base[band] + channel × step[band]`, `ctx+0x7c = nf`, `ctx+0x7e = bw(band+1)`. On the air unit it tunes directly; **on the goggles** it waits 2 s and sends the type 24 message with `{0, nf, bw, 0x7FFF, 1, 0x7FFF}`. It does not reject on the goggles | [C] | `0x10034ea8–0x10034f20`, `0x1005ce40–0x1005cfd8` |
+| Payload format of `0x605` = 6 × u16 `{0, nf, bw_index, 0x7FFF, 1, 0x7FFF}` (the same one `0x607` builds on the goggles) | [I] | analogy with `0x607` |
+| Initial values of `base`/`step` (`0x10185900`): `911, 906` / `20, 10`; they do not fit a 5.8 GHz nf. Nearby there are lists that look like channels: `2081…2361` (step 40), `1009…1064`, `2545, 2652, 2601, 2641, 2561` | [C] values / [?] meaning | maybe overwritten at run time |
+| `0x608`: status query (`0x1005d314`, `0x100343e8`) | [I] | |
+| `0x60A`/`0x60B`/`0x60D`: internal calls and factory mode changes (`0x60D` with values 16, 17, 8, 0 → `0x1005d608` / `0x1005d584`) | [C] instructions / [I] meaning | |
+| What the X1643 does with the type 24 message and what `0x7FFF` and `1` are: **unknown; they could be transmit parameters** | [?] | |
+| **`0x605` (or `0x607`) was the best candidate for fixing the goggles' receive frequency** | [S] | Testing it would require sending AMT commands to the radio (enter with `0x602`, then `0x605`) and checking with the RF registers. Nothing was sent. It would first have to be ensured that it does not enable transmission. *(Superseded by `SILENT_IND=1` tuning, §6.3; AMT commands are kept out of the code.)* |
+| Band table `0x1018592c` (entries start, step, count, end): 2.4 GHz nf 1001–1083; 5 GHz nf 2084–2183, 2184–2283, … up to 2738 | [C] values | |
+| At 2.4 GHz nf = MHz − 1400 (1001–1083 → 2401–2483 MHz); at 5 GHz nf = MHz − 3186 (2084–2738 → 5270–5924 MHz) | [I] 2.4 GHz / [C] 5 GHz | |
+| **AMT frame on Linux** (`dji_hdvt_gnd`, Thumb): the message arriving from the PC carries an AMT header at `+20`: u16 magic = **`0x4D54`** ("TM"), u16 `amt_id`, u32 `payload_len`, then the payload | [C] | `0xa352–0xa3f0`: `ldrh r2,[r1,#20]; cmp r2,#0x4D54`; `ldrh r0,[r5,#22]`; `ldr [r5,#24]` |
+| If `amt_id − 0x600 ≤ 79` (**`0x600`–`0x64F`**), it is forwarded **as-is** to the radio processor: `write(fd_dmi_msg_amt_cmd, header, payload_len + 8)` | [C] | `0xa3f0–0xa402` → `0x33460`, `write@plt` at `0x3359a` |
+| The other `amt_id`s are handled by Linux (`DJI_AP_AMT_STATE_REQ`, `DJI_AP_GET_BOARD_ID_REQ`, `DJI_AP_GET_VERSION_REQ`, …) | [C] strings / [I] split | branch `0xa460` with `tbh` |
+| The forwarded `amt_id`s are the same types the R7 dispatches (`0x602`–`0x60D`); on the R7 the type appears at `msg+26` and the payload at `msg+32` (ICC header in front) | [I] | matching numbering |
 
 **Balance [I]:**
 
-- En V2 hay mecanismos de serie para **fijar frecuencia y ancho de banda** (modo de ensayo EU, modo de fábrica). Servirían para tener la radio quieta en la frecuencia del VTX durante capturas como las de 6.4.
-- **No hay ninguno que saque IQ o vídeo analógico en tiempo real** a Linux. Recibir analógico en V2 con la radio interna sigue requiriendo código propio en la radio (DSP) que demodule y entregue el vídeo.
-- Lo que hace el vídeo de referencia no se puede trasladar sin saber cómo lo hace esa plataforma **[?]**.
+- V2 has stock mechanisms to **fix frequency and bandwidth** (EU test mode, factory mode). They would serve to keep the radio still on the VTX's frequency during captures like those of 6.4.
+- **None outputs IQ or analog video in real time** to Linux. Receiving analog on V2 with the internal radio still requires custom code in the radio (DSP) that demodulates and delivers the video. *(Later superseded: a Linux kernel module reads the IQ ring directly, see [analog-status.md](analog-status.md) §2c.)*
+- What the reference video does cannot be carried over without knowing how that platform does it **[?]**.
 
-## 7. Prototipo de receptor analógico
+## 7. Analog receiver prototype
 
-En la rama `analog-dsp`, carpeta [`analog/`](../analog/README.md): demodulador FM + decodificador de vídeo compuesto en C entero, pensado para un DSP CEVA.
+In the [`analog/`](../analog/README.md) folder: FM demodulator + composite video decoder in integer C, designed for a CEVA DSP.
 
-- **[C] (medido en el Mac)** Funciona con señal sintética: PSNR 29–38 dB, incluido C/N 15 dB.
-- **[?]** La integración con el chip está sin resolver: entrada IQ, sintonía, salida de imagen por el R7, arranque y toolchain.
+- **[C] (measured on the Mac)** It works with a synthetic signal: PSNR 29–38 dB, including C/N 15 dB.
+- **[?]** Integration with the chip was unresolved at the time: IQ input, tuning, picture output through the R7, boot and toolchain.
 
-Detalle en `analog/README.md`.
+Details in `analog/README.md`.
 
-## 8. Pendiente
+## 8. Pending
 
-- [ ] Desensamblar `dji_hlc_x1643_intf.c` (R7, ARM) para obtener el formato de los mensajes R7 → X1643 (frecuencia, ancho de banda, MCS).
-- [x] Localizar la tabla de AGC (`cp_X164a.bin` `0x11610C74` / `0x11610E4C`, §2.3 y §6.5.1).
-- [x] Interpretar estructura base de `RFNV` (tablas `int8` con centinela `0x9c = -100`, §2.3).
-- [ ] Identificar el transceptor RF.
-- [ ] Confirmar si el decodificador RX también está en el BRP.
-- [ ] Repetir con las imágenes O3 (`d`) y FPV (sin letra).
-- [ ] Medir el ancho del filtro del DFE y la frecuencia de muestreo del ADC (¿cabe un canal FM de vídeo en modo 20/40 MHz?).
-- [ ] Ver qué memoria permite leer `DUMP_MEM_REQ` y desde dónde se puede invocar.
-- [x] Volcar las memorias de los DSP con `analog/probe/iq_probe.sh` mientras la radio recibe y localizar el búfer IQ (`0xFAD76780`, sección 6.4).
-- [x] Medir la frecuencia de muestreo del búfer IQ con un VTX analógico: 30,70 MHz si NTSC, coherente con 30,72 Msps (6.4).
-- [x] Ver el búfer IQ con enlace activo (no hay IQ temporal con enlace, 6.4).
-- [ ] Averiguar dónde termina el búfer y en qué frecuencia sintoniza la radio durante la búsqueda.
-- [ ] Comprobar si `dmi_display_tx` permite a Linux enviar imágenes a las pantallas.
-- [x] Formato de `DJI_MSG_AMT_EU_TEST_REQ` (tipo `0x60C`, 8 × u16; las gafas lo rechazarían) y de `0x609` (nf → banda), sección 6.6.
-- [x] `0x100417e0` (no sintoniza: máscara de bandas) y trama AMT de Linux (magic `0x4D54`, `amt_id` `0x600`–`0x64F` reenviados al procesador de radio), sección 6.6.
-- [x] Revisar los tipos AMT restantes: candidatos `0x605`/`0x607` (mensaje interno de tipo 24 con nf y ancho de banda, aplicable a las gafas), sección 6.6.
-- [ ] Antes de cualquier prueba activa: averiguar si el mensaje de tipo 24 implica transmisión (campos `0x7FFF`, `1`). Nunca usar `forse_tx`.
-- [ ] Identificar en qué pines del conector llega la entrada AV del ADV7280 en las Goggles V2.
+- [ ] Disassemble `dji_hlc_x1643_intf.c` (R7, ARM) to get the format of the R7 → X1643 messages (frequency, bandwidth, MCS).
+- [x] Locate the AGC table (`cp_X164a.bin` `0x11610C74` / `0x11610E4C`, §2.3 and §6.5.1).
+- [x] Interpret the base structure of `RFNV` (`int8` tables with sentinel `0x9c = -100`, §2.3).
+- [ ] Identify the RF transceiver.
+- [ ] Confirm whether the RX decoder is also in the BRP.
+- [ ] Repeat with the O3 (`d`) and FPV (no letter) images.
+- [ ] Measure the DFE filter width and the ADC sample rate (does an FM video channel fit in 20/40 MHz mode?).
+- [ ] See what memory `DUMP_MEM_REQ` can read and where it can be invoked from.
+- [x] Dump the DSP memories with `analog/probe/iq_probe.sh` while the radio receives and locate the IQ buffer (`0xFAD76780`, section 6.4).
+- [x] Measure the IQ buffer's sample rate with an analog VTX: 30.70 MHz if NTSC, consistent with 30.72 Msps (6.4).
+- [x] Look at the IQ buffer with an active link (no time-domain IQ with a link, 6.4).
+- [ ] Find out where the buffer ends and which frequency the radio tunes during the search.
+- [ ] Check whether `dmi_display_tx` lets Linux send images to the screens.
+- [x] Format of `DJI_MSG_AMT_EU_TEST_REQ` (type `0x60C`, 8 × u16; the goggles would reject it) and of `0x609` (nf → band), section 6.6.
+- [x] `0x100417e0` (does not tune: band mask) and Linux's AMT frame (magic `0x4D54`, `amt_id` `0x600`–`0x64F` forwarded to the radio processor), section 6.6.
+- [x] Review the remaining AMT types: candidates `0x605`/`0x607` (internal type 24 message with nf and bandwidth, applicable to the goggles), section 6.6.
+- [ ] Before any active test: find out whether the type 24 message implies transmission (fields `0x7FFF`, `1`). Never use `forse_tx`.
+- [ ] Identify which connector pins carry the ADV7280's AV input on the Goggles V2.

@@ -14,8 +14,8 @@ the most useful things you can do.
   handling, keeping everything inside one Cortex-A7 core.
 - **Reverse engineering.** The radio AGC, the capture pauses, other radio
   commands. Use the *Research finding* template.
-- **Docs.** Most research notes are in Spanish; English translations are very
-  welcome (keep the original next to it).
+- **Docs.** Clearer explanations, corrections and re-measurements of the
+  research notes in `docs/`. Docs are written in English.
 
 ## Ground rules
 

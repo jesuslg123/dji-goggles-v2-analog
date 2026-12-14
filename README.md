@@ -1,7 +1,5 @@
 # Analog FPV on DJI Goggles V2
 
-**English** · [Español](README.es.md)
-
 Receive **analog 5.8 GHz FPV video (FM, PAL/NTSC)** on DJI Goggles V2 using
 their **internal radio**: no external receiver, no AV-IN cable. The radio is
 tuned in receive-only mode, raw IQ samples are pulled from its memory by a
@@ -84,8 +82,7 @@ Where help is most needed, roughly in order of impact.
    and a menu hook; there is no settings UI, and no long sessions (>15 min)
    have been run.
 
-Details and measurements: [docs/analog-estado.md](docs/analog-estado.md)
-(Spanish).
+Details and measurements: [docs/analog-status.md](docs/analog-status.md).
 
 ## How it works
 
@@ -108,7 +105,21 @@ VTX (FM, 5.8 GHz)
 | `analog/hal` | Hardware abstraction for running on the radio's DSPs (research, not used by the Linux pipeline) |
 | `analog/test` | Host tests: synthetic PAL/NTSC FM signal generator and pipeline tests |
 | `analog/tools` | Generators for FIR coefficients and FM tables |
-| [`docs/`](docs/) | Research notes (mostly Spanish), [firmware reference](docs/firmware-reference.md) |
+| [`docs/`](docs/) | Research notes (see [below](#research-notes)), [firmware reference](docs/firmware-reference.md) |
+
+### Research notes
+
+| Document | Topic |
+|---|---|
+| [analog-status.md](docs/analog-status.md) | Overall status: what is known, what was measured on the bench, open bottlenecks |
+| [analog-implementation-plan.md](docs/analog-implementation-plan.md) | The original 5-phase plan for a low-latency internal analog mode |
+| [session-2026-12-08-findings-and-architecture.md](docs/session-2026-12-08-findings-and-architecture.md) | Critical review (2026‑12‑08): CEVA section map, safe Broadcast/Silent tuning, bug fixes, low-latency architecture |
+| [goggles3-references.md](docs/goggles3-references.md) | Comparison with Goggles 3 projects (`OpenDJI-Analog`, `fuck-visor`) and the X1643 AGC findings |
+| [radio-rx-chain.md](docs/radio-rx-chain.md) | The radio's receive chain from antenna to screen, with evidence |
+| [radio-bench.md](docs/radio-bench.md) | What can be observed of the radio on a receive-only test bench |
+| [firmware-reference.md](docs/firmware-reference.md) | Firmware versions, radio partitions, how to get them and their SHA‑256 |
+| [getting-started.md](docs/getting-started.md) | Build, install, run and report |
+| `docs/img/` | Captures of decoded video, from the first lines to the live screen |
 
 DJI's firmware is **not** included. To follow the reverse-engineering notes,
 get the files from your own goggles: [docs/firmware-reference.md](docs/firmware-reference.md).
@@ -159,7 +170,7 @@ If you use an AI agent here, point it at [AGENTS.md](AGENTS.md).
 ## Contributing
 
 Contributions of every size are welcome: testing on your goggles and VTX,
-captures, DSP ideas, reverse engineering, translating docs to English.
+captures, DSP ideas, reverse engineering, improving the docs.
 Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the issues labelled
 `good first issue`.
 
