@@ -35,3 +35,4 @@ refs/
 *.img
 docs/extracted/
 *rf_nvram*
+analog/probe/captures/p0.tar.xz.part-*
