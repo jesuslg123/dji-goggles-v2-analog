@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Host unit tests for dmi_cmd.h and fpv_channels.h.
  */

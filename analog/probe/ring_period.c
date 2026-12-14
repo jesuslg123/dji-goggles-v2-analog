@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * ring_period.c: Safely measures the exact DMA write cadence and ring wrap period
  * of the baseband IQ ring buffer using ONLY /dev/analog_iq (0xFAD76780..0xFADC0000).

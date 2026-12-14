@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * r7_fm_bridge.h: Compact, integer-only, zero-dependency FM demodulator & /4 decimator
  * (30.72 Msps Q15 IQ -> 7.68 Msps int8 baseband video, 123 MB/s -> 7.68 MB/s).

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 # seg.py DUMP: envelope period and per-segment spectra of the 0xFAD76780 buffer inside a FAD40000 region dump.
 import sys,struct,math,cmath
 d=open(sys.argv[1],'rb').read()[0x36780:]

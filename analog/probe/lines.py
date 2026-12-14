@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 # lines.py DUMP OUT.png: FM-demodulate the frozen part (0xFAD76780+24 KB) of a FAD40000 dump, measure the video
 # line period from the per-line sync event and render the aligned lines as an image.
 

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Target configuration for hal/pigeon_hal.c: the few values that only the person loading the DSP image
  * can supply. Copy this file to hal/target_config_local.h, fill the values and build with

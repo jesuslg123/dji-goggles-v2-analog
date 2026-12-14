@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Host test of include/iq_ring.h: a writer thread plays the radio's DMA (continuous ring, deterministic
  * content: sample index n -> hash) and the follower must read every sample exactly once, in order.

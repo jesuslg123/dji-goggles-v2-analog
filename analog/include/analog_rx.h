@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * analog_rx: 5.8 GHz FM analog video receiver pipeline for the Pigeon CEVA DSPs.
  *

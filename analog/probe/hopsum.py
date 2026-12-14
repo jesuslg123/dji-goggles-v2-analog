@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """hopsum.py DIR [--min-dwell S]
 
 Summarise a hoploop.sh capture (times.txt + slices.bin.gz): how long the radio stays on each

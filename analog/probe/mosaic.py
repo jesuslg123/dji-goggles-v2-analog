@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """mosaic.py DIR OUT.pgm [--max N]
 
 The same thing the goggles' snapshot mode does, on the PC: decode every IQ dump in DIR (iqloop.sh captures,

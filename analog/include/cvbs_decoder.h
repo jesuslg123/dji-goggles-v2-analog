@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CVBS_DECODER_H
 #define CVBS_DECODER_H
 

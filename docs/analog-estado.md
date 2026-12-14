@@ -119,21 +119,11 @@ Detalle completo en [referencias-goggles3-opendji-visor.md](referencias-goggles3
 
 ## 3. Qué tienes que hacer tú
 
-1. **Subir el trabajo a GitHub** (nada está subido aún):
+1. **Elegir camino.** Recomendación: **A** si quieres ver analógico pronto en las gafas; **B** si quieres seguir con la radio interna.
 
-   ```bash
-   git -C . push origin main
-   ```
+2. **Si eliges A:** abre las gafas o consulta el manual para ver si las V2 tienen entrada AV (conector y pines). Con eso preparo la parte de software: activar el modo analógico desde wtfos.
 
-   ```bash
-   git -C . push origin analog-dsp
-   ```
-
-2. **Elegir camino.** Recomendación: **A** si quieres ver analógico pronto en las gafas; **B** si quieres seguir con la radio interna.
-
-3. **Si eliges A:** abre las gafas o consulta el manual para ver si las V2 tienen entrada AV (conector y pines). Con eso preparo la parte de software: activar el modo analógico desde wtfos.
-
-4. **Si eliges B**, antes de enviar ningún comando a la radio:
+3. **Si eliges B**, antes de enviar ningún comando a la radio:
    - Ten a mano algo que vea si las gafas transmiten en 5,8 GHz durante la prueba: un analizador de espectro, un SDR o, como mínimo, otras gafas analógicas mirando el RSSI en esa frecuencia.
    - Apaga la Vista y deja el VTX en una frecuencia conocida.
    - Dime explícitamente que quieres enviar los comandos AMT (`0x602` para entrar en modo AMT y `0x605` con la frecuencia del VTX). Preparo el script, tú decides cuándo lanzarlo, y si se detecta transmisión lo paramos y salimos del modo AMT (`0x602` con 0) o reiniciamos las gafas.

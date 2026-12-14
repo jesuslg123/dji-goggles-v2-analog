@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Hardware abstraction for running analog_rx on a Pigeon (Goggles V2) CEVA DSP.
  *

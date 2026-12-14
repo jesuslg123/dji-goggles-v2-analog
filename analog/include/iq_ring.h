@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Follows the radio's IQ ring buffer without knowing its write pointer.
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * neon_bench: time the FM demodulators on the Goggles' Cortex-A7 in user space (NEON is always usable
  * there), on one real 1 ms IQ slot.

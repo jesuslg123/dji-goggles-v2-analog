@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * test_video_ring.c: Real-time producer/consumer test for the Phase 4 bridge:
  *   30.72 Msps IQ (NTSC 240p, +2 MHz offset) -> r7_fm_bridge -> video_ring (7.68 MB/s int8)

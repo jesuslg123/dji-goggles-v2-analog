@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # phase2_iq_ring_probe.sh: Measure the exact end address of the live IQ ring starting at 0xFAD76780.
 #
 # Reads 352 KB from 0xFAD70000..0xFADC8000 (entirely inside the 4 MB Non-Secure baseband SRAM

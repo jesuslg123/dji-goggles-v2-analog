@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * analog_dma.c: Out-of-tree Linux 4.9.130 kernel module exposing:
  *   - /dev/analog_iq : raw baseband SRAM IQ ring (0xFAD76780..0xFADD0780, 368,640 B = 3.000 ms)

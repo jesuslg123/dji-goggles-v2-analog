@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Build analog_dma.ko for DJI Goggles V2 (Linux 4.9.130-rt125 ARMv7).
 #
 # analog_dma.c is soft-float (never emits VFP/NEON); analog_neon.c is the only TU compiled with NEON and

@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Read-only loop. Every PERIOD seconds, COUNT times, dump:
 #   0xFFFC0000  16 KB   CP status words (state, counter, mode, versions)
 #   0xF8000000  64 KB   RF config records (tuned frequency, bandwidth, gain)

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 # finepsd.py REF_DUMP DUMP...: 1024-point spectrum of the 0xFAD76780 buffer, strongest bins in excess of a reference dump.
 
 import sys,struct,math,cmath

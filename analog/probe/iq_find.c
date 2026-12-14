@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * iq_find: scan memory dumps for regions that look like complex baseband (IQ) samples.
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * r7_poke_test: Phase 2 verification tool for DATA_WRITE_REQ (DUML cmd_set=0x09, cmd_id=0x27)
  * via dji_mb_ctrl -> dji_hg_wm150 -> /dev/dmi_msg_local_cmd -> Cortex-R7 (0x10039300).

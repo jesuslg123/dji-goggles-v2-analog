@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef FM_DEMOD_H
 #define FM_DEMOD_H
 

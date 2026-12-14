@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Read-only. How is the IQ buffer (0xFAD76780, 301184 bytes) updated? Reads 4 KB windows spread over it, many
 # times, printing a checksum per window with a timestamp. Windows that change between reads are being written.
 # Only the 0xFAD40000 region (which bin/sdrs_log itself dumps) is read.

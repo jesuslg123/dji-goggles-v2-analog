@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * fpv_channels.h: Standard 5.8 GHz analog FPV frequency table (Bands A, B, E, F, R, L).
  *

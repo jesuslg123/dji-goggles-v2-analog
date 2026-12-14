@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * analog_neon.h: Single-pass zero-spill ARMv7 SIMD32 FM demodulator for the 30.72 Msps IQ ring.
  */

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Host test of include/frame_mailbox.h: a writer thread and a reader thread, no torn frames. */
 #include <pthread.h>
 #include <stdio.h>

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """ring_end.py ring_1.bin ring_2.bin ...: locate the exact start and end of the live IQ ring
 inside dumps starting at 0xFAD70000 (352 KB -> 0xFAD70000..0xFADC8000).
 """

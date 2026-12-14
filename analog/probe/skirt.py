@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 # skirt.py DUMPDIR: list live 4 KB windows whose spectrum shows a channel filter (time-domain DFE output).
 # Needs s0_/s1_ dumps from iq_probe.sh. Pure Python, slow (minutes for ~1.7 MB).
 # Find live windows whose spectrum shows a channel filter: flat passband + deep stopband at the band edges.

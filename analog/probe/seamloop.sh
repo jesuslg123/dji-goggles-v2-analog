@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Read-only. Dumps the 512 KB region 0xFAD40000 (IQ buffer at +0x36780) with different dd block sizes,
 # to see whether the seams (phase jumps) in the copy depend on how the copy is made.
 # Each dump: seam_<bs>_<n>.bin, with uptime before/after in seam_<bs>_<n>.t.

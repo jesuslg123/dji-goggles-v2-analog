@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Bring one iqloop.sh capture from the goggles to the PC reliably (the USB link drops now and then).
 #
 # Waits for the loop to finish (DONE marker), packs the directory on the device into one tar.gz,

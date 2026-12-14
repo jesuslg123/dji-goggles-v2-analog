@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * physmap: read-only check that Linux can mmap a physical region of the modem DDR.
  * Usage: physmap /dev/mem|/dev/fmem HEXADDR LEN [bench] [nosync]

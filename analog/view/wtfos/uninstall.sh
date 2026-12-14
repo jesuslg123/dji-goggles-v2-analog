@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Uninstall analog-vrx from DJI Goggles V2.
 set -e
 ADB="${ADB:-adb}"

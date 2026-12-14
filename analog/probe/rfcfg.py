@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """rfcfg.py DUMP_F8000000_64.bin...: decode the RF configuration records found in the
 0xF8000000 DSP region (see README "Registros de configuración RF").
 

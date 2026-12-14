@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * DSP entry point: tune, then demodulate IQ blocks forever.
  * Built only for the target (CEVA toolchain) together with a pigeon_hal.c that

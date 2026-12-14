@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Getting started guide
+    url: https://github.com/jesuslg123/dji-goggles-v2-analog/blob/main/docs/getting-started.md
+    about: Build, install and run instructions.

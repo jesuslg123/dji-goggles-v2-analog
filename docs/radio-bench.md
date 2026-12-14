@@ -10,7 +10,7 @@ Etiquetas: **[C]** confirmado (binario, script de serie o hardware), **[I]** inf
 
 | Dato | Valor | Certeza |
 |---|---|---|
-| Firmware cargado | `cp.img` V01.07, idéntico en las particiones `cp` y `cp_2` ([radio_partitions](../radio_partitions/README.md)) | [C] |
+| Firmware cargado | `cp.img` V01.07, idéntico en las particiones `cp` y `cp_2` ([firmware-reference](firmware-reference.md)) | [C] |
 | Código del modo DIY | R7 (RTA7) `Jul 3 2020 17:23:21`, DSP `Jul 3 2020 16:57:48` | [C] volcado de `0xFFFC1000` |
 | Versiones | `modemarm 01.00.01.134`, `modemdsp 01.00.01.125` | [C] |
 | Cadena | PHY tipo LTE: R7 (control), X1643 (RF), 2 × XC4500 (sincronismo, FFT, demodulación) | [C] cadenas / [I] reparto |

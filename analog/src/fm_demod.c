@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 #include "fm_demod.h"
 
 /* round(atan(2^-i) / pi * 32768) */

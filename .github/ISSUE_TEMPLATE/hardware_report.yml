@@ -1,0 +1,42 @@
+name: Hardware report
+description: Tell us how it worked on your goggles, VTX and camera (good or bad)
+labels: [hardware-report]
+body:
+  - type: input
+    id: firmware
+    attributes:
+      label: Goggles firmware and wtfos version
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Commit or release, and FM_DECIM used
+  - type: input
+    id: vtx
+    attributes:
+      label: VTX model, channel and power
+    validations:
+      required: true
+  - type: dropdown
+    id: standard
+    attributes:
+      label: Camera standard
+      options: [PAL, NTSC, Not sure]
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Stable picture
+        - Picture with flicker / dropouts
+        - Picture but no lock (rolling, tearing)
+        - Nothing on screen
+        - Goggles rebooted or froze
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Distance, environment, photo/video of the screen, contents of /blackbox/analog_view.stats.

@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Host tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: make test
+        working-directory: analog
+        run: make test
+
+  goggles-build:
+    name: Cross-build for the goggles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM bare-metal toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi
+      - name: Kernel module (FM_DECIM=3)
+        run: sh analog/kmod/build.sh
+      - name: Kernel module (FM_DECIM=4)
+        run: |
+          cp analog/build/analog_dma.ko analog/build/analog_dma_d3.ko
+          FM_DECIM=4 sh analog/kmod/build.sh
+          mv analog/build/analog_dma.ko analog/build/analog_dma_d4.ko
+          mv analog/build/analog_dma_d3.ko analog/build/analog_dma.ko
+      - name: Viewer and tools (Android NDK)
+        run: NDK="$ANDROID_NDK_LATEST_HOME" sh analog/view/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goggles-build
+          path: |
+            analog/build/analog_dma*.ko
+            analog/view/dist/
+            analog/view/wtfos/
+          if-no-files-found: error

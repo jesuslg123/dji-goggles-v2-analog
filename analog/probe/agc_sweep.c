@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * agc_sweep.c: Measures live IQ RMS amplitude every 5 ms for 1.5 s from /dev/analog_iq
  * to quantify X1643 AGC hunting / RF dropouts at different LO offsets.

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * video_ring.h: Lock-free single-producer / single-consumer ring buffer in shared DDR
  * (0x0B6DA000) for carrying 7.68 Msps int8 demodulated FM baseband video (7.68 MB/s)

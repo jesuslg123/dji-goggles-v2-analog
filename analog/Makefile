@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 # Host build (macOS/Linux). The DSP build needs the CEVA toolchain; see hal/pigeon_hal.h.
 CC ?= cc
 CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Wconversion -Wno-sign-conversion

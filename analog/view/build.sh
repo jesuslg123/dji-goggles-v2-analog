@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Build libanalog_view.so for the DJI Goggles V2 (Android NDK, armv7, API 23).
 set -e
 cd "$(dirname "$0")"

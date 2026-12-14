@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Read-only fast sampler of the RF configuration ring, to time the search hops (test P0b).
 #
 # Reads an 8 KB slice of the 0xF8000000 region (offset 0xA000, where the RF config records

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * cap_fm: record N seconds of the continuous /dev/analog_fm stream into a file and report the real
  * rate. The reader thread never touches the (slow, stalling) flash: it only fills a 6 MiB RAM ring that

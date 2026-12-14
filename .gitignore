@@ -17,3 +17,21 @@ analog/probe/captures/*.tgz
 
 # Third-party reference repositories audited locally
 refs/
+
+# Never commit DJI firmware or unit-specific data (see docs/firmware-reference.md)
+/bin/
+/xbin/
+/lib/
+/etc/
+/fonts/
+/usr/
+/gui/
+/[[]SYS]/
+/build.prop
+/recovery-from-boot.p
+/vendor
+/radio_partitions/
+/rootfs/
+*.img
+docs/extracted/
+*rf_nvram*

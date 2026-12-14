@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Install analog-vrx viewer & CLI tools onto DJI Goggles V2 with wtfos.
 # Uses wtfos-modloader's /opt/etc/preload.d/dji_gls_wm150/ directory so dji_gls_wm150
 # loads libanalog_view.so cleanly at boot without triggering /dev/watchdog.

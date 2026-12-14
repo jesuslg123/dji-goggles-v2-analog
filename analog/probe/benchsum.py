@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """benchsum.py DIR [--ref FILE] [--head KB]
 
 Summarise a directory written by iqloop.sh into one line per dump:

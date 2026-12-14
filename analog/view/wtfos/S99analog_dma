@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Auto-load analog_dma.ko (/dev/analog_iq) at wtfos boot.
 case "$1" in
     start|"")

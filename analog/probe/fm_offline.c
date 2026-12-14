@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * fm_offline: decode a raw /dev/analog_fm capture (int16 LE) with the real cvbs_decoder on the host
  * and write 24-bit RGB PNG snapshots (from NV12 Y + CbCr) + a contact sheet, so both luma sharpness

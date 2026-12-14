@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Synthetic check for iq_find: two "snapshots" of a 256 KB memory region with
  * decoys (code-like bytes, zeros, a small-int table, an FFT twiddle table, a static

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 # iqan.py FILE HEXOFFSET LENGTH: stats, autocorrelation and averaged spectrum of an int16 IQ block (pure Python).
 import sys, struct, cmath, math
 f, off, length = sys.argv[1], int(sys.argv[2],16), int(sys.argv[3])

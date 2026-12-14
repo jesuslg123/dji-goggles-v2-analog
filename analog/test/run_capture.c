@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * run_capture: feed a real IQ capture (int16 LE interleaved, from probe/captures/) through
  * the analog_rx pipeline and report horizontal lock and line statistics.

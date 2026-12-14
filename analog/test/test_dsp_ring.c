@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * The whole DSP program against a simulated radio, in real time: a thread plays the Rx DFE (NTSC test signal
  * written continuously into a 301184-byte ring), hal/dsp_main.c follows the ring with include/iq_ring.h and

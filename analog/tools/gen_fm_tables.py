@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """Generate the lookup tables for the division-free FM discriminator (src/fm_tables.h).
 
 atan_q15[i]  = round(atan(i/256) / pi * 32768), i = 0..256      (angle Q15, 32768 == pi)

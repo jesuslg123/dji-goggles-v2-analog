@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Host test bench for analog_rx. Build and run with `make test`. */
 #include <math.h>
 #include <stdio.h>

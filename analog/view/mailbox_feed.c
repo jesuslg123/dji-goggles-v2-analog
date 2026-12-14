@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * mailbox_feed: stand-in for the radio, to test the live display path without a DSP.
  *

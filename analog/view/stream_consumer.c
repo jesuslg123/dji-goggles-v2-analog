@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * stream_consumer.c: Linux-side consumer for the Phase 4 video_ring_t in 0x0B6DA000.
  *

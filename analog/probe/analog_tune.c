@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * analog_tune: Lock the DJI Goggles V2 internal 5.8 GHz radio onto an analog FPV
  * channel in official silent RX-only mode (Audience/Broadcast: SILENT_IND=1 + FREQ=nf).

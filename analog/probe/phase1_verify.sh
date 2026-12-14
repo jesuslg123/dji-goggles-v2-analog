@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # phase1_verify.sh: Run on the DJI Goggles V2 to verify Phase 1 (fixed RX-only tuning).
 #
 # Usage (on goggles via adb shell):

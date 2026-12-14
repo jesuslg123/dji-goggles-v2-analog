@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 # fmline.py DUMP: FM-demodulate the 0xFAD76780 buffer of a FAD40000 region dump and look for the video line period.
 
 import sys,struct,math,cmath

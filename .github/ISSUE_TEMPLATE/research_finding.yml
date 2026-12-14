@@ -1,0 +1,22 @@
+name: Research finding
+description: Something you found about the radio, firmware or signal path
+labels: [research]
+body:
+  - type: textarea
+    id: finding
+    attributes:
+      label: Finding
+      description: Tag each claim [C] confirmed, [I] inferred, [S] assumed or [?] unknown.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence and how to reproduce
+      description: Commands, addresses, file names with SHA-256. No DJI binaries or long disassembly dumps, please.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: What it means for the receiver

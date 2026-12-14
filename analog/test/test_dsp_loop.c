@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Runs hal/dsp_main.c itself (the program that goes on the DSP) on the host, with hal/pigeon_hal.c and a
  * fake radio: IQ comes from the NTSC test generator through test_wait_block(), and frames come out through

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 #include "fir_decim.h"
 
 #include "fir_taps_default.h"

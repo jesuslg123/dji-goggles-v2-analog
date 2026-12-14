@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * mini_osd.h: Tiny 5x7 bitmap font renderer for drawing channel / status text
  * (e.g. "R1 5658MHz 60fps") directly onto an 8-bit NV12 luma plane with a 1px dark box.

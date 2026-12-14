@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * analog_neon.h: NEON FM demodulator shared between analog_dma.c (soft-float kernel TU) and
  * analog_neon.c (compiled with -mfpu=neon-vfpv4, only ever executed between kernel_neon_begin() and

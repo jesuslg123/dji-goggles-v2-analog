@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Build neon_bench for the Goggles: demod objects with the kernel module's compiler and flags
 # (arm-none-eabi-gcc), main with the Android NDK.
 #   build.sh [NEON_DIR=../../kmod] [FM_DECIM=3]   -> analog/build/neon_bench

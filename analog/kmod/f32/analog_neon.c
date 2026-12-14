@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * analog_neon.c: NEON FM discriminator for the 30.72 Msps IQ ring.
  *

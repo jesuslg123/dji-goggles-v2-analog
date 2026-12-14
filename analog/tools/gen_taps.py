@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """Generate the Q15 low-pass taps used after the FM discriminator.
 
 Windowed-sinc (Hamming) low-pass. Default: fs = 30.72 MHz, cutoff 5.0 MHz,

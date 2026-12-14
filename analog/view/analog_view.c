@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * analog_view: Phase 5 low-latency NV12 double-buffered viewer for the DJI Goggles V2.
  *

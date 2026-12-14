@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Host-only test signal generator: test card -> PAL or NTSC CVBS -> FM -> noisy Q15 IQ. */
 #ifndef GEN_SIGNAL_H
 #define GEN_SIGNAL_H

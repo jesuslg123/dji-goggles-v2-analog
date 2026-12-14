@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * burst_test.c: Verify continuous 25 ms kernel-demodulated 7.68 Msps FM capture
  * from /dev/analog_fm + cvbs_decoder (low_latency=1) on live R1 VTX.

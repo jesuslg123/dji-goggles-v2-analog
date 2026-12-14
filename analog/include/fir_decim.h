@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef FIR_DECIM_H
 #define FIR_DECIM_H
 

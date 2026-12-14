@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * dmi_cmd.h: Framing for /dev/dmi_msg_local_cmd (Linux AP -> Cortex-R7 CP).
  *

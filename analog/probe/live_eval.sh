@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Objective live evaluation: load a candidate analog_dma.ko on the Goggles (USB ADB only), record 3 s
 # of the continuous FM stream of the tuned VTX into RAM tmpfs (/tmp/eval.raw, zero flash stall!)
 # (RX-only, SILENT_IND restored right after), pull it and decode it on the Mac with cvbs_decoder.

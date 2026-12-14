@@ -1,87 +1,168 @@
-# VRX-Firm-Image: vídeo analógico en las DJI Goggles V2
+# Analog FPV on DJI Goggles V2
 
-Ingeniería inversa de la radio de las DJI Goggles V2 (gl170, firmware 10.05.20.64, modo DIY) y un receptor experimental para que muestren **vídeo FPV analógico (FM, 5,8 GHz)** usando la radio interna en lugar del enlace digital de DJI.
+**English** · [Español](README.es.md)
 
-El repositorio contiene dos cosas distintas:
+Receive **analog 5.8 GHz FPV video (FM, PAL/NTSC)** on DJI Goggles V2 using
+their **internal radio**: no external receiver, no AV-IN cable. The radio is
+tuned in receive-only mode, raw IQ samples are pulled from its memory by a
+small Linux kernel module, and the goggles' ARM CPU demodulates FM and decodes
+composite video in real time.
 
-1. **El firmware de referencia**: el sistema de archivos de las gafas (Android 6) y las particiones de la radio, para consulta. No se modifica.
-2. **El trabajo propio**: el receptor `analog_rx` (en `analog/`), las sondas de captura y la documentación de lo investigado.
+[![Goggles screen filmed with a phone: Betaflight OSD over analog video, R1 5658 MHz](docs/img/goggles_live_r1.jpg)](docs/img/goggles_live_r1.mp4)
 
-Los documentos usan etiquetas de certeza: **[C]** confirmado (binario o hardware), **[I]** inferido, **[S]** supuesto, **[?]** desconocido.
+*The goggles' screen today, filmed with a phone (click for the 7 s video).
+The Betaflight OSD is readable, but the picture is black and white, noisy,
+and keeps breaking up and jumping.*
 
-## Estado en pocas líneas
+> **Status: experimental, not flyable yet.** It works end to end on real
+> hardware, but the picture breaks up and jumps, and latency has never been
+> measured. See [Current limitations](#current-limitations).
+> We are looking for help: see [Contributing](#contributing).
 
-- **Objetivo fijado (2026‑12‑08):** modo analógico 5,8 GHz **100 % con la radio interna (sin hardware externo, descartada la entrada AV‑IN)**, priorizando **mínima latencia** para vuelo FPV y conmutable desde el menú de las gafas.
-- **Verificado en hardware (2026‑12‑08, Fases 1–3):**
-  - **Sintonía fija RX‑only funcionando en vivo (`analog/probe/analog_tune.c`) [C]:** vía `dji_mb_ctrl` (`cmd_set=0x09, cmd_id=0x0D` al host `0x0E00`, `SILENT_IND=1`, `LO = f_VTX − 2 MHz`). Confirmado con `rfcfg.py` en R1 (`nf=2470`, 5656 MHz, 30,72 Msps, `bw=4`, cero saltos y TX silenciado).
-  - **OSD real de Betaflight decodificado con nitidez (`docs/img/r1_osd_phase1.png`) [C]:** con `analog_rx` v2 (DDC complejo + filtro IQ de media banda ÷2 + decodificador CVBS de baja latencia compatible con 240p/288p y *free‑run*), 7 de 10 volcados en R1 engancharon horizontalmente y decodificaron texto legible (`3.8V DE65PRO HOR`, `FLY 00:00`).
-  - **Anillo IQ y seguridad de memoria [C]:** confirmado que el anillo en `0xFAD76780` continúa vivo más allá de `0xFADC0000` y `0xFADC1780` (al menos hasta `0xFADC8000`, >334 KB); leer hasta `0xFAF00000` reinicia las gafas. Corregido `ANALOG_MAILBOX_BASE` a `0x0B6DA000` para no pisar `.data` de `XC4500 #1`.
-- **Qué falta para vídeo continuo en vivo:**
-  1. **Fase 4 (puente en tiempo real Radio → Linux):** reducir en origen el flujo IQ de 123 MB/s a un flujo continuo legible por Linux (~7,68 MB/s en `0x0B6DA000`) para pasar de volcados de ~2,5 ms (~34 líneas) a cuadros completos a 60/50 fps.
-  2. **Fase 5 (visor `wtfos` estable):** integrar `libanalog_view.so` en el arranque normal de `dji_gls_wm150` (sin matar el proceso, evitando `/dev/watchdog`), activar *double‑buffering* NV12 sincronizado a VSYNC y añadir el selector de bandas/canales con el joystick 5D.
+## ⚠️ Safety first
 
-El análisis completo de la sesión 2026‑12‑08 está en [docs/sesion-2026-12-08-hallazgos-y-arquitectura.md](docs/sesion-2026-12-08-hallazgos-y-arquitectura.md) y el resumen general en [docs/analog-estado.md](docs/analog-estado.md).
+Read this before running anything on your goggles.
 
-## Estructura
+- **Receive only.** Every radio path in this project keeps the transmitter
+  silent (`SILENT_IND = 1` with the official broadcast/VT config). Never use
+  the AMT factory commands (`0x602` / `0x605` / `0x607`); pull requests that
+  add transmit features will not be accepted.
+- **Some memory reads reboot the goggles.** Reading physical `0x10420000`
+  trips the TrustZone controller (`f0480000.tzasc`), and reading the radio
+  SRAM at or beyond `0xFAF00000` reboots too. Use the tools and address
+  ranges documented here.
+- **Load the viewer through wtfos-modloader**, never by killing and
+  restarting `dji_gls_wm150` by hand: the DJI service owns `/dev/watchdog`
+  and the goggles reboot a few seconds later.
+- You use this at your own risk. It is not affiliated with or endorsed by DJI.
 
-```
-.
-├── README.md              este archivo
-├── analog/                ★ código propio: receptor analógico
-├── docs/                  ★ documentación de la investigación
-├── radio_partitions/      ★ particiones de la radio volcadas y descifradas
-│
-├── bin/ xbin/ lib/        ┐
-├── etc/ fonts/ usr/       │ rootfs original de las gafas
-├── gui/                   │ (un solo commit de importación; solo referencia)
-├── build.prop             │
-├── recovery-from-boot.p   │
-├── vendor                 │
-└── [SYS]/                 ┘
-```
+## What works today
 
-### `analog/`: receptor de vídeo analógico
+Measured on Goggles V2, firmware 10.05.20.64, DIY mode, wtfos.
 
-Detalle en [analog/README.md](analog/README.md).
-
-| Carpeta | Contenido |
+| Part | State |
 |---|---|
-| `include/`, `src/` | Pipeline DSP: discriminador FM con CORDIC (`fm_demod`), FIR paso bajo con diezmado ÷2 (`fir_decim`), decodificador de vídeo compuesto (`cvbs_decoder`) y la integración (`analog_rx`). También el anillo IQ (`iq_ring.h`) y el buzón de cuadros (`frame_mailbox.h`). |
-| `hal/` | Capa de hardware del chip Pigeon: interfaz (`pigeon_hal.h`), bucle del DSP (`dsp_main.c`) y configuración del destino (`target_config*.h`). |
-| `test/` | Pruebas en el Mac: un generador de señal PAL/NTSC modulada en FM y pruebas del pipeline, el anillo IQ, el buzón y el bucle DSP. |
-| `view/` | `analog_view`: el mod que pinta los cuadros en las pantallas de las gafas. Ver [analog/view/README.md](analog/view/README.md). |
-| `probe/` | Sondas y análisis en hardware: scripts de captura (`*.sh`), análisis IQ y espectro (`*.py`), `iq_find.c` y las capturas en `captures/`. Ver [analog/probe/README.md](analog/probe/README.md). |
-| `tools/` | Generadores de los coeficientes del FIR y de las tablas FM. |
+| RX-only tuning to any 5.8 GHz channel (`analog_tune`, e.g. `R1`) | ✅ confirmed, transmitter silent |
+| IQ capture from the radio's SRAM ring (30.72 Msps) by `analog_dma.ko` | ✅ ~390 MB/s in kernel |
+| FM demodulation in the kernel module, continuous stream on `/dev/analog_fm` | ⚠️ the 5.12 Msps module of commit `1384b10` keeps up (no dropped blocks); the faster SIMD32 demod now on `main` does not yet (6 of 15 MB/s live) |
+| Composite decoder: sync, PAL/NTSC auto-detect, colour (NV12) | ✅ host-tested; black and white on hardware at 5.12 Msps |
+| On-screen viewer `analog_view` (wtfos mod), channel/band switching with the 5D joystick | ✅ ~43 fps presented |
 
-Compilar y probar en el host:
+## Current limitations
+
+Where help is most needed, roughly in order of impact.
+
+1. **Signal breaks and jumps.** Live, the picture tears into horizontal
+   bands, loses lock and jumps several times per second (video above).
+   Two causes are known:
+   - **Capture pauses [C]:** the radio stops writing its IQ ring for ~3 ms
+     every ~20 ms, so ~15 % of the signal is never captured. The module fills
+     the gaps so timing is kept, but those lines are lost.
+   - **Live vs offline [C]:** decoding the same `/dev/analog_fm` stream
+     offline relocks far less than the live viewer. Why is still open
+     (read latency, bus contention with the display, CPU starvation [?]).
+2. **Latency not measured [?].** Nothing has measured camera-to-screen
+   latency yet. The path adds buffering at several points (1 ms IQ slots,
+   the module's FM ring, 4 ms reads in the viewer, decode, display), and
+   the viewer can fall behind the ring and then skip fields. Flying needs
+   well under ~25 ms; we don't know where it stands. A glass-to-glass
+   measurement (LED or stopwatch filmed through both camera and goggles at
+   high frame rate) is a very welcome first contribution.
+3. **One Cortex-A7 core [C].** Linux, DJI's UI, the kernel demodulator and
+   the viewer share a single core, which is saturated. That caps the FM rate
+   at 5.12 Msps: soft picture, chroma subcarrier aliasing, no colour on
+   hardware. The faster SIMD32 demodulator on `main` builds but is still too
+   slow live (6 of 15 MB/s); use the `1384b10` module for now
+   ([getting started](docs/getting-started.md)).
+4. **Weak or noisy signal [I].** With a weak VTX the picture fills with
+   snow; with no signal at all the decoder free-runs and uses the whole CPU.
+   No de-emphasis is applied (real VTX pre-emphasis is unknown [?]).
+5. **Only one setup tested.** One pair of goggles (firmware 10.05.20.64,
+   DIY mode), mostly a BetaFPV Air65 (NTSC) on R1 and one PAL drone. Other
+   firmware, VTXs and cameras are untested.
+6. **Integration [S].** Starting the viewer needs files under `/blackbox`
+   and a menu hook; there is no settings UI, and no long sessions (>15 min)
+   have been run.
+
+Details and measurements: [docs/analog-estado.md](docs/analog-estado.md)
+(Spanish).
+
+## How it works
+
+```
+VTX (FM, 5.8 GHz)
+  → goggles' radio, tuned RX-only (analog_tune, via DJI's own message bus)
+  → IQ ring in radio SRAM 0xFAD76780 (30.72 Msps, 3 × 1 ms slots)
+  → analog_dma.ko: kthread copies the ring, demodulates FM (ARMv7 SIMD), /dev/analog_fm
+  → analog_view (wtfos mod inside the DJI UI): CVBS decode → NV12 → display plane
+```
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| [`analog/src`, `analog/include`](analog/README.md) | Portable DSP: FM discriminator, decimating FIR, composite (CVBS) decoder, IQ ring and frame mailbox formats |
+| [`analog/kmod`](analog/kmod/) | `analog_dma.ko`: IQ capture and in-kernel FM demodulator |
+| [`analog/view`](analog/view/README.md) | `analog_view`: the on-goggles viewer, plus the [wtfos package](analog/view/wtfos/README.md) |
+| [`analog/probe`](analog/probe/README.md) | Hardware probes, tuning tool, capture scripts, IQ analysis, real captures |
+| `analog/hal` | Hardware abstraction for running on the radio's DSPs (research, not used by the Linux pipeline) |
+| `analog/test` | Host tests: synthetic PAL/NTSC FM signal generator and pipeline tests |
+| `analog/tools` | Generators for FIR coefficients and FM tables |
+| [`docs/`](docs/) | Research notes (mostly Spanish), [firmware reference](docs/firmware-reference.md) |
+
+DJI's firmware is **not** included. To follow the reverse-engineering notes,
+get the files from your own goggles: [docs/firmware-reference.md](docs/firmware-reference.md).
+
+## Getting started
+
+Quick version (full guide: [docs/getting-started.md](docs/getting-started.md)):
 
 ```bash
 cd analog && make test
 ```
 
-Los resultados se escriben en `analog/build/`, que no está versionado.
+```bash
+sh analog/kmod/build.sh
+```
 
-### `docs/`
+```bash
+sh analog/view/build.sh
+```
 
-| Documento | Tema |
-|---|---|
-| [plan-implementacion-analogico.md](docs/plan-implementacion-analogico.md) | ★ **Plan de implementación paso a paso** (5 fases) para conseguir el modo analógico interno de baja latencia |
-| [sesion-2026-12-08-hallazgos-y-arquitectura.md](docs/sesion-2026-12-08-hallazgos-y-arquitectura.md) | ★ Revisión crítica (2026‑12‑08): mapa de secciones CEVA, sintonía segura Broadcast/Silent, correcciones de bugs y nueva arquitectura de baja latencia |
-| [analog-estado.md](docs/analog-estado.md) | Resumen general del estado del proyecto, lo medido en el banco y hoja de ruta actualizada |
-| [radio-rx-chain.md](docs/radio-rx-chain.md) | Cadena de recepción de la radio, de la antena a la pantalla, con evidencias |
-| [radio-bench.md](docs/radio-bench.md) | Qué se puede observar de la radio en un banco de pruebas, solo en recepción |
-| `img/` | Capturas de las primeras líneas de vídeo decodificadas |
+```bash
+sh analog/view/wtfos/install.sh
+```
 
-### `radio_partitions/`
+```bash
+adb shell 'echo snap > /blackbox/analog_view.mailbox; echo R1 > /blackbox/analog_view.ch'
+```
 
-Copias de solo lectura de las particiones `dsp`, `rtos` y `cp` de las gafas, con los módulos descifrados (DSP CEVA X1643, XC4500 y RTOS del Cortex‑R7), sus cabeceras y sus SHA‑256. Ver [radio_partitions/README.md](radio_partitions/README.md).
+Reboot the goggles, then start the viewer from the top menu (**Built-in AV**)
+or with `adb shell touch /blackbox/analog_view.start`.
 
-### Rootfs original
+## Documentation conventions
 
-Son `bin/`, `xbin/`, `lib/`, `etc/`, `fonts/`, `usr/`, `gui/` y los archivos sueltos de la raíz: el sistema de archivos de las gafas (`full_pigeon_wm170_gls-userdebug`, Android 6.0, build del 2021‑02‑24) tal como se extrajo de la imagen. Sirve para consultar los binarios y las librerías de DJI (por ejemplo `libduml_hal.so`, que usa `analog_view`). No se edita.
+Research docs tag every claim with how sure we are:
+**[C]** confirmed (binary or hardware), **[I]** inferred, **[S]** assumed,
+**[?]** unknown. Please keep using them.
 
-## Seguridad
+## How this was built
 
-- Leer la dirección física `0x10420000` **reinicia las gafas** (violación del controlador TrustZone `f0480000.tzasc`). Las regiones Non‑Secure de `sdrs_log` y la SRAM `0xF8000000..0xFAF00000` se leen sin disparar TZASC.
-- **No hace falta usar comandos AMT (`0x605`/`0x607`)**: usar siempre el modo oficial `SILENT_IND = 1` + `HDVT_SDR_CFG_ID_FREQ` (`SET_VT_CONFIG_INFO` / modo Broadcast), que fuerza silencio de transmisión en el R7 y L1.
-- El trabajo de radio documentado es **solo de recepción**.
+This project was developed with substantial help from AI coding assistants
+(Claude). They helped write the code, analyse captures and binaries, and draft
+the docs; commits they helped with carry a `Co-Authored-By: Claude` line.
+Every **[C]** claim was checked on real hardware or in the binaries; anything
+tagged **[I]**, **[S]** or **[?]** has not been, so treat it as a lead, not a
+fact. Independent reviews and re-measurements are especially welcome.
+If you use an AI agent here, point it at [AGENTS.md](AGENTS.md).
+
+## Contributing
+
+Contributions of every size are welcome: testing on your goggles and VTX,
+captures, DSP ideas, reverse engineering, translating docs to English.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the issues labelled
+`good first issue`.
+
+## License
+
+[GPL-2.0-only](LICENSE). DJI and other trademarks belong to their owners.

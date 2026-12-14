@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * analog_neon.c: Single-pass zero-spill ARMv7 SIMD32 FM discriminator for the 30.72 Msps IQ ring.
  *

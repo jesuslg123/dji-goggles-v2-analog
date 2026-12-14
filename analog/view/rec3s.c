@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * rec3s.c: 3-second continuous /dev/analog_fm (3.84 Msps) profiler + video recorder.
  * Reads continuously in 4 ms chunks, decodes with persistent cvbs_decoder_t, prints exact

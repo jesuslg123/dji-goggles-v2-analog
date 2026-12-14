@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * r7_fm_bridge.c: Standalone integer-only 30.72 Msps IQ -> 7.68 Msps int8 FM video bridge.
  *

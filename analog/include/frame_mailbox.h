@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Frame mailbox: how the receiver running on the radio (DSP) hands decoded luma frames to Linux.
  *

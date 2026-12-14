@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* Configuration used by test/test_dsp_loop.c: the "radio" is plain host memory. */
 #ifndef TARGET_CONFIG_HOSTTEST_H
 #define TARGET_CONFIG_HOSTTEST_H

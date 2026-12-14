@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # iq_probe.sh: snapshot the radio DSP memories while the radio is receiving, to find
 # where the IQ samples live. Runs ON THE GOGGLES (adb shell, root via wtfos).
 #
