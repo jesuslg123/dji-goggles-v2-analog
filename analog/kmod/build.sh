@@ -19,7 +19,9 @@ if [ "${1:-}" = "--scalar-5m12" ]; then
         echo "commit $base not found: use a full clone (git fetch --unshallow)" >&2
         exit 1
     fi
-    patch -s -o "$src/analog_dma.c" "$src/base.c" < scalar-5m12-weak-signal.patch
+    # GNU patch refuses to write outside the current directory, so run it in $src.
+    kmod=$(pwd)
+    (cd "$src" && patch -s -o analog_dma.c base.c < "$kmod/scalar-5m12-weak-signal.patch")
     arm-none-eabi-gcc -mcpu=cortex-a7 -marm -mfloat-abi=soft -O3 -ffreestanding -fno-pic \
         -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra \
         -c "$src/analog_dma.c" -o ../build/analog_dma.ko
