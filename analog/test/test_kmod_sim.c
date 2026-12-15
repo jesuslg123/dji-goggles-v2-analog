@@ -1,0 +1,383 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * test_kmod_sim: radio-free bench for the analog_dma.ko producer.
+ *
+ * A synthetic PAL/NTSC VTX (gen_signal.c) is passed through a model of the goggles' radio into a
+ * simulated 3-slot IQ ring, and every completed slot goes through the module's own per-slot code
+ * (analog/kmod/fm_slot.h) and FM demodulator (analog/kmod/analog_neon.c, portable fallback of the
+ * SIMD32 asm), then through cvbs_decoder configured like analog_view. No radio, no /dev/mem, no
+ * goggles. Built once per module configuration (Makefile: kmod-sim-test), FM_DECIM 3 and 4.
+ * The scalar module (build.sh --scalar-5m12) has its own demodulator and is not covered here.
+ *
+ * Radio model (each item says where it comes from):
+ *   - ring slots of 1.000 ms, 3 slots, restart at slot 0 after a pause [C ring_period, iq probe]
+ *   - capture pauses of 3 ms after 12 or 23 slots, alternating [C, 2026-12-08 FIFO probe]; the
+ *     radio stops writing the pre-pause slot ~150 us early, so its tail holds 3 ms-old IQ [C]
+ *   - channel filter: low-pass +-9.6 MHz at -6 dB (docs/radio-bench.md) [C]
+ *   - IQ amplitude in the three X1643 AGC states, RMS ~4200 / ~115 / ~8.7 [C captures]
+ *
+ * Usage:
+ *   test_kmod_sim_XX                         run the regression checks (part of `make test`)
+ *   test_kmod_sim_XX --dump F pal|ntsc SEC [RMS]
+ *                                            write SEC seconds of the /dev/analog_fm stream this
+ *                                            module build would produce to F (int16 LE), to view
+ *                                            with probe/fm_offline or replay on a bench
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cvbs_decoder.h"
+#include "gen_signal.h"
+
+#define FM_NEON_ENTER() ((void)0)
+#define FM_NEON_EXIT() ((void)0)
+#include "fm_slot.h"
+
+static int failures, checks;
+
+#define CHECK(cond, ...)                         \
+    do {                                         \
+        checks++;                                \
+        if (cond) {                              \
+            printf("  ok    ");                  \
+        } else {                                 \
+            printf("  FAIL  ");                  \
+            failures++;                          \
+        }                                        \
+        printf(__VA_ARGS__);                     \
+        printf("\n");                            \
+    } while (0)
+
+/* ---- radio model: channel filter on the 30.72 Msps generator ---- */
+
+#define CH_TAPS 47
+static double ch_h[CH_TAPS];
+static double ch_hist[2][2 * CH_TAPS]; /* doubled history: contiguous window without modulo */
+static int ch_pos;
+
+static void channel_init(double fc_hz)
+{
+    double sum = 0;
+    int i;
+    for (i = 0; i < CH_TAPS; i++) {
+        double x = i - (CH_TAPS - 1) / 2.0;
+        double sinc = x == 0 ? 2 * fc_hz / 30.72e6 : sin(2 * M_PI * fc_hz / 30.72e6 * x) / (M_PI * x);
+        ch_h[i] = sinc * (0.54 - 0.46 * cos(2 * M_PI * i / (CH_TAPS - 1)));
+        sum += ch_h[i];
+    }
+    for (i = 0; i < CH_TAPS; i++)
+        ch_h[i] /= sum;
+    memset(ch_hist, 0, sizeof(ch_hist));
+    ch_pos = 0;
+}
+
+static void channel_push(const int16_t *iq)
+{
+    int c;
+    for (c = 0; c < 2; c++) {
+        ch_hist[c][ch_pos] = iq[c];
+        ch_hist[c][ch_pos + CH_TAPS] = iq[c];
+    }
+    ch_pos = (ch_pos + 1) % CH_TAPS;
+}
+
+static double channel_out(int c)
+{
+    const double *w = &ch_hist[c][ch_pos]; /* oldest .. newest */
+    double acc = 0;
+    int i;
+    for (i = 0; i < CH_TAPS; i++)
+        acc += ch_h[i] * w[i];
+    return acc;
+}
+
+static int16_t sat16(double v)
+{
+    long r = lrint(v);
+    return (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+}
+
+/* One IQ word (I in the low half, as the radio writes it), at the requested IQ RMS. */
+static gen_t g_gen;
+static double g_gain;
+
+static uint32_t radio_sample(void)
+{
+    int16_t iq[2];
+    gen_iq(&g_gen, iq, 1);
+    channel_push(iq);
+    return (uint32_t)(uint16_t)sat16(channel_out(0) * g_gain) |
+           ((uint32_t)(uint16_t)sat16(channel_out(1) * g_gain) << 16);
+}
+
+/* ---- simulated ring + the module's producer decisions ---- */
+
+static uint32_t g_ring[3][IQ_SLOT_SAMPLES];
+static struct fm_neon_state g_dem;
+static uint32_t g_rand = 0x2545F491u;
+
+static uint32_t rnd(void)
+{
+    g_rand ^= g_rand << 13;
+    g_rand ^= g_rand >> 17;
+    g_rand ^= g_rand << 5;
+    return g_rand;
+}
+
+struct stream {
+    int16_t *fm;           /* FM output, as /dev/analog_fm would return it */
+    uint32_t n, cap;
+    uint32_t air_ms;       /* radio time covered (captured + paused) */
+    uint32_t expect_gap;   /* gap samples the producer must have written */
+    uint32_t squelched;
+    uint32_t pauses;
+};
+
+static int16_t *stream_slot(struct stream *s)
+{
+    int16_t *d;
+    if (s->n + FM_SLOT_SAMPLES > s->cap) {
+        s->cap = s->cap ? s->cap * 2 : 64 * FM_SLOT_SAMPLES;
+        s->fm = realloc(s->fm, (size_t)s->cap * sizeof(int16_t));
+        if (!s->fm) {
+            fprintf(stderr, "out of memory\n");
+            exit(2);
+        }
+    }
+    d = s->fm + s->n;
+    s->n += FM_SLOT_SAMPLES;
+    return d;
+}
+
+/*
+ * Run the radio for `ms` milliseconds of air time. Mirrors fm_thread_fn: a completed slot is
+ * demodulated with reset after any discontinuity; the slot before a pause loses its last 150 us
+ * (stale IQ from 3 ms earlier stays in the ring) and gets FM_PAUSE_TAIL_BLANK; the pause is
+ * bridged with fm_pause_fill_slots() gap slots computed from a late-noticed restart edge.
+ */
+static void run_radio(struct stream *s, uint32_t ms, int pauses)
+{
+    const uint32_t stale = IQ_SLOT_SAMPLES * 150U / 1000U;
+    uint32_t run_len = 12, in_run = 0, slot = 0;
+    int prev_valid = 0;
+
+    while (s->air_ms < ms) {
+        int pause_next = pauses && in_run + 1 == run_len;
+        uint32_t i, n_write = pause_next ? IQ_SLOT_SAMPLES - stale : IQ_SLOT_SAMPLES;
+
+        for (i = 0; i < n_write; i++)
+            g_ring[slot][i] = radio_sample();
+        for (; i < IQ_SLOT_SAMPLES; i++) /* radio stopped: air time passes, nothing is written */
+            (void)radio_sample();
+        s->air_ms++;
+        in_run++;
+
+        if (!pause_next) {
+            s->squelched += fm_slot_demod(g_ring[slot], stream_slot(s), &g_dem, !prev_valid, 0U);
+            prev_valid = 1;
+            slot = (slot + 1U) % 3U;
+            continue;
+        }
+
+        /* Pause: publish `slot` with its stale tail blanked, then 3 ms the radio never captured. */
+        s->squelched += fm_slot_demod(g_ring[slot], stream_slot(s), &g_dem, !prev_valid, FM_PAUSE_TAIL_BLANK);
+        s->expect_gap += FM_PAUSE_TAIL_BLANK;
+        prev_valid = 0;
+        {
+            uint32_t k, fill;
+            /* restart edge noticed 0..0.8 ms late: dt from the pre-pause edge = 1 ms slot + 3 ms */
+            fill = fm_pause_fill_slots(4000000U + rnd() % 800000U);
+            for (k = 0; k < 3U * IQ_SLOT_SAMPLES; k++)
+                (void)radio_sample();
+            s->air_ms += 3;
+            for (k = 0; k < fill; k++)
+                fm_slot_gap(stream_slot(s));
+            s->expect_gap += fill * FM_SLOT_SAMPLES;
+        }
+        s->pauses++;
+        in_run = 0;
+        run_len = run_len == 12 ? 23 : 12;
+        slot = 0; /* the DMA restarts at slot 0 */
+    }
+}
+
+static void radio_start(int ntsc, double rms, double snr_db, double offset_hz)
+{
+    gen_init(&g_gen, 30.72e6);
+    g_gen.ntsc = ntsc;
+    g_gen.snr_db = snr_db;
+    g_gen.offset_hz = offset_hz;
+    /* generator: |IQ| = 0.5 full scale = 16384 -> scale the complex magnitude to `rms` */
+    g_gain = rms / 16384.0;
+    channel_init(9.6e6);
+    memset(g_ring, 0, sizeof(g_ring));
+    memset(&g_dem, 0, sizeof(g_dem));
+    g_rand = 0x2545F491u;
+}
+
+/* ---- decode like analog_view (low-latency field output, 4 ms reads) ---- */
+
+struct capture {
+    uint8_t frame[CVBS_OUT_WIDTH * CVBS_OUT_MAX_HEIGHT];
+    int w, h, count;
+};
+
+static void on_field(const uint8_t *luma, int w, int h, void *user)
+{
+    struct capture *c = user;
+    memcpy(c->frame, luma, (size_t)w * (size_t)h);
+    c->w = w;
+    c->h = h;
+    c->count++;
+}
+
+/*
+ * stripes = 0 scores only the picture above the 1-line stripe band at the bottom (y >= 0.96). The
+ * decoder conceals a line lost in a radio pause with the same row of the other field, which is
+ * right for real video but turns those stripes uniform, so the band is only scored without pauses
+ * (where it checks the field order).
+ */
+static double psnr_vs_reference(const struct capture *c, int stripes)
+{
+    double se = 0;
+    long n = 0;
+    int x, y, rows = c->h == 576 ? c->h - 1 : c->h; /* PAL last row is a half line */
+    if (!stripes)
+        rows = (int)(c->h * 0.96) - 1;
+    for (y = 0; y < rows; y++)
+        for (x = 0; x < c->w; x++) {
+            double e = c->frame[y * c->w + x] - 255.0 * gen_picture((double)x / c->w, (double)y / c->h);
+            se += e * e;
+            n++;
+        }
+    return 10 * log10(255.0 * 255.0 / (se / (double)n));
+}
+
+static cvbs_decoder_t g_dec; /* large: off the stack */
+static struct capture g_cap;
+
+static void write_pgm(const char *name)
+{
+    char path[160];
+    FILE *f;
+    snprintf(path, sizeof(path), "build/kmod_sim_%u_%s.pgm", (unsigned)FM_DECIM, name);
+    f = fopen(path, "wb");
+    if (!f)
+        return;
+    fprintf(f, "P5\n%d %d\n255\n", g_cap.w, g_cap.h);
+    fwrite(g_cap.frame, 1, (size_t)g_cap.w * (size_t)g_cap.h, f);
+    fclose(f);
+}
+
+static void decode(const struct stream *s, int ntsc)
+{
+    const uint32_t read = FM_SLOT_SAMPLES * 4U;
+    uint32_t off;
+    memset(&g_cap, 0, sizeof(g_cap));
+    cvbs_decoder_init(&g_dec, (int32_t)(FM_SLOT_SAMPLES * 1000U), ntsc ? CVBS_NTSC : CVBS_PAL, on_field, &g_cap);
+    cvbs_decoder_set_low_latency(&g_dec, 1, NULL);
+    for (off = 0; off < s->n; off += read)
+        cvbs_decoder_process(&g_dec, s->fm + off, (int)(s->n - off < read ? s->n - off : read));
+}
+
+static uint32_t count_gap(const struct stream *s)
+{
+    uint32_t i, n = 0;
+    for (i = 0; i < s->n; i++)
+        n += s->fm[i] == (int16_t)FM_GAP_SAMPLE;
+    return n;
+}
+
+/* ---- scenarios ---- */
+
+static void scenario(const char *name, int ntsc, double rms, uint32_t ms, int pauses, double min_psnr)
+{
+    struct stream s;
+    double field_hz = ntsc ? 59.94 : 50.0, p;
+    int min_fields;
+    uint32_t gap;
+
+    memset(&s, 0, sizeof(s));
+    printf("kmod_sim /%u: %s (%s, IQ RMS %.1f, %u ms%s)\n", (unsigned)FM_DECIM, name,
+           ntsc ? "NTSC" : "PAL", rms, (unsigned)ms, pauses ? ", radio pauses" : "");
+    radio_start(ntsc, rms, 25.0, 300e3);
+    run_radio(&s, ms, pauses);
+    decode(&s, ntsc);
+    gap = count_gap(&s);
+    p = g_cap.count ? psnr_vs_reference(&g_cap, !pauses) : 0.0;
+    min_fields = (int)(field_hz * ms / 1000.0 * 0.5);
+    printf("        fs %u Hz, %u samples, gap %u, squelched %u, pauses %u, fields %d, locked %d, "
+           "lock losses %u, relocks %u, progressive %d, bad fields %u, PSNR %.1f dB\n",
+           (unsigned)(FM_SLOT_SAMPLES * 1000U), (unsigned)s.n, (unsigned)gap, (unsigned)s.squelched,
+           (unsigned)s.pauses, g_cap.count, g_dec.locked, (unsigned)g_dec.lock_losses,
+           (unsigned)g_dec.relocks, g_dec.progressive, (unsigned)g_dec.bad_fields, p);
+
+    if (g_cap.count)
+        write_pgm(name);
+    CHECK(s.n == s.air_ms * FM_SLOT_SAMPLES, "stream is time-continuous (%u samples = %u ms of air)",
+          (unsigned)s.n, (unsigned)s.air_ms);
+    /* The squelch counter skips the chunk that releases it, so with squelch the gap may be larger. */
+    CHECK(s.squelched ? gap >= s.expect_gap + s.squelched : gap == s.expect_gap,
+          "gap samples %u = pauses %u + squelch %u", (unsigned)gap, (unsigned)s.expect_gap,
+          (unsigned)s.squelched);
+    CHECK(s.squelched == 0, "no dead-carrier squelch on a live carrier (%u samples)", (unsigned)s.squelched);
+    CHECK(g_cap.count >= min_fields && g_dec.locked, "decoded %d fields (min %d), locked at the end",
+          g_cap.count, min_fields);
+    CHECK(p >= min_psnr, "%s PSNR %.1f dB (min %.0f)", pauses ? "picture" : "full-frame", p, min_psnr);
+    free(s.fm);
+}
+
+static int dump(const char *path, const char *std, double secs, double rms)
+{
+    struct stream s;
+    FILE *f;
+    int ntsc = strcmp(std, "ntsc") == 0;
+    if (!ntsc && strcmp(std, "pal") != 0)
+        return 2;
+    memset(&s, 0, sizeof(s));
+    radio_start(ntsc, rms, 25.0, 300e3);
+    run_radio(&s, (uint32_t)(secs * 1000.0), 1);
+    f = fopen(path, "wb");
+    if (!f || fwrite(s.fm, sizeof(int16_t), s.n, f) != s.n) {
+        perror(path);
+        return 1;
+    }
+    fclose(f);
+    printf("wrote %s: %u samples at %u Hz (FM_DECIM=%u), %u pauses\n", path, (unsigned)s.n,
+           (unsigned)(FM_SLOT_SAMPLES * 1000U), (unsigned)FM_DECIM, (unsigned)s.pauses);
+    free(s.fm);
+    return 0;
+}
+
+/*
+ * Minimum PSNR per build, ~3 dB under what this bench measured when it was written (the run is
+ * deterministic). Measured (picture PSNR, strong / AGC-low): /3 25.5 / 21.3, /4 34.1 / 29.2 dB.
+ */
+#if FM_DECIM == 3U
+#define PSNR_STRONG 22.0
+#define PSNR_WEAK 18.0
+#else
+#define PSNR_STRONG 30.0
+#define PSNR_WEAK 26.0
+#endif
+
+int main(int argc, char **argv)
+{
+    if (argc >= 5 && strcmp(argv[1], "--dump") == 0)
+        return dump(argv[2], argv[3], atof(argv[4]), argc >= 6 ? atof(argv[5]) : 4200.0);
+    if (argc > 1) {
+        fprintf(stderr, "usage: %s [--dump FILE pal|ntsc SECONDS [IQ_RMS]]\n", argv[0]);
+        return 2;
+    }
+    /* Three AGC states of the X1643 all carry video [C]: none of them may be squelched away. */
+    scenario("ntsc_strong", 1, 4200.0, 240, 1, PSNR_STRONG);
+    scenario("pal_strong", 0, 4200.0, 240, 1, PSNR_STRONG);
+    scenario("ntsc_agc_mid", 1, 115.0, 240, 1, PSNR_STRONG);
+    scenario("ntsc_agc_low", 1, 8.7, 240, 1, PSNR_WEAK);
+    scenario("ntsc_no_pauses", 1, 4200.0, 160, 0, PSNR_STRONG);
+    printf("kmod_sim /%u: %d checks, %s\n", (unsigned)FM_DECIM, checks,
+           failures ? "FAILED" : "passed");
+    return failures ? 1 : 0;
+}

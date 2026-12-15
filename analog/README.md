@@ -46,6 +46,33 @@ make test
 
 The test bench (`test/`) generates a test card, turns it into **PAL (BT.470) or NTSC (SMPTE 170M)** composite video with sync and interlacing, FM-modulates it with noise, carrier offset and an audio subcarrier, and runs it through the whole pipeline. Frames are written to `build/*.pgm`. The card includes a band of one-line-high stripes: if the fields were swapped, the stripes would invert.
 
+### Testing the kernel module without goggles
+
+`make test` also runs `test_kmod_sim`. It sends a synthetic VTX through a model of the radio (three 1 ms slots, with the measured 3 ms pauses and the three AGC levels) and into **the module's own code**: `kmod/fm_slot.h` and `kmod/analog_neon.c`. The result goes through the CVBS decoder, and the test checks timing, gaps, lock and picture quality. Run it alone with `make kmod-sim-test`.
+
+| Build | Picture PSNR, strong signal | Weakest AGC level |
+|---|---|---|
+| `FM_DECIM=3` (10.24 Msps) | 25.5 dB | 21.3 dB |
+| `FM_DECIM=4` (7.68 Msps) | 34.2 dB | 29.1 dB |
+
+**[C, host]** These compare builds of this model only. Why `/3` scores lower has not been investigated **[?]**.
+
+To look at the picture a build would produce:
+
+```bash
+make build/test_kmod_sim_4 build/fm_offline
+```
+
+```bash
+./build/test_kmod_sim_4 --dump build/sim.raw ntsc 2
+```
+
+```bash
+./build/fm_offline build/sim.raw 7680000 ntsc build/sim
+```
+
+What it does **not** cover: CPU time, the ARM SIMD instructions (the host runs the portable C path), the thread that follows the ring, colour quality, and the scalar module of `build.sh --scalar-5m12`, which has its own demodulator.
+
 Results on the Mac (Apple M4):
 
 | Test | Result |
