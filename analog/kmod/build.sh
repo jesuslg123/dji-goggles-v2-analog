@@ -5,9 +5,27 @@
 # analog_dma.c is soft-float (never emits VFP/NEON); analog_neon.c is the only TU compiled with NEON and
 # is only ever called between kernel_neon_begin() and kernel_neon_end(). The two are merged with ld -r.
 # Pass FM_DECIM=3 (10.24 Msps, default) or 4 (7.68 Msps) in the environment.
+# `build.sh --scalar-5m12` builds the scalar 5.12 Msps module instead, the one that keeps up live.
 set -e
 cd "$(dirname "$0")"
 mkdir -p ../build
+if [ "${1:-}" = "--scalar-5m12" ]; then
+    # Scalar 5.12 Msps receiver: the source of commit d753681 plus the weak-signal
+    # patch, built outside the checkout. Needs full git history (not a shallow clone).
+    base=d753681
+    src=../build/scalar-5m12
+    mkdir -p "$src"
+    if ! git show "$base:analog/kmod/analog_dma.c" > "$src/base.c" 2>/dev/null; then
+        echo "commit $base not found: use a full clone (git fetch --unshallow)" >&2
+        exit 1
+    fi
+    patch -s -o "$src/analog_dma.c" "$src/base.c" < scalar-5m12-weak-signal.patch
+    arm-none-eabi-gcc -mcpu=cortex-a7 -marm -mfloat-abi=soft -O3 -ffreestanding -fno-pic \
+        -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra \
+        -c "$src/analog_dma.c" -o ../build/analog_dma.ko
+    echo "built analog/build/analog_dma.ko (scalar, 5.12 Msps)"
+    exit 0
+fi
 D=${FM_DECIM:-3}
 COMMON="-mcpu=cortex-a7 -O3 -ffreestanding -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra -DFM_DECIM=${D}U -I."
 arm-none-eabi-gcc $COMMON -marm -c analog_dma.c -o ../build/analog_dma_main.o
