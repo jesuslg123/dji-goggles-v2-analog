@@ -27,8 +27,9 @@ Read this before running anything on your goggles.
   add transmit features will not be accepted.
 - **Some memory reads reboot the goggles.** Reading physical `0x10420000`
   trips the TrustZone controller (`f0480000.tzasc`), and reading the radio
-  SRAM at or beyond `0xFAF00000` reboots too. Use the tools and address
-  ranges documented here.
+  SRAM at or beyond `0xFAF00000` or the DSP program memory at `0xF9200000`
+  reboots too (treat `0xF8A00000` the same). Writing DSP program memory was
+  also followed by a reboot. Stick to the tools and ranges the code uses.
 - **Load the viewer through wtfos-modloader**, never by killing and
   restarting `dji_gls_wm150` by hand: the DJI service owns `/dev/watchdog`
   and the goggles reboot a few seconds later.
