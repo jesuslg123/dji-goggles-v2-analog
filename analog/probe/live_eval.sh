@@ -6,9 +6,9 @@
 #
 #   live_eval.sh LABEL [FS_HZ=10240000] [pal|ntsc] [CHANNEL] [KO]
 #
+# Set ADB_SERIAL if more than one device is connected.
 # Writes analog/build/eval/LABEL.raw and LABEL_{sheet,f1,f2,f3}.png (24-bit RGB PNG)
 set -e
-SERIAL=987654321ABCDEF
 LABEL=${1:?label}
 FS=${2:-10240000}
 STD=${3:-ntsc}
@@ -17,7 +17,7 @@ KO=${5:-}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$HERE/build/eval
 mkdir -p "$OUT"
-ADB="adb -s $SERIAL"
+ADB="adb${ADB_SERIAL:+ -s $ADB_SERIAL}"
 if [ -n "$KO" ]; then
     $ADB push "$KO" /tmp/analog_dma_eval.ko >/dev/null
     $ADB shell "rmmod analog_dma 2>/dev/null || true; insmod /tmp/analog_dma_eval.ko; dmesg | tail -2"
