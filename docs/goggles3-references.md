@@ -54,11 +54,11 @@ Strictly respecting the rule of **not patching or executing code in `cp.img` / C
 2. **Structure of `cp_RFNVa.bin` (`0x0000..0x5FFF`) `[C]`:**
    - Uses exactly the same convention of signed `int8` tables with sentinel **`0x9c` (`-100` = disabled entry)** as `pwr.bin` on Sparrow2 (Goggles 3).
 3. **Live IQ capture descriptors and AGC state in the X1643's Non‑Secure DTCM (`0xF8000000`) `[C]`:**
-   - **`0xF800E4C0`** (mirrored at `+0x1820`, `+0x1840`, `+0xC0C4`): live hardware descriptor of the ICS capture `{start_ptr, end_ptr = 0xFADD0780, nf, gain[0..1]}`, where `start_ptr` rotates exactly every `1.000 ms` through the 3 slots: `0xFAD76780 → 0xFAD94780 → 0xFADB2780`.
+   - **`0xF800E4C0`** (mirrored at `+0x1820`, `+0x1840`, `+0xC0C4`): live hardware descriptor of the ICS capture `{start_ptr, second word (varies, see the [December measurement](radio-rx-chain.md#r1-descriptor-tracking-2026-12-14)), nf, gain[0..1]}`, where `start_ptr` rotates exactly every `1.000 ms` through the 3 slots: `0xFAD76780 → 0xFAD94780 → 0xFADB2780`.
    - **`0xF8004220..0x4284`**: live state of the AGC loop with IQ power measured per antenna (`+0x4238..0x425C`) and applied gains `g[0..3]` (`+0x4268..0x4270`).
    - **`0xF8009F10..0x9F2C`**: active AGC indices and pointers `0x0B52B118` / `0x0B52B1D0` to `nvram_uncal_share` (`0x0B52A000`, Non‑Secure).
 4. **No official fixed-gain TLV command exists in `SILENT_IND=1` `[C]`:**
-   - In `cp_RTOSa.bin` (`0x10050ff0` → `0x10050c80` → `0x10041114`), the goggles path (`ctx[1] != 0`) with `SILENT_IND=1` sends the X1643 only an internal **type 9** message with a single field (`nf | 0xB0000000`), ignoring bandwidth or manual-gain tags; and the AMT modes with RF parameters (`0x60C`) either require the air unit (`ctx[1] == 0`) or carry unknown fields (`0x605`/`0x607` with `0x7FFF, 1`) with a risk of transmitting.
+   - In `cp_RTOSa.bin` (`0x10050ff0` → `0x1004CDA8` → `0x10043600`, corrected 2026‑12‑14), the goggles path (`ctx[1] != 0`) with `SILENT_IND=1` sends the X1643 an internal **type 81** message with the silence flag, `nf` and a constant bandwidth, ignoring bandwidth or manual-gain tags; and the AMT modes with RF parameters (`0x60C`) either require the air unit (`ctx[1] == 0`) or carry unknown fields (`0x605`/`0x607` with `0x7FFF, 1`) with a risk of transmitting.
 
 ### 3.2 The decisive live finding (`slot_A.iq`, `slot_B.iq`, `slot_C.iq`): there is NO need to touch the radio's AGC! `[C]`
 Capturing and analysing sample by sample the **3 real gain states** the X1643 cycles through in front of the AIR65 on R1 (`5658 MHz`):

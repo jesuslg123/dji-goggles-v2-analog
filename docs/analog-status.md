@@ -66,6 +66,7 @@ Tags: **[C]** confirmed (binary or hardware), **[I]** inferred, **[S]** assumed,
 - **Bandwidth experiment in silent mode [C]:**
   - Tried `tag 4` (`HDVT_SDR_CFG_ID_BANDWIDTH`) with values `0` and `1` together with `SILENT_IND=1`: the initial search (ICS) stays at `rate 30720 kHz, bw 4` (20 MHz).
   - 2026‑12‑08: repeated while already tuned, with tag 4 in the same TLV as the frequency (`analog_tune --bw N`, order MODE, SILENT_IND=1, BANDWIDTH, FREQ) and values `0..3`: the RF register stays at `rate 30720 kHz, bw 4` with all of them; only the gain changes. No reboots. The radio ignores this tag in silent mode; getting 15.36 Msps would require finding in `cp_RTOSa.bin` which path applies `E_HLC_SET_DEFINED_FREQ_BW`.
+  - 2026‑12‑14 (disassembly, no hardware): cause found. The R7's silent tuning order carries a constant bandwidth index `4` = 20 MHz **[C] instructions / [I] meaning**. Details in [session-2026-12-14-r7-silent-bw.md](session-2026-12-14-r7-silent-bw.md).
 
 ### Research: how to read `0xFAD76780` faster without patching the radio [C]
 - **Diagnosis (`analog/view/physmap.c` updated to `mmap64`):**

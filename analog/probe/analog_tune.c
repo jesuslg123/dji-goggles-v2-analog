@@ -8,8 +8,7 @@
  * the 9-byte TLV as SET_VT_CONFIG_INFO (cmd_set=3, cmd_id=9).
  *
  * Never enables TX: SILENT_IND=1 is always set unconditionally.
- * Default LO offset is -2 MHz (tunes LO to f_VTX - 2 MHz) so the FM carrier sits at +2 MHz,
- * dodging the Rx DFE DC notch while keeping the full FM deviation inside the +-9.6 MHz filter.
+ * Default LO offset is 0 MHz (LO on the VTX frequency); change it with --offset.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -34,7 +33,7 @@ static void usage(const char *prog) {
             "  %s --list\n"
             "\n"
             "Examples:\n"
-            "  %s R1                  # VTX at 5658 MHz -> LO 5656 MHz (default -2 MHz offset)\n"
+            "  %s R1                  # VTX at 5658 MHz -> LO 5658 MHz (default 0 MHz offset)\n"
             "  %s F1 --offset 0       # VTX at 5740 MHz -> LO 5740 MHz (exact)\n"
             "  %s 5740 --dry-run      # Print command/packet without sending\n"
             "\n"

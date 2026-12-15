@@ -35,9 +35,19 @@ sh analog/kmod/build.sh
 
 > **Known issue:** this module's SIMD32 demodulator does not yet keep up live
 > (measured 6 of 15 MB/s at `FM_DECIM=4`). For a working picture today, build
-> the module from commit `d753681` (5.12 Msps, black and white):
-> `git checkout d753681 -- analog/kmod && sh analog/kmod/build.sh`,
-> then `git checkout HEAD -- analog/kmod`.
+> the scalar 5.12 Msps module (black and white) instead.
+
+```bash
+sh analog/kmod/build.sh --scalar-5m12
+```
+
+It takes the source of commit `d753681` from git history (so a shallow clone
+will not do) and applies `scalar-5m12-weak-signal.patch`, which stops the
+module from blanking weak but usable signal. **[C]** In separate 30 s windows
+on Goggles V2 with an NTSC VTX on R1, the kernel's `sq_ms` counter measured
+7,256 ms of amplitude-based blanking with the original module and 16 ms with
+the patched one. The radio's own pauses (`fill`) were similar: 4,389 and
+4,194 ms.
 
 Viewer and tools (`analog/view/dist/`: `libanalog_view.so`, `analog_tune`,
 `stream_consumer`, …):

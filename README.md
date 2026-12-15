@@ -21,14 +21,16 @@ and keeps breaking up and jumping.*
 
 Read this before running anything on your goggles.
 
-- **Receive only.** Every radio path in this project keeps the transmitter
-  silent (`SILENT_IND = 1` with the official broadcast/VT config). Never use
+- **Receive only.** Every radio path in this project tunes with DJI's own
+  transmit-silence flag (`SILENT_IND = 1` with the official broadcast/VT
+  config). Nobody has measured the RF output yet. Never use
   the AMT factory commands (`0x602` / `0x605` / `0x607`); pull requests that
   add transmit features will not be accepted.
 - **Some memory reads reboot the goggles.** Reading physical `0x10420000`
   trips the TrustZone controller (`f0480000.tzasc`), and reading the radio
-  SRAM at or beyond `0xFAF00000` reboots too. Use the tools and address
-  ranges documented here.
+  SRAM at or beyond `0xFAF00000` or the DSP program memory at `0xF9200000`
+  reboots too (treat `0xF8A00000` the same). Writing DSP program memory was
+  also followed by a reboot. Stick to the tools and ranges the code uses.
 - **Load the viewer through wtfos-modloader**, never by killing and
   restarting `dji_gls_wm150` by hand: the DJI service owns `/dev/watchdog`
   and the goggles reboot a few seconds later.
@@ -40,9 +42,9 @@ Measured on Goggles V2, firmware 10.05.20.64, DIY mode, wtfos.
 
 | Part | State |
 |---|---|
-| RX-only tuning to any 5.8 GHz channel (`analog_tune`, e.g. `R1`) | ✅ confirmed, transmitter silent |
+| RX-only tuning to any 5.8 GHz channel (`analog_tune`, e.g. `R1`) | ✅ tuning confirmed, TX silence flag set; RF output never measured |
 | IQ capture from the radio's SRAM ring (30.72 Msps) by `analog_dma.ko` | ✅ ~390 MB/s in kernel |
-| FM demodulation in the kernel module, continuous stream on `/dev/analog_fm` | ⚠️ the 5.12 Msps module of commit `d753681` keeps up (no dropped blocks); the faster SIMD32 demod now on `main` does not yet (6 of 15 MB/s live) |
+| FM demodulation in the kernel module, continuous stream on `/dev/analog_fm` | ⚠️ the scalar 5.12 Msps module (`build.sh --scalar-5m12`) keeps up (no dropped blocks); the faster SIMD32 demod now on `main` does not yet (6 of 15 MB/s live) |
 | Composite decoder: sync, PAL/NTSC auto-detect, colour (NV12) | ✅ host-tested; black and white on hardware at 5.12 Msps |
 | On-screen viewer `analog_view` (wtfos mod), channel/band switching with the 5D joystick | ✅ ~43 fps presented |
 
@@ -70,7 +72,7 @@ Where help is most needed, roughly in order of impact.
    the viewer share a single core, which is saturated. That caps the FM rate
    at 5.12 Msps: soft picture, chroma subcarrier aliasing, no colour on
    hardware. The faster SIMD32 demodulator on `main` builds but is still too
-   slow live (6 of 15 MB/s); use the `d753681` module for now
+   slow live (6 of 15 MB/s); use `build.sh --scalar-5m12` for now
    ([getting started](docs/getting-started.md)).
 4. **Weak or noisy signal [I].** With a weak VTX the picture fills with
    snow; with no signal at all the decoder free-runs and uses the whole CPU.
@@ -114,6 +116,9 @@ VTX (FM, 5.8 GHz)
 | [analog-status.md](docs/analog-status.md) | Overall status: what is known, what was measured on the bench, open bottlenecks |
 | [analog-implementation-plan.md](docs/analog-implementation-plan.md) | The original 5-phase plan for a low-latency internal analog mode |
 | [session-2026-12-08-findings-and-architecture.md](docs/session-2026-12-08-findings-and-architecture.md) | Critical review (2026‑12‑08): CEVA section map, safe Broadcast/Silent tuning, bug fixes, low-latency architecture |
+| [session-2026-12-14-r7-silent-bw.md](docs/session-2026-12-14-r7-silent-bw.md) | Why silent tuning is fixed at 20 MHz / 30.72 Msps |
+| [neonlightzz-comparison.md](docs/neonlightzz-comparison.md) | Comparison with `goggles-v2-analog-sdr`, and the radio's 15.36 Msps scan ring measured on our goggles |
+| [native-expert-questions.md](docs/native-expert-questions.md) | Nine open questions for anyone who knows this radio |
 | [goggles3-references.md](docs/goggles3-references.md) | Comparison with Goggles 3 projects (`OpenDJI-Analog`, `fuck-visor`) and the X1643 AGC findings |
 | [radio-rx-chain.md](docs/radio-rx-chain.md) | The radio's receive chain from antenna to screen, with evidence |
 | [radio-bench.md](docs/radio-bench.md) | What can be observed of the radio on a receive-only test bench |

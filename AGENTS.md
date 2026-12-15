@@ -12,9 +12,13 @@ to need otherwise; stop and ask the human instead.
 
 - **Receive only.** Tune with `analog_tune` (`SILENT_IND = 1`). Transmit paths
   and the AMT factory commands (`0x602`, `0x605`, `0x607`) stay out of the code.
-- **Safe addresses only.** Physical `0x10420000` (TZASC) and radio SRAM at or
-  past `0xFAF00000` reboot the goggles. Read only ranges already used by the
-  code or documented in `docs/`.
+- **Safe addresses only.** Physical `0x10420000` (TZASC), radio SRAM at or
+  past `0xFAF00000` and the XC4500 program memory (PTCM, `0xF9200000`; treat
+  `0xF8A00000` the same) reboot the goggles when read from Linux. Read only
+  ranges the code already reads; a range merely named in `docs/` is not proof
+  that Linux may read it.
+- **Never write DSP program memory.** One word written to XC4500 PTCM through
+  the R7 and restored ~2 s later was followed by a reboot within ~20 s.
 - **Goggles are shared hardware.** Running anything over `adb` (push, insmod,
   reboot, tuning) needs the human's go-ahead each session; build and host-test
   freely.
@@ -38,7 +42,8 @@ to need otherwise; stop and ask the human instead.
   is the bottleneck, not memory bandwidth: AXI-DMA was tried and rejected
   (~8 % saving). Float NEON demodulation at the raw 30.72 Msps rate is too slow;
   so is the SIMD32 demod of `167f95a` live (6 of 15 MB/s at `FM_DECIM=4`).
-  The scalar 5.12 Msps module from `d753681` is the last one measured to keep up.
+  The scalar 5.12 Msps module from `d753681` is the last one measured to keep up;
+  `sh analog/kmod/build.sh --scalar-5m12` builds it with the weak-signal patch.
 - **The radio stops writing the IQ ring ~3 ms every ~20 ms** (~15 % of air
   time). The module fills pauses with `CVBS_GAP_SAMPLE` (-32768) so the stream
   stays time-continuous; the decoder coasts through them. Software cannot

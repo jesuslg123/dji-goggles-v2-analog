@@ -1,0 +1,79 @@
+--- a/analog/kmod/analog_dma.c
++++ b/analog/kmod/analog_dma.c
+@@ -1,3 +1,4 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
+ /*
+  * analog_dma.c: Out-of-tree Linux 4.9.130 kernel module exposing:
+  *   - /dev/analog_iq : raw baseband SRAM IQ ring (0xFAD76780..0xFADD0780, 368,640 B = 3.000 ms)
+@@ -152,8 +153,6 @@
+     }
+ }
+ 
+-static uint32_t g_mag_ref;     /* slow-decaying carrier power reference for IQ squelch */
+-static uint32_t g_sq_hold;     /* edge-blanking holdover samples after LNA dropout */
+ static uint32_t g_st_squelch;  /* samples masked to CVBS_GAP_SAMPLE due to RF dropout */
+ 
+ /*
+@@ -161,32 +160,17 @@
+  *   - SHADD16 averages IQ pairs -> 15.36 Msps complex (2-sample boxcar LPF)
+  *   - SMUAD(prev, cur)  = Re(cur * conj(prev)), SMUSDX(prev, cur) = Im(cur * conj(prev))
+  *   - The FM_DECIM/2 phase-difference vectors of one output sample are summed coherently.
+- *   - Hardware IQ-power squelch: when |xs|+|ys| collapses (X1643 LNA dropout, IQ RMS 2..6),
+- *     emits CVBS_GAP_SAMPLE (-32768) directly at the source before atan2 can generate FM clicks.
++ *   - Preserve weak but coherent FM through receiver gain changes.
+  */
+ static void demod_slot_diff_fm(const uint32_t *iq32, int16_t *out, uint32_t *prev_z_io)
+ {
+     uint32_t prev = *prev_z_io;
+     uint32_t k, j;
+-    uint32_t slot_peak = 0;
+     uint32_t slot_sq = 0;
+-    uint32_t sq_thr = 0;
+-    uint32_t hold = g_sq_hold;
+-
+-    /* Decay carrier reference (~350 ms half-life) so empty channels still show snow */
+-    g_mag_ref -= (g_mag_ref >> 9);
+-    if (g_mag_ref >= 4096U) {
+-        sq_thr = g_mag_ref >> 11;
+-        if (sq_thr < 128U)
+-            sq_thr = 128U;
+-        else if (sq_thr > 512U)
+-            sq_thr = 512U;
+-    }
+ 
+     for (k = 0; k < FM_SLOT_SAMPLES; k++) {
+         const uint32_t *s = iq32 + k * FM_DECIM;
+         int32_t xs = 0, ys = 0;
+-        uint32_t mag;
+ 
+         for (j = 0; j < FM_DECIM; j += 2) {
+             uint32_t z;
+@@ -199,17 +183,8 @@
+             prev = z;
+         }
+ 
+-        mag = (uint32_t)(xs < 0 ? -xs : xs) + (uint32_t)(ys < 0 ? -ys : ys);
+-        if (mag > slot_peak)
+-            slot_peak = mag;
+-
+-        if (sq_thr && mag < sq_thr) {
+-            out[k] = (int16_t)-32768; /* CVBS_GAP_SAMPLE: only true dead-LNA dropouts */
+-            hold = 4U;
+-            slot_sq++;
+-        } else if (hold) {
++        if (xs == 0 && ys == 0) {
+             out[k] = (int16_t)-32768;
+-            hold--;
+             slot_sq++;
+         } else {
+             out[k] = fast_atan2_q14(ys, xs);
+@@ -218,9 +193,6 @@
+ 
+     g_st_squelch += slot_sq;
+ 
+-    if (slot_peak > g_mag_ref)
+-        g_mag_ref = slot_peak;
+-    g_sq_hold = hold;
+     *prev_z_io = prev;
+ }
+ 
