@@ -93,6 +93,7 @@ Disassembling together `bin/dji_gls_wm150` (`listen_brdcast` at `0x1EFF0..0x1F13
    - In `cp_RTOSa.bin` (`0x100517E4..0x10051938`), when `ctx[1] != 0` (goggles mode) and `tag 10 == 1` (`SILENT_IND = 1`) arrives together with `tag 1 = nf`:
      - It validates `nf` against the band table at `0x10185A1C` (`0x10065100`): stock, it accepts **5270–5924 MHz** (`nf = 2084..2738`, covering **all analog FPV channels A, B, E, F, Raceband R1–R8 and Lowband** from 5362 to 5917 MHz, since R1=5658 → `nf=2472` and R8=5917 → `nf=2731` fall within bands 3, 4 and 5) **[C]**.
      - It stores `ctx->nf = nf` (`[r4, #0x7c]`) and calls `0x1004CDA8`, which sets the TX silence flag (`+0x30383A = 1`), stops the search state machine (`0x10041290`), orders RF silence to L1 (`0x10043600`) and sends the new frequency (`0x1004CD4C`) **[C]**.
+     - *Correction 2026‑12‑14:* the frequency travels in the `0x10043600` message itself (type 81: silence + `nf` + constant bandwidth `4` = 20 MHz); `0x1004CD4C` only clears state and starts a timer. See [session-2026-12-14-r7-silent-bw.md](session-2026-12-14-r7-silent-bw.md).
 
 This removes the need for `AMT 0x605` and solves tuning to any analog FPV channel (R1–R8, F1–F8, A1–A8, B1–B8, E1–E8) without ever transmitting.
 

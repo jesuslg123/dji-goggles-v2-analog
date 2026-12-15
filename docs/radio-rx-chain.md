@@ -260,6 +260,8 @@ Source: Linux device tree in `normal.img` (firmware V01.07, decrypted with TBIE�
 - **[C] (2026‑12‑08) Fixed RX-only tuning and arbitrary RAM writes through `/dev/dmi_msg_local_cmd` (`0xFEEDFACE`):**
   - `SET_VT_CONFIG_INFO` with `SILENT_IND=1` (tag 10) + `FREQ=nf` (tag 1), used by `listen_brdcast` (Audience mode), stops the search hops on the goggles, silences the transmitter and tunes any frequency between **5270 and 5924 MHz** (`nf` 2084–2738) without AMT (`0x100518D0`, `0x1004CDA8`).
   - `DATA_WRITE_REQ` (`cmd_set=3, cmd_id=7`, `0x1005204C`) executes `*(uint32_t *)addr = value` unfiltered on the Cortex‑R7 itself (`core=0`, `0x10039300`) or forwards it to the DSPs (`core!=0`, `0x10042194`), allowing *hot-patching* in volatile RAM without modifying or re-signing `cp.img`.
+  - **[C] (2026‑12‑14) Verified on hardware:** `analog/probe/r7_poke_test.c --verify-ddr` wrote a test word to free Non‑Secure DDR at `0x0BBD9000` through the R7, read it back with `/dev/fmem` and restored the original value. No reboot. This proves 32-bit writes to that DDR address, not that writing code is safe.
+  - **[C, binary] (2026‑12‑14)** The R7 memory map in `cp_RTOSa.bin` (VMA `0x1017F6B8`) covers the baseband SRAM (`0xFAB00000`, 4 MB), so a demodulator on the R7 could read the IQ ring directly **[I]**. **[?]** Which part of the R7's own RAM is free cannot be seen from Linux.
 - Tool for finding the IQ buffer in those dumps: `analog/probe/`.
 
 ### 6.4 IQ buffer located (hardware, 2026‑11‑29)
@@ -306,9 +308,9 @@ Tool: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 cp_RTOS
 | The TLV message is the channel configuration Linux sends when a channel is chosen (the path the low-band mod used) | [S] | |
 | **(2026‑12‑08)** `SET_VT_CONFIG_INFO` TLV parser = `0x10050ff0` (called from `0x100530f0`). Tag 4: a value `< 3` is stored in `global+12` and marks "bandwidth changed"; a value `≥ 3` marks an error and **discards the whole message** | [C] | `0x10051288–0x100512f4`, exit at `0x100517bc` |
 | The requested bandwidth is only applied if `ctx[1] == 0` (air unit): branch `0x100519c4` → code via `0x100375dc`/`0x100361cc` (1→5, 2→4, 3→3, 4→2 = 40/20/10/5 MHz) → `ctx+0x7e` → type 10 tuning order (`0x10038950`) | [C] instructions | |
-| On the goggles (`ctx[1] != 0`) the `SILENT_IND` branch calls `0x10050c80` → `0x10041114`, which sends L1 a **type 9 message with no bandwidth field** (only `nf | 0xB0000000`). L1 keeps the bandwidth of the last type 10 order, the search hop's (code 2 → `bw 4`, 20 MHz) | [C] instructions / [I] that L1 keeps it | explains the fixed `rate 30720 kHz, bw 4` in the `analog_tune --bw` tests |
+| **(corrected 2026‑12‑14)** On the goggles (`ctx[1] != 0`) a silent tune calls `0x1004CDA8` → `0x10043600`, which sends L1 a 28-byte **type 81** message with the silence flag, `nf` and a **constant bandwidth index `4`** (20 MHz, set at `0x10043674`). The earlier attribution to `0x10050c80` → `0x10041114` (type 9) was wrong | [C] instructions / [I] meaning of the byte | explains the fixed `rate 30720 kHz, bw 4` in the `analog_tune --bw` tests; [session-2026-12-14-r7-silent-bw.md](session-2026-12-14-r7-silent-bw.md) |
 | The search list uses code 3 (10 MHz) only in the other band (`0x10036198() != 1`); at 5.8 GHz always code 2 | [C] | `0x10038548` |
-| Conclusion: **there is no order from Linux that puts the goggles at 10 MHz / 15.36 Msps**. The only option left would be writing the R7's RAM (`DATA_WRITE_REQ`) at `ctx+0x7e` or in the `ctx+0x148` list, but `ctx` is a large structure (> 3 MB) passed on the stack, with no known static address, and the R7's RAM cannot be read live | [C] / [I] | |
+| Conclusion: **no tag of the silent tuning order puts the goggles at 10 MHz / 15.36 Msps**; the separate scan command `0x09/0x66` does (2026‑12‑14, [neonlightzz-comparison.md](neonlightzz-comparison.md)). For the silent tune, the only option left would be writing the R7's RAM (`DATA_WRITE_REQ`) at `ctx+0x7e` or in the `ctx+0x148` list, but `ctx` is a large structure (> 3 MB) passed on the stack, with no known static address, and the R7's RAM cannot be read live | [C] / [I] | |
 | With a manual channel chosen and no Vista, the radio stops hopping 5745/5839 and stays on that channel | — | not testable: the goggles do not allow choosing a channel without the air unit linked |
 | After losing the link, the radio leaves the channel within ≤ 3 s and goes back to hopping 5839/5745 | [C] | dump loop, `analog/probe/README.md` |
 | The Vista, after losing the link, transmits on 5839 MHz (one of the fixed search frequencies) to find the goggles again | [I] | strong DJI-type signal at 5839 with the Vista on after losing the link due to interference |
@@ -327,7 +329,7 @@ Tool: `arm-none-eabi-objdump -D -b binary -m arm --adjust-vma=0x10020000 cp_RTOS
 | Neither absolute addresses (`0x114xxxxx`, strings `0x1164xxxx`) nor function addresses appear as readable 16/32-bit fields: immediates are spread across bits. Without the ISA manual or CEVA's assembler the call instruction could not be identified | [C] search | |
 | There is no public disassembler (Ghidra, IDA, binutils) for CEVA‑X1643; reading the routine requires first deducing the instruction encoding | [C] web search | |
 | **(2026‑12‑09)** AGC gain tables located in `cp_X164a.bin`: `0x11610C74` (2.4 GHz) and **`0x11610E4C`** (5.8 GHz), entries `int16[4] = {gain_dB, lna_idx, tia_idx, pga_idx}` + `0x11611060` (6 B stride) | [C] binary | see [goggles3-references.md](goggles3-references.md) §3.1 |
-| **(2026‑12‑09)** Live IQ capture descriptor in the X1643's Non‑Secure DTCM **`0xF800E4C0`** (mirrored at `+0x1820/+0x1840/+0xC0C4`): `{start_ptr, end_ptr = 0xFADD0780, nf, gain[0..1]}`, with `start_ptr` rotating `0xFAD76780 → 0xFAD94780 → 0xFADB2780` every `1.000 ms`; IQ power per antenna at `0xF8004238..0x425C`, gains `g[0..3]` at `0xF8004268..0x4270` and NVRAM indices/pointers (`0x0B52B118/0x0B52B1D0`) at `0xF8009F10..0x9F2C` | [C] 314 hardware dumps | `analog/probe/captures/` |
+| **(2026‑12‑09)** Live IQ capture descriptor in the X1643's Non‑Secure DTCM **`0xF800E4C0`** (mirrored at `+0x1820/+0x1840/+0xC0C4`): `{start_ptr, second word (varies, see [R1 descriptor tracking](#r1-descriptor-tracking-2026-12-14)), nf, gain[0..1]}`, with `start_ptr` rotating `0xFAD76780 → 0xFAD94780 → 0xFADB2780` every `1.000 ms`; IQ power per antenna at `0xF8004238..0x425C`, gains `g[0..3]` at `0xF8004268..0x4270` and NVRAM indices/pointers (`0x0B52B118/0x0B52B1D0`) at `0xF8009F10..0x9F2C` | [C] 314 hardware dumps | `analog/probe/captures/` |
 | **(2026‑12‑09)** The 3 real AGC states in `SILENT_IND=1` (`RMS ≈ 4218`, `114.3` and `8.74`) contain coherent FM video + a full 40 IRE NTSC *colour burst*; there is no need to patch the AGC in the X1643 | [C] captures `slot_A/B/C.iq` | [goggles3-references.md](goggles3-references.md) §3.2 |
 
 ## 6.6 Test modes (AMT, factory) and paths to Linux (2026‑12‑02)
@@ -416,3 +418,23 @@ Details in `analog/README.md`.
 - [x] Review the remaining AMT types: candidates `0x605`/`0x607` (internal type 24 message with nf and bandwidth, applicable to the goggles), section 6.6.
 - [ ] Before any active test: find out whether the type 24 message implies transmission (fields `0x7FFF`, `1`). Never use `forse_tx`.
 - [ ] Identify which connector pins carry the ADV7280's AV input on the Goggles V2.
+
+### R1 descriptor tracking, 2026-12-14
+
+NTSC VTX on R1, LO at +1 MHz.
+
+- **[C]** 3,000 reads of the two words at `0xF800E4C0`. In 2,936 the second word was the first plus
+  `0x5A000`, for all three known slot starts; in 48 the first word was `0x0000FFFF`. The second
+  word varies, so the earlier reading of it as a fixed end pointer was wrong.
+- **[C]** A second IQ header sits at `0xFADD0780`. Over 3,000 observations in 1.037 s it changed
+  299 times, 270 of them in the same interval as the first ring header. In 24 pauses (median
+  3.369 ms) it stayed still, like the known headers; in 13 of them the descriptor's first word
+  moved on to the next slot.
+- **[C]** 100 pairs of 512 IQ samples from `0xFAD76780` and `0xFADD0780`: the median normalised
+  complex correlation was 0.934, and 0.043 when one series was shifted by one capture.
+- **[I]** Both areas hold closely related views of the same signal, so this may be a second
+  receive branch. **[?]** Whether they are two antennas, and what happens during the pauses.
+- **[C]** Offline trial: combining the two branches after phase alignment (91 of 100 pairs with
+  coherence above 0.8) lowered the median change between consecutive phase steps from 0.183 to
+  0.139 rad. **[?]** Effect on the picture and CPU cost. Each window lasts ~16.7 µs, less than one
+  video line.
