@@ -23,7 +23,7 @@ static const struct gen_std stds[2] = {
     /* NTSC: field 1 pre-eq lines 1-3 (h 0..5), broad 4-6 (6..11), post-eq 7-9 (12..17);
        field 2 starts mid-line 263: pre-eq 525..530, broad 531..536, post-eq 537..542.
        Levels: sync -40 IRE, white +100 IRE (no setup), scaled to 0.286 / 0.714. */
-    {31.7778e-6, 2.3e-6, 9.4e-6, 52.66e-6, -0.286, 0.714, 1050,
+    {143.0 / 4.5e6, 2.3e-6, 9.4e-6, 52.66e-6, -0.286, 0.714, 1050, /* exact: H = 4.5 MHz / 286 */
      {{0, 5}, {525, 530}}, {{6, 11}, {531, 536}}, {{12, 17}, {537, 542}},
      {21, 284}, {260, 523}, 480},
 };

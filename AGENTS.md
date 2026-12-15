@@ -28,8 +28,11 @@ to need otherwise; stop and ask the human instead.
 
 ## Build and check
 
-- Host tests, run before and after every change in `analog/src` or
-  `analog/include`: `cd analog && make test` must end with `all passed`.
+- Host tests, run before and after every change in `analog/src`,
+  `analog/include` or `analog/kmod`: `cd analog && make test` must end with
+  `all passed`. It includes `test_kmod_sim`, which runs the module's own
+  `kmod/fm_slot.h` and `kmod/analog_neon.c` against a simulated radio: keep
+  per-slot producer logic in `fm_slot.h` so the bench exercises it.
   `make iq-ring-test` is timing-sensitive (real-rate writer thread): run it alone on an idle machine.
 - Kernel module: `sh analog/kmod/build.sh` (`FM_DECIM=3` or `4`; other values
   hit `#error`). The script fails if VFP/NEON code leaks outside

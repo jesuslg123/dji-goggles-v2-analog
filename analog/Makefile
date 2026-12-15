@@ -8,8 +8,8 @@ CPPFLAGS += -D_DEFAULT_SOURCE -Iinclude -Isrc
 LIB_SRC = src/fm_demod.c src/fir_decim.c src/cvbs_decoder.c src/analog_rx.c
 TEST_SRC = test/test_analog_rx.c test/gen_signal.c
 
-.PHONY: all test probe-test dmi-test mailbox-test video-ring-test iq-ring-test dsp-loop-test dsp-ring-test clean
-all: build/test_analog_rx build/iq_find build/run_capture build/analog_tune build/r7_poke_test
+.PHONY: all test probe-test dmi-test mailbox-test video-ring-test iq-ring-test dsp-loop-test dsp-ring-test kmod-sim-test clean
+all: build/test_analog_rx build/iq_find build/run_capture build/analog_tune build/r7_poke_test build/fm_offline
 
 build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h src/fm_tables.h test/gen_signal.h
 	@mkdir -p build
@@ -17,8 +17,21 @@ build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h 
 
 # iq-ring-test is not part of `test`: its writer thread runs at the real 30.72 Msps into a 2.45 ms ring, so it
 # fails whenever the reader thread is descheduled for longer than that (busy or shared machines). Run it alone.
-test: build/test_analog_rx probe-test dmi-test mailbox-test video-ring-test dsp-loop-test dsp-ring-test
+test: build/test_analog_rx probe-test dmi-test mailbox-test video-ring-test dsp-loop-test dsp-ring-test kmod-sim-test
 	./build/test_analog_rx
+
+# analog_dma.ko producer without radio: synthetic VTX -> radio/ring model -> the module's own
+# fm_slot.h + analog_neon.c (portable path) -> cvbs_decoder, once per FM_DECIM.
+KSIM_SRC = test/test_kmod_sim.c kmod/analog_neon.c src/cvbs_decoder.c test/gen_signal.c
+KSIM_DEP = $(KSIM_SRC) kmod/analog_neon.h kmod/fm_slot.h include/cvbs_decoder.h test/gen_signal.h
+KSIM_BINS = build/test_kmod_sim_3 build/test_kmod_sim_4
+
+build/test_kmod_sim_%: $(KSIM_DEP)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Ikmod -Itest -DFM_DECIM=$*U $(CFLAGS) -o $@ $(KSIM_SRC) -lm
+
+kmod-sim-test: $(KSIM_BINS)
+	@for t in $(KSIM_BINS); do ./$$t || exit 1; done
 
 # Frame mailbox (DSP -> Linux handoff)
 build/test_mailbox: test/test_mailbox.c include/frame_mailbox.h
@@ -71,6 +84,11 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 
 probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
+
+# Decode a /dev/analog_fm dump (real, or from test_kmod_sim_N --dump) to PNGs
+build/fm_offline: probe/fm_offline.c src/cvbs_decoder.c include/cvbs_decoder.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ probe/fm_offline.c src/cvbs_decoder.c
 
 # Feed a real IQ capture through the pipeline
 build/run_capture: $(LIB_SRC) test/run_capture.c include/*.h src/fir_taps_default.h
