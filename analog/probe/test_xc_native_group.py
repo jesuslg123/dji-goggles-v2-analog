@@ -27,6 +27,15 @@ class NativeGroup(unittest.TestCase):
         self.assertEqual([x["iq_word"] for b in blocks for x in b["loads"] if "iq_word" in x],
                          [0, 8, 16, 24])
 
+    def test_selector_loads(self):
+        for plain, expected in ((True, 17), (False, 8)):
+            doc = bundle(plain=plain)
+            loads = [x for b in doc["blocks"] for x in b["loads"] if "words" in x]
+            self.assertEqual(len(loads), expected)
+            if not plain:
+                self.assertEqual({x["reg"] for x in loads}, {8})
+            self.assertIn("xc_group", replay(doc))
+
     def test_reject_modified_bundle(self):
         doc = bundle()
         doc["blocks"][0]["loads"][0]["iq_word"] += 8
