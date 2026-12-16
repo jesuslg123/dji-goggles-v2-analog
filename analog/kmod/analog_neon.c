@@ -39,22 +39,7 @@ static inline int32_t fm_dot(int16_t a, int16_t b, int16_t c, int16_t d)
 }
 #endif
 
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(FM_PORTABLE_C)
-#define fm_clz(v) __builtin_clz(v)
-#define fm_unlikely(v) __builtin_expect((v), 0)
-#else
-#define fm_unlikely(v) (v)
-/* Both callers supply nonzero values. */
-static inline int fm_clz(uint32_t v)
-{
-    int n = 0;
-    if (v < 0x10000U) { n += 16; v <<= 16; }
-    if (v < 0x1000000U) { n += 8; v <<= 8; }
-    if (v < 0x10000000U) { n += 4; v <<= 4; }
-    if (v < 0x40000000U) { n += 2; v <<= 2; }
-    return n + (v < 0x80000000U);
-}
-#endif
+#include "fm_ratio.h"
 
 #if FM_RAW_PER_OUT == 3U && IQ_RING_DECIM == 1U
 static inline void iq_mul1(uint32_t w, uint32_t *pw, uint32_t *pzf, int32_t *ox, int32_t *oy)
@@ -129,7 +114,7 @@ static inline int16_t atan2_quad_q14(int32_t y, int32_t x, uint32_t *mag_out, in
     int32_t ax = x < 0 ? -x : x;
     int32_t ay = y < 0 ? -y : y;
     uint32_t sum = (uint32_t)ax + (uint32_t)ay;
-    int32_t num, den, r, ar, ang;
+    int32_t r, ar, ang;
 
     *mag_out = sum;
     if (fm_unlikely(sum < (uint32_t)FM_TINY_VEC))
@@ -139,9 +124,7 @@ static inline int16_t atan2_quad_q14(int32_t y, int32_t x, uint32_t *mag_out, in
         ax >>= sh;
         ay >>= sh;
     }
-    den = ax + ay + 1;
-    num = (ax - ay) * 8192;
-    r = num / den;
+    r = fm_ratio(ax - ay, ax + ay + 1);
     ar = r < 0 ? -r : r;
     ang = 4096 - ((r * (11003 - ((ar * 2811) >> 13))) >> 14);
     if (x < 0)

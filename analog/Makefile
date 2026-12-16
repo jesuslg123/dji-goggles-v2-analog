@@ -23,7 +23,7 @@ test: build/test_analog_rx probe-test dmi-test mailbox-test video-ring-test dsp-
 # analog_dma.ko producer without radio: synthetic VTX -> radio/ring model -> the module's own
 # fm_slot.h + analog_neon.c (portable path) -> cvbs_decoder, once per supported module build.
 KSIM_SRC = hal/dsp_slot.c test/test_kmod_sim.c kmod/analog_neon.c src/cvbs_decoder.c test/gen_signal.c
-KSIM_DEP = hal/dsp_slot.h include/frame_mailbox.h $(KSIM_SRC) kmod/analog_neon.h kmod/fm_slot.h include/cvbs_decoder.h test/gen_signal.h
+KSIM_DEP = kmod/fm_ratio.h hal/dsp_slot.h include/frame_mailbox.h $(KSIM_SRC) kmod/analog_neon.h kmod/fm_slot.h include/cvbs_decoder.h test/gen_signal.h
 KSIM_CC = $(CC) $(CPPFLAGS) -Ikmod -Ihal -Itest $(CFLAGS) -o $@ $(KSIM_SRC) -lm
 KSIM_BINS = build/test_kmod_sim_w3 build/test_kmod_sim_w4 build/test_kmod_sim_s4 build/test_kmod_sim_s6
 
@@ -48,7 +48,17 @@ build/test_dsp_fm: test/test_dsp_fm.c hal/dsp_fm.c hal/dsp_fm.h include/video_ri
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) -DFM_PORTABLE_C -DFM_DECIM=4U -o $@ test/test_dsp_fm.c hal/dsp_fm.c kmod/analog_neon.c
 
-kmod-sim-test: $(KSIM_BINS) build/test_dsp_fm
+build/test_fm_ratio: test/test_fm_ratio.c kmod/fm_ratio.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Ikmod $(CFLAGS) -DFM_RECIPROCAL -DFM_PORTABLE_C -o $@ $<
+
+build/test_dsp_fm_recip: test/test_dsp_fm.c hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h $(KSIM_DEP)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) -DFM_PORTABLE_C -DFM_RECIPROCAL -DFM_DECIM=4U -o $@ test/test_dsp_fm.c hal/dsp_fm.c kmod/analog_neon.c
+
+kmod-sim-test: $(KSIM_BINS) build/test_dsp_fm build/test_fm_ratio build/test_dsp_fm_recip
+	./build/test_fm_ratio
+	./build/test_dsp_fm_recip
 	./build/test_dsp_fm
 	@for t in $(KSIM_BINS); do ./$$t || exit 1; done
 
