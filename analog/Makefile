@@ -21,14 +21,28 @@ test: build/test_analog_rx probe-test dmi-test mailbox-test video-ring-test dsp-
 	./build/test_analog_rx
 
 # analog_dma.ko producer without radio: synthetic VTX -> radio/ring model -> the module's own
-# fm_slot.h + analog_neon.c (portable path) -> cvbs_decoder, once per FM_DECIM.
-KSIM_SRC = test/test_kmod_sim.c kmod/analog_neon.c src/cvbs_decoder.c test/gen_signal.c
-KSIM_DEP = $(KSIM_SRC) kmod/analog_neon.h kmod/fm_slot.h include/cvbs_decoder.h test/gen_signal.h
-KSIM_BINS = build/test_kmod_sim_3 build/test_kmod_sim_4
+# fm_slot.h + analog_neon.c (portable path) -> cvbs_decoder, once per supported module build.
+KSIM_SRC = hal/dsp_slot.c test/test_kmod_sim.c kmod/analog_neon.c src/cvbs_decoder.c test/gen_signal.c
+KSIM_DEP = hal/dsp_slot.h include/frame_mailbox.h $(KSIM_SRC) kmod/analog_neon.h kmod/fm_slot.h include/cvbs_decoder.h test/gen_signal.h
+KSIM_CC = $(CC) $(CPPFLAGS) -Ikmod -Ihal -Itest $(CFLAGS) -o $@ $(KSIM_SRC) -lm
+KSIM_BINS = build/test_kmod_sim_w3 build/test_kmod_sim_w4 build/test_kmod_sim_s4 build/test_kmod_sim_s6
 
-build/test_kmod_sim_%: $(KSIM_DEP)
+build/test_kmod_sim_w3: $(KSIM_DEP)
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) -Ikmod -Itest -DFM_DECIM=$*U $(CFLAGS) -o $@ $(KSIM_SRC) -lm
+	$(KSIM_CC) -DIQ_RING_DECIM=1U -DFM_DECIM=3U
+build/test_kmod_sim_w4: $(KSIM_DEP)
+	@mkdir -p build
+	$(KSIM_CC) -DIQ_RING_DECIM=1U -DFM_DECIM=4U
+build/test_kmod_sim_s4: $(KSIM_DEP)
+	@mkdir -p build
+	$(KSIM_CC) -DIQ_RING_DECIM=2U -DFM_DECIM=4U
+build/test_kmod_sim_s6: $(KSIM_DEP)
+	@mkdir -p build
+	$(KSIM_CC) -DIQ_RING_DECIM=2U -DFM_DECIM=6U
+
+bench-dfe: build/test_kmod_sim_w4 build/test_kmod_sim_s4
+	@echo 'ring,decim,std,fields,psnr_db,fm_us_slot,cvbs_us_slot,publish_us_field,read_us_field,worker_us_slot,worker_p99_us'
+	@for t in $^; do ./$$t --bench || exit 1; done
 
 kmod-sim-test: $(KSIM_BINS)
 	@for t in $(KSIM_BINS); do ./$$t || exit 1; done

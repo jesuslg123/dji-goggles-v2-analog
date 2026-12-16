@@ -20,12 +20,6 @@
 #error "define FM_NEON_ENTER()/FM_NEON_EXIT() before including fm_slot.h"
 #endif
 
-/* One 1.000 ms radio slot: 30,720 IQ samples (int16 I,Q) in, FM_SLOT_SAMPLES int16 out. */
-#define IQ_SLOT_SAMPLES 30720U
-#define IQ_SLOT_BYTES   122880UL /* IQ_SLOT_SAMPLES * 4 B = 0x1E000 B */
-#define FM_SLOT_SAMPLES (IQ_SLOT_SAMPLES / FM_DECIM)
-#define FM_SLOT_CHUNKS  (IQ_SLOT_SAMPLES / FM_CHUNK_RAW)
-
 #define FM_NEON_PIECES 4U /* kernel_neon_begin() sections per slot: bounds preempt-off time */
 
 /* Radio pause handling (measured on Goggles V2: the ring stops ~3 ms every ~20 ms [C]). */
@@ -34,9 +28,6 @@
 #define FM_MAX_FILL_SLOTS 16U                      /* fill up to 16 ms of radio pause with gap samples */
 #define FM_GAP_SAMPLE (-32768)                     /* == CVBS_GAP_SAMPLE; |atan2 Q14| <= 16384 never hits it */
 
-#if FM_SLOT_CHUNKS * FM_CHUNK_RAW != IQ_SLOT_SAMPLES
-#error "a slot must be a whole number of chunks"
-#endif
 #if FM_SLOT_CHUNKS % FM_NEON_PIECES != 0
 #error "a slot must split into FM_NEON_PIECES whole pieces"
 #endif
@@ -73,11 +64,9 @@ static inline uint32_t fm_slot_demod(const void *src, int16_t *dst, struct fm_ne
 /* Fill one slot with FM_GAP_SAMPLE (time the radio did not capture). */
 static inline void fm_slot_gap(int16_t *dst)
 {
-    typedef uint32_t __attribute__((may_alias)) u32_alias;
-    u32_alias *d32 = (u32_alias *)dst; /* two samples per store; dst is 4-byte aligned */
     uint32_t i;
-    for (i = 0; i < FM_SLOT_SAMPLES / 2U; i++)
-        d32[i] = 0x80008000U; /* FM_GAP_SAMPLE twice */
+    for (i = 0; i < FM_SLOT_SAMPLES; i++)
+        dst[i] = (int16_t)FM_GAP_SAMPLE;
 }
 
 /*

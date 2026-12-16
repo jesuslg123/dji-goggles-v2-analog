@@ -1,13 +1,24 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * analog_neon.c: Single-pass zero-spill ARMv7 SIMD32 FM discriminator for the 30.72 Msps IQ ring.
+ * analog_neon.c: Single-pass zero-spill ARMv7 SIMD32 FM discriminator for the radio IQ ring.
  *
+ * The inner loop is picked by FM_RAW_PER_OUT (ring samples per FM output, analog_neon.h):
  *   - FM_DECIM=4 (7.68 Msps, default for single-core Cortex-A7): 1-cycle SHADD16 complex IQ /2
  *     decimation to 15.36 Msps (+6 dB FM baseband SNR, AC_1H = 0.71..0.80 across all 3 X1643 AGC
  *     states including RMS=8.7!) -> 2 x SMUAD/SMUSDX per output -> [1, 2, 1] FIR (exact zero at
  *     7.68 MHz) -> hardware-SDIV 0.07-deg quadrant Q14 atan2 + outlier-gated 3-tap median despiker.
  *     Runs in ~330 us per 1 ms slot (~33% CPU), leaving 67% CPU for 60 FPS NV12 color decoding.
  *   - FM_DECIM=3 (10.24 Msps): lag-1 SHADD16 prefilter + [1, 2, 2, 1] FIR (exact zero at 10.24 MHz).
+ *     The scan ring at FM_DECIM=6 (15.36 -> 5.12 Msps) uses the same FIR (zeros at 7.68 and
+ *     5.12 MHz) but no SHADD16 prefilter: at 15.36 Msps that lag-1 average is a low-pass with
+ *     |H| ~0.6 at 4.5 MHz deviation, which shrank the vector at white peaks and made the dead-carrier
+ *     squelch fire on the weakest AGC state (host bench, test_kmod_sim).
+ *   - Scan ring, FM_DECIM=4 (15.36 -> 7.68 Msps): the radio already decimated to 15.36 Msps with
+ *     its own channel filter, so the SHADD16 /2 stage is dropped: 1 SMUAD/SMUSDX pair per ring
+ *     sample, then the same [1, 2, 1] FIR as the watch /4 loop.
+ *
+ * Plain C apart from the SIMD32 asm, which has a portable fallback: the host test bench
+ * (analog/test/test_kmod_sim.c) runs this exact file.
  */
 #include <stddef.h>
 #include "analog_neon.h"
@@ -17,7 +28,7 @@
 #define FM_SH_NONE    (-100)
 #define FM_CLICK_THR  6500      /* outlier gate in Q14 (+-16384 = +-7.68 MHz for D=4) */
 
-#if FM_DECIM == 3U
+#if FM_RAW_PER_OUT == 3U && IQ_RING_DECIM == 1U
 static inline void iq_mul1(uint32_t w, uint32_t *pw, uint32_t *pzf, int32_t *ox, int32_t *oy)
 {
     uint32_t zf;
@@ -38,6 +49,24 @@ static inline void iq_mul1(uint32_t w, uint32_t *pw, uint32_t *pzf, int32_t *ox,
 #endif
     *pw = w;
     *pzf = zf;
+    *ox = x >> 3;
+    *oy = y >> 3;
+}
+#elif IQ_RING_DECIM == 2U
+/* Scan ring: conj(previous) * current on the radio-decimated 15.36 Msps samples, no prefilter. */
+static inline void iq_mul0(uint32_t w, uint32_t *pzf, int32_t *ox, int32_t *oy)
+{
+    int32_t x, y;
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__aarch64__)
+    __asm__("smuad   %0, %1, %2" : "=r"(x) : "r"(*pzf), "r"(w));
+    __asm__("smusdx  %0, %1, %2" : "=r"(y) : "r"(*pzf), "r"(w));
+#else
+    int16_t zi = (int16_t)(w & 0xffffU), zq = (int16_t)(w >> 16);
+    int16_t pzi = (int16_t)(*pzf & 0xffffU), pzq = (int16_t)(*pzf >> 16);
+    x = (int32_t)pzi * zi + (int32_t)pzq * zq;
+    y = (int32_t)pzi * zq - (int32_t)pzq * zi;
+#endif
+    *pzf = w;
     *ox = x >> 3;
     *oy = y >> 3;
 }
@@ -146,17 +175,35 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             uint32_t mag;
             int32_t fx, fy;
             int16_t a, out_v;
-#if FM_DECIM == 3U
+#if FM_RAW_PER_OUT == 3U
             int32_t x0, y0, x1, y1, x2, y2;
+#if IQ_RING_DECIM == 1U
             iq_mul1(s[0], &pw, &pzf, &x0, &y0);
             iq_mul1(s[1], &pw, &pzf, &x1, &y1);
             iq_mul1(s[2], &pw, &pzf, &x2, &y2);
+#else
+            (void)pw;
+            iq_mul0(s[0], &pzf, &x0, &y0);
+            iq_mul0(s[1], &pzf, &x1, &y1);
+            iq_mul0(s[2], &pzf, &x2, &y2);
+#endif
             s += 3;
             fx = px + ((x0 + x1) << 1) + x2;
             fy = py + ((y0 + y1) << 1) + y2;
             px = x2;
             py = y2;
-#elif FM_DECIM == 4U
+#elif FM_RAW_PER_OUT == 2U
+            int32_t x0, y0, x1, y1;
+            (void)pw;
+            iq_mul0(s[0], &pzf, &x0, &y0);
+            iq_mul0(s[1], &pzf, &x1, &y1);
+            s += 2;
+            /* 3-tap [1, 2, 1] FIR at 15.36 Msps (exact zero at 7.68 MHz) */
+            fx = px + (x0 << 1) + x1;
+            fy = py + (y0 << 1) + y1;
+            px = x1;
+            py = y1;
+#elif FM_RAW_PER_OUT == 4U
             int32_t x0, y0, x1, y1;
             (void)pw;
             iq_dec2_mul(s[0], s[1], &pzf, &x0, &y0);
@@ -168,7 +215,7 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             px = x1;
             py = y1;
 #else
-#error "FM_DECIM must be 3 or 4"
+#error "unsupported FM_RAW_PER_OUT (see analog_neon.h)"
 #endif
             a = atan2_quad_q14(fy, fx, &mag, last);
             last = a;
