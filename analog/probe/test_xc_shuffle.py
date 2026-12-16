@@ -11,6 +11,7 @@ import unittest
 
 from xc_route import cases, lower, permute, plan, routes, routing, trans
 from xc_shuffle import generate
+from xc_phase import generate as generate_phase, allocate_phase, encode_phase
 from xc_schedule import Step, allocate, encode, graph
 from xc_route_check import check, worksheet
 from xc_observe import NAMES
@@ -30,6 +31,18 @@ class Shuffle(unittest.TestCase):
             self.assertEqual(seq[-1].outputs, (1,))
         with self.assertRaisesRegex(ValueError, "register conflict"):
             list(allocate([Step("vadd32", ("lo", "hi"), ("result",))]))
+
+    def test_phase_registers(self):
+        for ratio in (True, False):
+            seq, output = allocate_phase(ratio)
+            self.assertEqual(output, 1)
+            live = {1, 2}
+            for step in seq:
+                self.assertFalse(set(step.outputs) & {0, 6, 7, *step.inputs})
+                self.assertTrue(set(step.inputs) <= live)
+                self.assertTrue(all(0 <= reg < 12 for reg in step.outputs))
+                live.update(step.outputs)
+                self.assertEqual(encode_phase(step) is None, step.op == "constant")
 
     def test_packets(self):
         forms = list(cases())
@@ -107,15 +120,18 @@ class Shuffle(unittest.TestCase):
                     for part in ("re", "im")], random.Random(4500).sample(NAMES, 16)]
         with TemporaryDirectory() as tmp:
             work = Path(tmp)
-            for layout in layouts:
-                with self.subTest(layout=layout):
-                    (work / "xc4500_iq.h").write_text(generate(layout))
-                    subprocess.run(cc + flags + ["-I", tmp, "-Ihal", "-DFM_XC_MODEL", "-DFM_XC_ANGLE",
-                                   "-Dfm_neon_demod=xc_demod", "-c", "kmod/analog_neon.c",
-                                   "-o", work / "model.o"], cwd=root, check=True)
-                    subprocess.run(cc + flags + ["test/test_xc4500.c", "kmod/analog_neon.c",
-                                   work / "model.o", "-o", work / "compare"], cwd=root, check=True)
-                    subprocess.run([work / "compare"], check=True)
+            for phase in ("reciprocal", "generated"):
+                if phase == "generated":
+                    (work / "xc_angle.h").write_text(generate_phase())
+                for layout in layouts:
+                    with self.subTest(phase=phase, layout=layout):
+                        (work / "xc4500_iq.h").write_text(generate(layout))
+                        subprocess.run(cc + flags + ["-I", tmp, "-Ihal", "-DFM_XC_MODEL", "-DFM_XC_ANGLE",
+                                       "-Dfm_neon_demod=xc_demod", "-c", "kmod/analog_neon.c",
+                                       "-o", work / "model.o"], cwd=root, check=True)
+                        subprocess.run(cc + flags + ["test/test_xc4500.c", "kmod/analog_neon.c",
+                                       work / "model.o", "-o", work / "compare"], cwd=root, check=True)
+                        subprocess.run([work / "compare"], check=True)
 
 
 if __name__ == "__main__":

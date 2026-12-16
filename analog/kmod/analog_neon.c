@@ -115,6 +115,9 @@ static inline void iq_dec2_mul(uint32_t w0, uint32_t w1, uint32_t *pzf, int32_t 
 #error "FM_XC_ANGLE requires the Watch /4 host model"
 #endif
 #include "xc_angle.h"
+#if XC_ANGLE_LANES % 4U || FM_CHUNK_OUT % XC_ANGLE_LANES
+#error "angle groups must contain whole FIR groups and divide the FM chunk"
+#endif
 #else
 /* Quadrant Q14 atan2 (-16384..+16384, < 0.07 deg max error, 1 SDIV, no octant swap branch) */
 static inline int16_t atan2_quad_q14(int32_t y, int32_t x, uint32_t *mag_out, int16_t fallback)
@@ -192,10 +195,11 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
         int32_t sh;
         int was_dead = (int)st->dead;
 #ifdef FM_XC_MODEL
-        int32_t bx[4], by[4];
 #ifdef FM_XC_ANGLE
-        int32_t angles[4];
-        uint32_t magnitudes[4];
+        int32_t angles[XC_ANGLE_LANES];
+        uint32_t magnitudes[XC_ANGLE_LANES];
+#else
+        int32_t bx[4], by[4];
 #endif
 #endif
 
@@ -234,17 +238,19 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             px = x1;
             py = y1;
 #elif defined(FM_XC_MODEL)
-            if ((k & 3U) == 0) {
-                xc_filter8(s + 4*k, &pzf, &px, &py, bx, by);
 #ifdef FM_XC_ANGLE
-                xc_angle4(bx, by, angles, magnitudes);
-#endif
+            if (k % XC_ANGLE_LANES == 0) {
+                int32_t bx[XC_ANGLE_LANES], by[XC_ANGLE_LANES];
+                for (unsigned j = 0; j < XC_ANGLE_LANES; j += 4)
+                    xc_filter8(s + 4*(k+j), &pzf, &px, &py, bx+j, by+j);
+                xc_angle_batch(bx, by, angles, magnitudes);
             }
-#ifdef FM_XC_ANGLE
-            mag = magnitudes[k & 3U];
+            mag = magnitudes[k % XC_ANGLE_LANES];
             /* Tiny vectors inherit the last valid angle in stream order. */
-            a = mag < FM_TINY_VEC ? last : (int16_t)angles[k & 3U];
+            a = mag < FM_TINY_VEC ? last : (int16_t)angles[k % XC_ANGLE_LANES];
 #else
+            if ((k & 3U) == 0)
+                xc_filter8(s + 4*k, &pzf, &px, &py, bx, by);
             fx = bx[k & 3U];
             fy = by[k & 3U];
 #endif

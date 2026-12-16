@@ -54,7 +54,7 @@ def check_listing(batch, listing):
         for offset, code, name in [(0, raw.hex().upper(), text), (len(raw), "3CA0", "SQ.nop")]:
             expected = (f"{pc+offset:08X}", code, name)
             addr, value, decoded = rows[2*j + int(offset != 0)]
-            actual = (addr, value, " ".join(decoded.split()))
+            actual = (addr, value, " ".join(decoded.partition(";")[0].split()))
             if actual != expected:
                 raise ValueError((actual, expected))
         pc += len(raw) + 2

@@ -3,6 +3,8 @@
 #ifndef XC_ANGLE_H
 #define XC_ANGLE_H
 #include <stdint.h>
+#define XC_ANGLE_LANES 4U
+#define xc_angle_batch xc_angle4
 typedef uint32_t xc_u4 __attribute__((vector_size(16)));
 typedef int32_t xc_s4 __attribute__((vector_size(16)));
 
