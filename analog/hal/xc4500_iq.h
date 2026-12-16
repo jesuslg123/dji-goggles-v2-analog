@@ -2,9 +2,9 @@
 /* Host arithmetic model for Watch /4. No CEVA intrinsics or timing assumptions. */
 #ifndef XC4500_IQ_H
 #define XC4500_IQ_H
-#include "analog_neon.h"
+#include <stdint.h>
 
-#if FM_RAW_PER_OUT != 4U || FM_CHUNK_OUT % 4U
+#if defined(FM_XC_MODEL) && (FM_RAW_PER_OUT != 4U || FM_CHUNK_OUT % 4U)
 #error "XC4500 model requires Watch /4 and groups of four outputs"
 #endif
 

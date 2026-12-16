@@ -74,6 +74,38 @@ WRITE #1 Register(PC) " " Register(A0) " " Register(A1)
     return actual == expected
 
 
+def vector_steps(root):
+    """Check decoding and single-step PC only, never infer vector results."""
+    # Synthetic packet forms from sparrow2-dsp-notes/examples/packet.py.
+    cases = (
+        ("bff40034", "vb.vmovi #0xfffffff4,vc0"),
+        ("d6ad0b1838e0", "va.vmpyxp{8op,conj} vi10[0],vi11[0],vi8[0]"),
+        ("1010", "s.add"),
+    )
+    advanced = []
+    for packet, expected in cases:
+        data = " ".join(f"0x{b:02x}" for b in bytes.fromhex(packet + "3ca03ca0"))
+        end = 0x100 + len(packet) // 2
+        result, listing = simulate(root, "CEVA-XC4500", f"""Data.Set P:0x100 %Byte {data}
+WinPrint.Data.List P:0x100--0x{end+2:x}
+Register.Set PC 0x100
+WRITE #1 Register(PC)
+Step.Asm
+WAIT 0.1s
+WRITE #1 Register(PC)
+""")
+        line = next(s for s in listing.splitlines() if "P:00000100" in s)
+        if (packet not in line.lower() or expected not in " ".join(line.lower().split())
+                or not any(f"P:{end:08X}" in s and "sq.nop" in s.lower()
+                           for s in listing.splitlines())):
+            raise RuntimeError(listing)
+        before, after = (int(value, 16) for value in result)
+        advanced.append(before == 0x100 and after == end)
+        print(line.strip(), f"PC {before:#x} -> {after:#x}, expected {end:#x}",
+              "ADVANCED" if advanced[-1] else "UNCONFIRMED", flush=True)
+    return all(advanced)
+
+
 def dot_test(root):
     """Test the real part of conj(previous IQ) * current IQ, before scaling."""
     # Synthetic arithmetic only. See docs/ceva-offload.md §32 for provenance.
@@ -117,9 +149,13 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--address-control", action="store_true",
                       help="compare two synthetic SIM program addresses on X1643 and XC4500")
+    mode.add_argument("--vector-steps", action="store_true",
+                      help="check XC4500 vector decoding and PC movement only")
     mode.add_argument("--dot", action="store_true", help="test signed IQ dot products on X1643")
     args = parser.parse_args()
     root = args.system.resolve(strict=True)
+    if args.vector_steps:
+        raise SystemExit(0 if vector_steps(root) else 1)
     if args.dot:
         dot_test(root)
         raise SystemExit(0)

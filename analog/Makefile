@@ -63,6 +63,13 @@ build/test_dsp_fm_recip: test/test_dsp_fm.c hal/dsp_fm.c hal/dsp_fm.h include/vi
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) -DFM_PORTABLE_C -DFM_RECIPROCAL -DFM_DECIM=4U -o $@ test/test_dsp_fm.c hal/dsp_fm.c kmod/analog_neon.c
 
+build/xc_selftest.c: probe/xc_vectors.py hal/xc4500_iq.h
+	@mkdir -p build
+	python3 -B $< > $@.tmp && mv $@.tmp $@
+
+build/xc_selftest: build/xc_selftest.c
+	$(CC) $(CFLAGS) -o $@ $<
+
 build/xc_model.o: $(KSIM_DEP) hal/xc4500_iq.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) $(XC_FLAGS) -Dfm_neon_demod=xc_demod -c kmod/analog_neon.c -o $@
@@ -70,7 +77,8 @@ build/xc_model.o: $(KSIM_DEP) hal/xc4500_iq.h
 build/test_xc_compare: test/test_xc4500.c build/xc_model.o
 	$(CC) $(CPPFLAGS) -Ikmod $(CFLAGS) -DFM_PORTABLE_C -DFM_DECIM=4U -o $@ $^ kmod/analog_neon.c
 
-kmod-sim-test: $(KSIM_BINS) build/test_xc_compare build/test_dsp_fm build/test_fm_ratio build/test_dsp_fm_recip
+kmod-sim-test: $(KSIM_BINS) build/xc_selftest build/test_xc_compare build/test_dsp_fm build/test_fm_ratio build/test_dsp_fm_recip
+	./build/xc_selftest
 	./build/test_xc_compare
 	./build/test_fm_ratio
 	./build/test_dsp_fm_recip
