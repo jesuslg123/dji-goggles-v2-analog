@@ -113,6 +113,7 @@ VTX (FM, 5.8 GHz)
 
 | Document | Topic |
 |---|---|
+| [ceva-offload.md](docs/ceva-offload.md) | Offline XC4500 experiments and Cortex-A7 synthetic benchmarks |
 | [analog-status.md](docs/analog-status.md) | Overall status: what is known, what was measured on the bench, open bottlenecks |
 | [analog-implementation-plan.md](docs/analog-implementation-plan.md) | The original 5-phase plan for a low-latency internal analog mode |
 | [session-2026-12-08-findings-and-architecture.md](docs/session-2026-12-08-findings-and-architecture.md) | Critical review (2026‑12‑08): CEVA section map, safe Broadcast/Silent tuning, bug fixes, low-latency architecture |
