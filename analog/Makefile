@@ -365,6 +365,7 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 	$(CC) $(CPPFLAGS) -Iprobe -Itest $(CFLAGS) -o $@ probe/test_iq_find.c test/gen_signal.c -lm
 
 probe-test: build/test_iq_find build/iq_find
+	python3 -B probe/test_fm_rate.py
 	./build/test_iq_find
 	python3 -B probe/test_xc_native_phase.py
 	python3 -B probe/test_xc_native_join.py
