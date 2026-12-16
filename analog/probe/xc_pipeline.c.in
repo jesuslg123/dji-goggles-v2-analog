@@ -75,10 +75,27 @@ static void xc_run(const uint32_t *iq, int16_t *q14, int8_t *packed,
     for (uint32_t c = 0; c < chunks; ++c, iq += 256) {
         uint32_t env = 0, was_dead = st->dead;
         int16_t buffer[64];
-        for (unsigned j = 0; j < 64; j += 8) {
-            xc_group(r, iq + 4*j, mag);
+#ifdef XC_BUFFERED_GROUPS
+        /* Host model of the two vector stores per pass, before postprocessing. */
+        uint32_t intermediate[128];
+        for (unsigned pass = 0; pass < XC_BUFFERED_GROUPS; ++pass) {
+            xc_group(r, iq + 32*pass, mag);
             LANES {
-                int16_t a = mag[k] < 8 ? st->last_ang : (int16_t)r[1][k];
+                intermediate[16*pass+k] = r[4][k];
+                intermediate[16*pass+8+k] = r[8][k];
+            }
+        }
+#endif
+        for (unsigned j = 0; j < 64; j += 8) {
+#ifdef XC_BUFFERED_GROUPS
+            const uint32_t *angle = intermediate + 2*j;
+            LANES mag[k] = angle[8+k];
+#else
+            xc_group(r, iq + 4*j, mag);
+            const uint32_t *angle = r[1];
+#endif
+            LANES {
+                int16_t a = mag[k] < 8 ? st->last_ang : (int16_t)angle[k];
                 env += mag[k] > (1U << 24) ? (1U << 24) : mag[k];
                 buffer[j+k] = xc_clean(st->dsp_s0, st->dsp_s1, a);
                 st->last_ang = a;

@@ -118,6 +118,27 @@ $(XC_PIPE): $(XC_GEN) kmod/analog_neon.h
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
 
+build/xc-loop-%/chunk.c: probe/xc_native_loop.py probe/xc_native_io.py probe/xc_native_group.py probe/xc_native_phase.py $(XC_GEN) kmod/analog_neon.h
+	python3 -B $< $(@D) $(if $(filter plain,$*),--plain)
+
+.PRECIOUS: build/xc-loop-%/chunk.c
+build/test_xc_loop_%: build/xc-loop-%/chunk.c test/test_xc4500.c $(KSIM_DEP)
+	$(XC_CC) -DTEST_XC_PACKED -o $@ $< test/test_xc4500.c kmod/analog_neon.c
+
+build/xc_loop_capture_%: build/xc-loop-%/chunk.c test/xc_capture.c $(KSIM_DEP)
+	$(XC_CC) -o $@ $< test/xc_capture.c kmod/analog_neon.c -lm
+
+build/xc_loop_video_%: build/xc-loop-%/chunk.c $(KSIM_DEP) hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
+	$(XC_CC) $(XC_REPLACE) -DTEST_DSP_FM -o $@ $< $(filter-out kmod/analog_neon.c,$(KSIM_SRC)) hal/dsp_fm.c -lm
+
+.PHONY: xc-native-loop-test
+xc-native-loop-test: build/test_xc_loop_packed build/test_xc_loop_plain build/xc_loop_video_packed build/xc_loop_video_plain
+	python3 -B probe/test_xc_native_loop.py
+	./build/test_xc_loop_packed
+	./build/test_xc_loop_plain
+	./build/xc_loop_video_packed
+	./build/xc_loop_video_plain
+
 build/xc-io-%/group.c: probe/xc_native_io.py probe/xc_native_group.py probe/xc_native_phase.py $(XC_GEN) kmod/analog_neon.h
 	python3 -B $< $(@D) $(if $(filter plain,$*),--plain)
 
@@ -261,6 +282,7 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
 	python3 -B probe/test_xc_native_phase.py
+	python3 -B probe/test_xc_native_loop.py
 	python3 -B probe/test_xc_native_io.py
 	python3 -B probe/test_xc_native_group.py
 	python3 -B probe/test_xc_products.py
