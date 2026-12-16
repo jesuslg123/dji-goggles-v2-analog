@@ -71,7 +71,7 @@ build/xc_selftest: build/xc_selftest.c
 	$(CC) $(CFLAGS) -o $@ $<
 
 # Host-only alternative to hal/xc4500_iq.h. Keep the synthetic layout explicit.
-build/xc-shuffle/xc4500_iq.h: probe/xc_shuffle.py probe/xc_observe.py probe/xc_products.py
+build/xc-shuffle/xc4500_iq.h: probe/xc_shuffle.py probe/xc_route.py probe/xc_filter_ops.py probe/xc_observe.py probe/xc_products.py
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
 

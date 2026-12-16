@@ -4,34 +4,25 @@ import argparse
 import json
 from pathlib import Path
 
-from xc_observe import NAMES, classify
+from xc_route import NAMES, classify, lower, plan
 
 
-def routing(layout):
-    if sorted(layout) != sorted(NAMES):
-        raise ValueError("need a permutation of all 16 product components")
-    # Simulated vmpyx outputs, indexing [re0..7, im0..7].
-    dest = [NAMES.index(name)//2 + (8 if name.startswith("im") else 0)
-            for name in layout]
-    # FIR consumes four complex pairs per register, even and odd separately.
-    even = [layout.index(name) for j in range(0, 8, 2) for name in NAMES[2*j:2*j+2]]
-    odd = [layout.index(name) for j in range(1, 8, 2) for name in NAMES[2*j:2*j+2]]
-    return dest[:8], dest[8:], even, odd
-
-
-def plan(layout):
-    """Fold FIR reordering into the two input gathers when pairs stay together."""
-    a, b, even, odd = routing(layout)
-    # Position of the real component determines the product lane. Sorting
-    # these positions by FIR order assigns each lane its chronological time.
-    times = list(range(8))
-    if all(layout[j].startswith("re") and layout[j+1] == "im"+layout[j][2:]
-           for j in range(0, 16, 2)):
-        for lane, time in zip((a+b)[::2], (0, 2, 4, 6, 1, 3, 5, 7)):
-            times[lane] = time
-        even, odd = list(range(8)), list(range(8, 16))
-    lag = [0 if t == 0 else 8 + times.index(t-1) for t in times]
-    return times, lag, (a, b, even, odd)
+def replay(a, b, indices):
+    """Emit host expressions from the actual isolated logical packets."""
+    cfg, mask, ops, result = lower(indices)
+    regs = {1: a, 2: b, 9: "((xc_u8){" + ",".join(f"{m}U" for m in mask) + "})"}
+    for raw, _ in ops:
+        word = int.from_bytes(raw[:4], "big")
+        if word >> 16 == 0xef77:
+            src = regs[(word >> 11) & 15]
+            halves = ", ".join(str((cfg >> (4*j)) & 15) for j in range(16))
+            regs[word & 15] = (f"((xc_u8)__builtin_shufflevector((xc_h16){src}, "
+                               f"(xc_h16){src}, {halves}))")
+        else:
+            op = {0xfee64000: "^", 0xfee58000: "&"}[word & 0xffffe000]
+            left, right = regs[(word >> 5) & 15], regs[raw[-1] & 15]
+            regs[(word >> 9) & 15] = f"((xc_u8){left} {op} (xc_u8){right})"
+    return regs[result]
 
 
 def generate(layout):
@@ -61,11 +52,11 @@ static inline void xc_filter8(const uint32_t *s, uint32_t *prev,
     xc_u8 lo, hi;
     __builtin_memcpy(&lo, s, sizeof(lo));
     __builtin_memcpy(&hi, s+8, sizeof(hi));
-    xc_h16 a = (xc_h16){select('lo','hi',[2*t for t in times])};
-    xc_h16 b = (xc_h16){select('lo','hi',[2*t+1 for t in times])};
+    xc_h16 a = (xc_h16){replay('lo','hi',[2*t for t in times])};
+    xc_h16 b = (xc_h16){replay('lo','hi',[2*t+1 for t in times])};
     xc_u8 z = (xc_u8)((a & b) + ((a ^ b) >> 1));
     xc_u8 history = {{*prev}};
-    xc_u8 lag = {select('history','z',lag)};
+    xc_u8 lag = {replay('history','z',lag)};
     *prev = z[{times.index(7)}];
 
     /* Stand-in for the unverified two-destination conjugate product. */
@@ -77,10 +68,10 @@ static inline void xc_filter8(const uint32_t *s, uint32_t *prev,
     xc_w8 vi9 = {select('re','im',masks[1])};
 
     /* Shift each product once. Both carry words are already shifted. */
-    xc_w8 even = {select('vi8','vi9',masks[2])} >> 3;
-    xc_w8 odd = {select('vi8','vi9',masks[3])} >> 3;
+    xc_w8 even = (xc_w8){replay('vi8','vi9',masks[2])} >> 3;
+    xc_w8 odd = (xc_w8){replay('vi8','vi9',masks[3])} >> 3;
     xc_w8 carry = {{*px, *py}};
-    xc_w8 left = {select('carry','odd',[0,1,*range(8,14)])};
+    xc_w8 left = {replay('carry','odd',[0,1,*range(8,14)])};
     xc_w8 result = (left + odd) + (even + even);
     *px = odd[6];
     *py = odd[7];

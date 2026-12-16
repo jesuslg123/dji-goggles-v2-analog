@@ -9,11 +9,55 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from xc_shuffle import generate, plan, routing
+from xc_route import cases, lower, permute, plan, routes, routing, trans
+from xc_shuffle import generate
+from xc_route_check import check, worksheet
 from xc_observe import NAMES
 
 
 class Shuffle(unittest.TestCase):
+    def test_packets(self):
+        forms = list(cases())
+        self.assertEqual(len(forms), 13945)
+        self.assertEqual(len(set(raw for raw, _ in forms)), len(forms))
+        self.assertEqual(permute(1, 4)[0].hex(), "ef770c0438e0")
+        self.assertEqual(trans(8, 0, 5, 7)[0].hex(), "feec4b1f38e0")
+        for args in [(8, 2), (1, 8), (1, 12)]:
+            with self.assertRaises(ValueError):
+                permute(*args)
+        with self.assertRaises(ValueError):
+            trans(1, 2, 3, 8)
+
+    def test_routes(self):
+        selectors = routes(NAMES)
+        counts = [len(lower(m)[2]) for m in selectors.values()]
+        self.assertEqual(counts, [5, 5, 4, 0, 0, 4])
+        for bad in ([0]*7, [16]*8, [-1]*8, [True]*8):
+            with self.assertRaises(ValueError):
+                lower(bad)
+        rng = random.Random(4500)
+        for _ in range(1024):
+            indices = [rng.randrange(16) for _ in range(8)]
+            cfg, mask, _, _ = lower(indices)
+            for j, i in enumerate(indices):
+                self.assertEqual((cfg >> (8*j)) & 255, 0x10 + 0x22*(i % 8))
+                self.assertEqual(mask[j], 0xffffffff if i >= 8 else 0)
+
+    def test_observations(self):
+        sheet = worksheet()
+        with self.assertRaises(ValueError):
+            check(sheet)
+        for row in sheet["cases"]:
+            config = int("".join(reversed(row["vi8"])), 16)
+            data = [int(x, 16) for x in row["vi1"]]
+            halves = [(word >> shift) & 65535 for word in data for shift in (0, 16)]
+            result = [halves[(config >> (4*j)) & 15] for j in range(16)]
+            row["vi3_after"] = [f"{hi:04X}{lo:04X}" for lo, hi in zip(result[::2], result[1::2])]
+        self.assertEqual(check(sheet), 8)
+        sheet["cases"][1]["vi3_after"][0] = "deadbeef"
+        with self.assertRaises(ValueError):
+            check(sheet)
+
     def test_selectors(self):
         rng = random.Random(4500)
         source = [f"{part}{j}" for part in ("re", "im") for j in range(8)]
