@@ -70,6 +70,14 @@ build/xc_selftest.c: probe/xc_vectors.py hal/xc4500_iq.h
 build/xc_selftest: build/xc_selftest.c
 	$(CC) $(CFLAGS) -o $@ $<
 
+# Host-only alternative to hal/xc4500_iq.h. Keep the synthetic layout explicit.
+build/xc-shuffle/xc4500_iq.h: probe/xc_shuffle.py probe/xc_observe.py probe/xc_products.py
+	@mkdir -p $(@D)
+	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
+
+build/test_xc_shuffle_video: $(KSIM_DEP) build/xc-shuffle/xc4500_iq.h hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
+	$(CC) $(CPPFLAGS) -Ikmod -Ibuild/xc-shuffle -Ihal -Itest $(CFLAGS) $(XC_FLAGS) -DTEST_DSP_FM -o $@ $(KSIM_SRC) hal/dsp_fm.c -lm
+
 build/xc_model.o: $(KSIM_DEP) hal/xc4500_iq.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) $(XC_FLAGS) -Dfm_neon_demod=xc_demod -c kmod/analog_neon.c -o $@
@@ -140,6 +148,7 @@ probe-test: build/test_iq_find build/iq_find
 	python3 -B probe/test_xc_observe.py
 	python3 -B probe/test_xc_fir.py
 	python3 -B probe/test_xc_filter_ops.py
+	python3 -B probe/test_xc_shuffle.py
 
 # Decode a /dev/analog_fm dump (real, or from test_kmod_sim_N --dump) to PNGs
 build/fm_offline: probe/fm_offline.c src/cvbs_decoder.c include/cvbs_decoder.h
