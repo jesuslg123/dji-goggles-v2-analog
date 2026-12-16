@@ -78,7 +78,7 @@ FIXED = {"current": 10, "lag": 11, "next_iq": 6, "next_pair": 7,
          "product0": 8, "product1": 9, "result": 1}
 
 
-def allocate(steps):
+def allocate(steps, *, reserved=()):
     """Last-use allocation. No output may alias an input in the same step."""
     live = INITIAL.copy()
     uses = Counter(name for step in steps for name in step.inputs)
@@ -92,8 +92,8 @@ def allocate(steps):
         for name in step.outputs:
             reg = {"config": 8, "mask": 9}.get(step.op, FIXED.get(name))
             if reg is None:
-                reg = next((r for r in (2, 3, 4, 5, 1, 10, 11) if r not in live.values()), None)
-            if reg is None or reg in live.values() or name in live:
+                reg = next((r for r in (2, 3, 4, 5, 1, 10, 11) if r not in live.values() and r not in reserved), None)
+            if reg is None or reg in reserved or reg in live.values() or name in live:
                 raise ValueError(f"register conflict for {step} with {live}")
             live[name] = reg
         yield Step(step.op, inputs, tuple(live[name] for name in step.outputs), step.value)

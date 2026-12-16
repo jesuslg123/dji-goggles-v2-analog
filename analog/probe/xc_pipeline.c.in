@@ -1,0 +1,178 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Generated Watch /4 arithmetic model, C99. No runtime, firmware or I/O.
+ * Requires signed arithmetic right shift and two's complement narrowing.
+ * Reset on the first group and after discontinuities. Input is packed IQ
+ * (I low, Q high), 256 words per chunk. Provide 64 outputs per chunk. */
+#include <stdint.h>
+#include <stddef.h>
+
+@STATE@
+
+#define LANES for (unsigned k = 0; k < 8; ++k)
+static const uint32_t constants[][8] = {
+@POOL@
+};
+
+static inline uint32_t xc_half(uint32_t x)
+{
+    return ((x >> 1) & 0x7fff7fffU) | (x & 0x80008000U);
+}
+
+static inline uint32_t xc_add16(uint32_t a, uint32_t b)
+{
+    return ((a + b) & 65535U) | (((a & 0xffff0000U) + b) & 0xffff0000U);
+}
+
+static inline void xc_permute(uint32_t *dst, const uint32_t *src, const uint32_t *cfg)
+{
+    /* Both halfwords of a word move together in every generated selector. */
+    LANES dst[k] = src[(cfg[k >> 2] >> ((k & 3)*8 + 1)) & 7U];
+}
+
+static inline void xc_product(uint32_t *p, const uint32_t *a, const uint32_t *b)
+{
+    LANES {
+        int32_t i = (int16_t)a[k], q = (int16_t)(a[k] >> 16);
+        int32_t u = (int16_t)b[k], v = (int16_t)(b[k] >> 16);
+        p[k] = (uint32_t)(i*u) + (uint32_t)(q*v);
+        p[k+8] = (uint32_t)(q*u - i*v);
+    }
+}
+
+static inline void xc_group(uint32_t r[12][8], const uint32_t *iq, uint32_t mag[8])
+{
+    uint32_t parts[16];
+@BODY@
+}
+
+static inline int16_t xc_clean(int32_t prev, int32_t center, int32_t next)
+{
+    /* A median of three is the center clipped to the two neighbors. */
+    int32_t lo = prev < next ? prev : next, hi = prev > next ? prev : next;
+    if (center - hi > 6500) return (int16_t)hi;
+    if (lo - center > 6500) return (int16_t)lo;
+    return (int16_t)center;
+}
+
+static void xc_run(const uint32_t *iq, int16_t *q14, int8_t *packed,
+                   struct fm_neon_state *st, uint32_t chunks, int reset)
+{
+    if (!chunks) return;
+    if (reset) {
+        st->prev_w = st->prev_zf = iq[0];
+        st->px = st->py = 0;
+        st->prev_sh = -100;
+        st->dead = st->n_dead = 0;
+        st->last_ang = st->dsp_s0 = st->dsp_s1 = 0;
+        st->dsp_init = 1;
+    }
+    uint32_t r[12][8], mag[8];
+    LANES {
+        r[0][k] = 0;
+        r[6][k] = st->prev_zf;
+        r[7][k] = (uint32_t)((k & 1) ? st->py : st->px);
+    }
+    for (uint32_t c = 0; c < chunks; ++c, iq += 256) {
+        uint32_t env = 0, was_dead = st->dead;
+        int16_t buffer[64];
+        for (unsigned j = 0; j < 64; j += 8) {
+            xc_group(r, iq + 4*j, mag);
+            LANES {
+                int16_t a = mag[k] < 8 ? st->last_ang : (int16_t)r[1][k];
+                env += mag[k] > (1U << 24) ? (1U << 24) : mag[k];
+                buffer[j+k] = xc_clean(st->dsp_s0, st->dsp_s1, a);
+                st->last_ang = a;
+                st->dsp_s0 = st->dsp_s1;
+                st->dsp_s1 = a;
+            }
+        }
+        st->dead = was_dead ? env <= 1900U : env < 1100U;
+        int32_t sh = 1;
+        for (uint32_t v = env; v > 1; v >>= 1) ++sh;
+        if (st->dead) st->n_dead += 64;
+        if (st->prev_sh != -100 && (sh - st->prev_sh >= 6 || st->prev_sh - sh >= 6))
+            buffer[0] = buffer[1] = buffer[2] = buffer[3];
+        st->prev_sh = sh;
+        for (unsigned j = 0; j < 64; ++j) {
+            int16_t out = (was_dead || st->dead) ? (int16_t)-32768 : buffer[j];
+            if (q14) *q14++ = out;
+            if (packed) *packed++ = (int8_t)(((int32_t)out + 128) >> 8);
+        }
+    }
+    st->prev_zf = r[6][@LAST@];
+    st->px = (int32_t)r[7][6];
+    st->py = (int32_t)r[7][7];
+}
+
+void xc_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st,
+              uint32_t chunks, int reset)
+{
+    xc_run(iq, out, NULL, st, chunks, reset);
+}
+
+void xc_packed(const uint32_t *iq, int8_t *out, struct fm_neon_state *st,
+               uint32_t chunks, int reset)
+{
+    xc_run(iq, NULL, out, st, chunks, reset);
+}
+#undef LANES
+
+/* Zero-initialize xc_stream before first use. One millisecond per call. Pass NULL IQ for each known missing slot.
+ * Radio edge timing and publication remain with the caller. */
+struct xc_stream {
+    struct fm_neon_state state;
+    unsigned continuous;
+};
+
+void xc_slot(struct xc_stream *stream, const uint32_t *iq, int8_t *video, int before_pause)
+{
+    if (!iq) {
+        for (unsigned j = 0; j < 7680; ++j) video[j] = -128;
+        stream->continuous = 0;
+        return;
+    }
+    xc_packed(iq, video, &stream->state, 120, !stream->continuous);
+    if (before_pause)
+        for (unsigned j = 6144; j < 7680; ++j) video[j] = -128;
+    stream->state.n_dead = 0;
+    stream->continuous = !before_pause;
+}
+
+/* Optional standalone test. Build with -DXC_SELFTEST and call xc_selftest()
+ * or run main. The reference digest is independent of host byte order. */
+#ifdef XC_SELFTEST
+static uint32_t xc_digest(void)
+{
+    uint32_t seed = 41, hash = 2166136261U, iq[256];
+    struct fm_neon_state state;
+    int16_t q14[64];
+    for (unsigned n = 0; n < 120; ++n) {
+        for (unsigned i = 0; i < 256; ++i) {
+            seed = 1664525U*seed + 1013904223U;
+            switch (n % 11) {
+            case 0: case 1: iq[i] = 0; break;
+            case 2: iq[i] = seed & 0x001f001fU; break;
+            case 3: iq[i] = 0x80008000U; break;
+            case 4: iq[i] = seed & 0x00ff00ffU; break;
+            default: iq[i] = seed; break;
+            }
+        }
+        xc_demod(iq, q14, &state, 1, n % 29 == 0);
+        for (unsigned i = 0; i < 64; ++i) {
+            hash = (hash ^ (uint8_t)q14[i]) * 16777619U;
+            hash = (hash ^ (uint8_t)((uint16_t)q14[i] >> 8)) * 16777619U;
+        }
+    }
+    return hash;
+}
+
+volatile uint32_t xc_observed;
+int xc_selftest(void)
+{
+    xc_observed = xc_digest();
+    return xc_observed != 0xcb0988ccU;
+}
+#ifndef XC_NO_MAIN
+int main(void) { return xc_selftest(); }
+#endif
+#endif

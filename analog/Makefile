@@ -92,6 +92,35 @@ build/test_xc_phase_video: build/xc-phase/xc_angle.h $(KSIM_DEP) build/xc-shuffl
 build/test_xc_shuffle_video: hal/xc_angle.h $(KSIM_DEP) build/xc-shuffle/xc4500_iq.h hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
 	$(CC) $(CPPFLAGS) -Ikmod -Ibuild/xc-shuffle -Ihal -Itest $(CFLAGS) $(XC_FLAGS) -DFM_XC_ANGLE -DTEST_DSP_FM -o $@ $(KSIM_SRC) hal/dsp_fm.c -lm
 
+XC_PIPE = build/xc-pipeline/xc_watch4.c
+XC_GEN = probe/xc_pipeline.py probe/xc_pipeline.c.in probe/xc_schedule.py probe/xc_phase.py \
+         probe/xc_filter_ops.py probe/xc_route.py probe/xc_products.py probe/xc_observe.py
+XC_CC = $(CC) $(CPPFLAGS) -Ikmod -Ihal -Itest $(CFLAGS) -DFM_DECIM=4U -DFM_PORTABLE_C
+XC_REPLACE = -Dxc_demod=fm_neon_demod
+
+$(XC_PIPE): $(XC_GEN) kmod/analog_neon.h
+	@mkdir -p $(@D)
+	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
+
+build/test_xc_pipeline: $(XC_PIPE) test/test_xc4500.c $(KSIM_DEP)
+	$(XC_CC) -DTEST_XC_PACKED -o $@ $< test/test_xc4500.c kmod/analog_neon.c
+
+build/test_xc_slot: test/test_xc_slot.c $(XC_PIPE)
+	$(CC) $(CFLAGS) -Ibuild/xc-pipeline -o $@ $<
+
+build/test_xc_pipeline_ring: $(XC_PIPE) test/test_dsp_fm.c hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h $(KSIM_DEP)
+	$(XC_CC) $(XC_REPLACE) -o $@ $< test/test_dsp_fm.c hal/dsp_fm.c
+
+build/test_xc_pipeline_video: $(XC_PIPE) $(KSIM_DEP) hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
+	$(XC_CC) $(XC_REPLACE) -DTEST_DSP_FM -o $@ $< $(filter-out kmod/analog_neon.c,$(KSIM_SRC)) hal/dsp_fm.c -lm
+
+.PHONY: xc-pipeline-test
+xc-pipeline-test: build/test_xc_slot build/test_xc_pipeline build/test_xc_pipeline_ring build/test_xc_pipeline_video
+	./build/test_xc_slot
+	./build/test_xc_pipeline
+	./build/test_xc_pipeline_ring
+	./build/test_xc_pipeline_video
+
 build/xc_model.o: $(KSIM_DEP) hal/xc4500_iq.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) $(XC_FLAGS) -Dfm_neon_demod=xc_demod -c kmod/analog_neon.c -o $@
@@ -99,7 +128,7 @@ build/xc_model.o: $(KSIM_DEP) hal/xc4500_iq.h
 build/test_xc_compare: test/test_xc4500.c build/xc_model.o
 	$(CC) $(CPPFLAGS) -Ikmod $(CFLAGS) -DFM_PORTABLE_C -DFM_DECIM=4U -o $@ $^ kmod/analog_neon.c
 
-kmod-sim-test: $(KSIM_BINS) build/test_xc_phase build/test_xc_angle build/xc_selftest build/test_xc_compare build/test_dsp_fm build/test_fm_ratio build/test_dsp_fm_recip
+kmod-sim-test: xc-pipeline-test $(KSIM_BINS) build/test_xc_phase build/test_xc_angle build/xc_selftest build/test_xc_compare build/test_dsp_fm build/test_fm_ratio build/test_dsp_fm_recip
 	./build/test_xc_phase
 	./build/test_xc_angle
 	./build/xc_selftest
@@ -165,6 +194,7 @@ probe-test: build/test_iq_find build/iq_find
 	python3 -B probe/test_xc_fir.py
 	python3 -B probe/test_xc_filter_ops.py
 	python3 -B probe/test_xc_shuffle.py
+	python3 -B probe/test_xc_pipeline.py
 
 # Decode a /dev/analog_fm dump (real, or from test_kmod_sim_N --dump) to PNGs
 build/fm_offline: probe/fm_offline.c src/cvbs_decoder.c include/cvbs_decoder.h
