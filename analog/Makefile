@@ -118,6 +118,28 @@ $(XC_PIPE): $(XC_GEN) kmod/analog_neon.h
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
 
+build/xc-call-%/leaf.c: probe/xc_native_call.py probe/xc_native_loop.py probe/xc_native_io.py probe/xc_native_group.py probe/xc_native_phase.py $(XC_GEN) kmod/analog_neon.h
+	python3 -B $< $(@D) $(if $(filter plain,$*),--plain)
+
+.PRECIOUS: build/xc-call-%/leaf.c
+build/test_xc_post: build/xc-call-packed/leaf.c test/test_xc_post.c $(KSIM_DEP)
+	$(XC_CC) -ffreestanding -DXC_POST_ONLY -c $< -o build/xc_post.o
+	$(XC_CC) -o $@ test/test_xc_post.c build/xc_post.o
+
+build/xc_call_capture_%: build/xc-call-%/leaf.c test/xc_capture.c $(KSIM_DEP)
+	$(XC_CC) -o $@ $< test/xc_capture.c kmod/analog_neon.c -lm
+
+build/test_xc_measure: test/test_xc_measure.c build/xc-call-packed/leaf.c
+	$(CC) $(CFLAGS) -Ibuild/xc-call-packed -o $@ $<
+
+.PHONY: xc-native-call-test
+xc-native-call-test: build/test_xc_measure xc-native-loop-test build/test_xc_post build/xc-call-plain/leaf.c
+	python3 -B probe/test_xc_native_call.py
+	cmp build/xc-call-plain/leaf.c build/xc-loop-plain/chunk.c
+	cmp build/xc-call-packed/leaf.c build/xc-loop-packed/chunk.c
+	./build/test_xc_post
+	./build/test_xc_measure
+
 build/xc-loop-%/chunk.c: probe/xc_native_loop.py probe/xc_native_io.py probe/xc_native_group.py probe/xc_native_phase.py $(XC_GEN) kmod/analog_neon.h
 	python3 -B $< $(@D) $(if $(filter plain,$*),--plain)
 
@@ -282,6 +304,7 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
 	python3 -B probe/test_xc_native_phase.py
+	python3 -B probe/test_xc_native_call.py
 	python3 -B probe/test_xc_native_loop.py
 	python3 -B probe/test_xc_native_io.py
 	python3 -B probe/test_xc_native_group.py
