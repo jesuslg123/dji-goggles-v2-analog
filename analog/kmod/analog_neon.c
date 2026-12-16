@@ -28,12 +28,40 @@
 #define FM_SH_NONE    (-100)
 #define FM_CLICK_THR  6500      /* outlier gate in Q14 (+-16384 = +-7.68 MHz for D=4) */
 
+/* Match SMUAD wrap at the single positive overflow (+2^31). */
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__aarch64__) && !defined(FM_PORTABLE_C)
+#define FM_ARM_SIMD32
+#else
+static inline int32_t fm_dot(int16_t a, int16_t b, int16_t c, int16_t d)
+{
+    uint32_t v = (uint32_t)((int32_t)a * b) + (uint32_t)((int32_t)c * d);
+    return (int32_t)v;
+}
+#endif
+
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(FM_PORTABLE_C)
+#define fm_clz(v) __builtin_clz(v)
+#define fm_unlikely(v) __builtin_expect((v), 0)
+#else
+#define fm_unlikely(v) (v)
+/* Both callers supply nonzero values. */
+static inline int fm_clz(uint32_t v)
+{
+    int n = 0;
+    if (v < 0x10000U) { n += 16; v <<= 16; }
+    if (v < 0x1000000U) { n += 8; v <<= 8; }
+    if (v < 0x10000000U) { n += 4; v <<= 4; }
+    if (v < 0x40000000U) { n += 2; v <<= 2; }
+    return n + (v < 0x80000000U);
+}
+#endif
+
 #if FM_RAW_PER_OUT == 3U && IQ_RING_DECIM == 1U
 static inline void iq_mul1(uint32_t w, uint32_t *pw, uint32_t *pzf, int32_t *ox, int32_t *oy)
 {
     uint32_t zf;
     int32_t x, y;
-#if defined(__ARM_FEATURE_SIMD32) && !defined(__aarch64__)
+#if defined(FM_ARM_SIMD32)
     __asm__("shadd16 %0, %1, %2" : "=r"(zf) : "r"(*pw), "r"(w));
     __asm__("smuad   %0, %1, %2" : "=r"(x) : "r"(*pzf), "r"(zf));
     __asm__("smusdx  %0, %1, %2" : "=r"(y) : "r"(*pzf), "r"(zf));
@@ -44,7 +72,7 @@ static inline void iq_mul1(uint32_t w, uint32_t *pw, uint32_t *pzf, int32_t *ox,
     int16_t zq = (int16_t)(((int32_t)pwq + (int32_t)wq) >> 1);
     int16_t pzi = (int16_t)(*pzf & 0xffffU), pzq = (int16_t)(*pzf >> 16);
     zf = ((uint32_t)(uint16_t)zq << 16) | (uint16_t)zi;
-    x = (int32_t)pzi * zi + (int32_t)pzq * zq;
+    x = fm_dot(pzi, zi, pzq, zq);
     y = (int32_t)pzi * zq - (int32_t)pzq * zi;
 #endif
     *pw = w;
@@ -57,13 +85,13 @@ static inline void iq_mul1(uint32_t w, uint32_t *pw, uint32_t *pzf, int32_t *ox,
 static inline void iq_mul0(uint32_t w, uint32_t *pzf, int32_t *ox, int32_t *oy)
 {
     int32_t x, y;
-#if defined(__ARM_FEATURE_SIMD32) && !defined(__aarch64__)
+#if defined(FM_ARM_SIMD32)
     __asm__("smuad   %0, %1, %2" : "=r"(x) : "r"(*pzf), "r"(w));
     __asm__("smusdx  %0, %1, %2" : "=r"(y) : "r"(*pzf), "r"(w));
 #else
     int16_t zi = (int16_t)(w & 0xffffU), zq = (int16_t)(w >> 16);
     int16_t pzi = (int16_t)(*pzf & 0xffffU), pzq = (int16_t)(*pzf >> 16);
-    x = (int32_t)pzi * zi + (int32_t)pzq * zq;
+    x = fm_dot(pzi, zi, pzq, zq);
     y = (int32_t)pzi * zq - (int32_t)pzq * zi;
 #endif
     *pzf = w;
@@ -75,7 +103,7 @@ static inline void iq_dec2_mul(uint32_t w0, uint32_t w1, uint32_t *pzf, int32_t 
 {
     uint32_t zf;
     int32_t x, y;
-#if defined(__ARM_FEATURE_SIMD32) && !defined(__aarch64__)
+#if defined(FM_ARM_SIMD32)
     __asm__("shadd16 %0, %1, %2" : "=r"(zf) : "r"(w0), "r"(w1));
     __asm__("smuad   %0, %1, %2" : "=r"(x) : "r"(*pzf), "r"(zf));
     __asm__("smusdx  %0, %1, %2" : "=r"(y) : "r"(*pzf), "r"(zf));
@@ -86,7 +114,7 @@ static inline void iq_dec2_mul(uint32_t w0, uint32_t w1, uint32_t *pzf, int32_t 
     int16_t zq = (int16_t)(((int32_t)q0 + (int32_t)q1) >> 1);
     int16_t pzi = (int16_t)(*pzf & 0xffffU), pzq = (int16_t)(*pzf >> 16);
     zf = ((uint32_t)(uint16_t)zq << 16) | (uint16_t)zi;
-    x = (int32_t)pzi * zi + (int32_t)pzq * zq;
+    x = fm_dot(pzi, zi, pzq, zq);
     y = (int32_t)pzi * zq - (int32_t)pzq * zi;
 #endif
     *pzf = zf;
@@ -104,15 +132,15 @@ static inline int16_t atan2_quad_q14(int32_t y, int32_t x, uint32_t *mag_out, in
     int32_t num, den, r, ar, ang;
 
     *mag_out = sum;
-    if (__builtin_expect(sum < (uint32_t)FM_TINY_VEC, 0))
+    if (fm_unlikely(sum < (uint32_t)FM_TINY_VEC))
         return fallback;
     if (sum > 65535U) {
-        int sh = 16 - __builtin_clz(sum);
+        int sh = 16 - fm_clz(sum);
         ax >>= sh;
         ay >>= sh;
     }
     den = ax + ay + 1;
-    num = (ax - ay) << 13;
+    num = (ax - ay) * 8192;
     r = num / den;
     ar = r < 0 ? -r : r;
     ang = 4096 - ((r * (11003 - ((ar * 2811) >> 13))) >> 14);
@@ -188,8 +216,8 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             iq_mul0(s[2], &pzf, &x2, &y2);
 #endif
             s += 3;
-            fx = px + ((x0 + x1) << 1) + x2;
-            fy = py + ((y0 + y1) << 1) + y2;
+            fx = px + (x0 + x1) * 2 + x2;
+            fy = py + (y0 + y1) * 2 + y2;
             px = x2;
             py = y2;
 #elif FM_RAW_PER_OUT == 2U
@@ -199,8 +227,8 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             iq_mul0(s[1], &pzf, &x1, &y1);
             s += 2;
             /* 3-tap [1, 2, 1] FIR at 15.36 Msps (exact zero at 7.68 MHz) */
-            fx = px + (x0 << 1) + x1;
-            fy = py + (y0 << 1) + y1;
+            fx = px + x0 * 2 + x1;
+            fy = py + y0 * 2 + y1;
             px = x1;
             py = y1;
 #elif FM_RAW_PER_OUT == 4U
@@ -210,8 +238,8 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             iq_dec2_mul(s[2], s[3], &pzf, &x1, &y1);
             s += 4;
             /* 3-tap [1, 2, 1] FIR at 15.36 Msps (exact zero at 7.68 MHz) */
-            fx = px + (x0 << 1) + x1;
-            fy = py + (y0 << 1) + y1;
+            fx = px + x0 * 2 + x1;
+            fy = py + y0 * 2 + y1;
             px = x1;
             py = y1;
 #else
@@ -221,8 +249,8 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             last = a;
             env_sum += (mag > (1U << 24)) ? (1U << 24) : mag;
 
-            if (__builtin_expect((uint32_t)((int32_t)a - (int32_t)s1 + FM_CLICK_THR) >
-                                 (uint32_t)(2 * FM_CLICK_THR), 0))
+            if (fm_unlikely((uint32_t)((int32_t)a - (int32_t)s1 + FM_CLICK_THR) >
+                                 (uint32_t)(2 * FM_CLICK_THR)))
                 out_v = despike_slow(s0, s1, a);
             else
                 out_v = s1;
@@ -236,7 +264,7 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
         else
             st->dead = (env_sum < FM_DEAD_ON);
 
-        sh = (int32_t)(32 - __builtin_clz(env_sum | 1U));
+        sh = (int32_t)(32 - fm_clz(env_sum | 1U));
         if (st->dead) {
             if (!was_dead) {
                 for (k = 0; k < FM_CHUNK_OUT; k++)

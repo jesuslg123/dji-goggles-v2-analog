@@ -34,10 +34,12 @@
 
 #define VRING_DEFAULT_PHYS_ADDR 0x0B6DA000u
 
+#ifndef VRING_BARRIER
 #if defined(__GNUC__) || defined(__clang__)
 #define VRING_BARRIER() __sync_synchronize()
 #else
-#define VRING_BARRIER() do {} while (0)
+#error "Define VRING_BARRIER() for the target shared memory before including video_ring.h"
+#endif
 #endif
 
 typedef struct {
@@ -87,6 +89,14 @@ static inline void vring_copy_bytes(int8_t *dst, const int8_t *src, uint32_t n)
         dst[i] = src[i];
 }
 
+/* Single producer only. Publish once both sides of any wrap are complete. */
+static inline void vring_producer_commit(video_ring_hdr_t *h, uint32_t wp, uint32_t count)
+{
+    VRING_BARRIER();
+    h->write_pos = wp + count;
+    h->heartbeat++;
+}
+
 static inline void vring_producer_push(void *base, const int8_t *samples, uint32_t count)
 {
     video_ring_hdr_t *h = (video_ring_hdr_t *)base;
@@ -101,9 +111,7 @@ static inline void vring_producer_push(void *base, const int8_t *samples, uint32
         vring_copy_bytes(dst + idx, samples, first);
         vring_copy_bytes(dst, samples + first, count - first);
     }
-    VRING_BARRIER();
-    h->write_pos = wp + count;
-    h->heartbeat++;
+    vring_producer_commit(h, wp, count);
 }
 
 static inline int vring_consumer_attach(video_ring_consumer_t *c, void *base)

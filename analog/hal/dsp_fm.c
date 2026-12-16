@@ -27,37 +27,39 @@ static int stopped(dsp_fm_t *d)
     return 1;
 }
 
+/* Pack directly into the ring. Q14 fits in [-64,64] after rounding,
+ * leaving -128 exclusively for gaps. NULL means a whole missing slot. */
+static void publish(dsp_fm_t *d, const int16_t *src)
+{
+    video_ring_hdr_t *h = d->ring;
+    int8_t *data = (int8_t *)d->ring + VRING_HEADER_BYTES;
+    uint32_t wp = h->write_pos;
+    uint32_t i;
+    for (i = 0; i < FM_SLOT_SAMPLES; i++) {
+        int32_t v = src ? src[i] : FM_GAP_SAMPLE;
+        data[(wp + i) & VRING_DATA_MASK] = (int8_t)((v + 32768 + 128) / 256 - 128);
+    }
+    vring_producer_commit(h, wp, FM_SLOT_SAMPLES);
+}
+
 int dsp_fm_process(dsp_fm_t *d, const uint32_t *iq, int before_pause)
 {
-    uint32_t i;
     if (stopped(d))
         return 1;
     fm_slot_demod(iq, d->video, &d->demod, d->reset, before_pause ? FM_PAUSE_TAIL_BLANK : 0U);
     d->reset = before_pause;
-    for (i = 0; i < FM_SLOT_SAMPLES; i++) {
-        int v = d->video[i];
-        /* Round to the viewer's 256-unit grid. Only gaps may encode -128. */
-        int q = (v + 32768 + 128) / 256 - 128;
-        d->packed[i] = (int8_t)(v == FM_GAP_SAMPLE ? -128 : q);
-    }
-    vring_producer_push(d->ring, d->packed, FM_SLOT_SAMPLES);
+    publish(d, d->video);
     return 0;
 }
 
 int dsp_fm_resume(dsp_fm_t *d, uint32_t edge_interval_ns)
 {
-    uint32_t i, fill = fm_pause_fill_slots(edge_interval_ns);
+    uint32_t fill = fm_pause_fill_slots(edge_interval_ns);
     d->reset = 1;
-    if (stopped(d))
-        return 1;
-    if (fill) {
-        for (i = 0; i < FM_SLOT_SAMPLES; i++)
-            d->packed[i] = -128;
-        while (fill--) {
-            if (stopped(d))
-                return 1;
-            vring_producer_push(d->ring, d->packed, FM_SLOT_SAMPLES);
-        }
+    while (fill--) {
+        if (stopped(d))
+            return 1;
+        publish(d, NULL);
     }
-    return 0;
+    return stopped(d);
 }

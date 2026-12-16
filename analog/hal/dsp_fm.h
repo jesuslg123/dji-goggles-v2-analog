@@ -12,7 +12,6 @@
 typedef struct {
     struct fm_neon_state demod;
     int16_t video[FM_SLOT_SAMPLES];
-    int8_t packed[FM_SLOT_SAMPLES];
     void *ring;
     int reset;
 } dsp_fm_t;

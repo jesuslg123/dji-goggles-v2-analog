@@ -44,7 +44,12 @@ bench-dfe: build/test_kmod_sim_w4 build/test_kmod_sim_s4
 	@echo 'ring,decim,std,fields,psnr_db,fm_us_slot,cvbs_us_slot,publish_us_field,read_us_field,worker_us_slot,worker_p99_us'
 	@for t in $^; do ./$$t --bench || exit 1; done
 
-kmod-sim-test: $(KSIM_BINS)
+build/test_dsp_fm: test/test_dsp_fm.c hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h $(KSIM_DEP)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) -DFM_PORTABLE_C -DFM_DECIM=4U -o $@ test/test_dsp_fm.c hal/dsp_fm.c kmod/analog_neon.c
+
+kmod-sim-test: $(KSIM_BINS) build/test_dsp_fm
+	./build/test_dsp_fm
 	@for t in $(KSIM_BINS); do ./$$t || exit 1; done
 
 # Frame mailbox (DSP -> Linux handoff)
