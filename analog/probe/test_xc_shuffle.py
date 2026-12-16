@@ -110,7 +110,7 @@ class Shuffle(unittest.TestCase):
             for layout in layouts:
                 with self.subTest(layout=layout):
                     (work / "xc4500_iq.h").write_text(generate(layout))
-                    subprocess.run(cc + flags + ["-I", tmp, "-DFM_XC_MODEL",
+                    subprocess.run(cc + flags + ["-I", tmp, "-Ihal", "-DFM_XC_MODEL", "-DFM_XC_ANGLE",
                                    "-Dfm_neon_demod=xc_demod", "-c", "kmod/analog_neon.c",
                                    "-o", work / "model.o"], cwd=root, check=True)
                     subprocess.run(cc + flags + ["test/test_xc4500.c", "kmod/analog_neon.c",

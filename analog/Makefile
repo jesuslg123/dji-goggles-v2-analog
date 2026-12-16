@@ -55,6 +55,10 @@ build/test_dsp_fm: test/test_dsp_fm.c hal/dsp_fm.c hal/dsp_fm.h include/video_ri
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) -DFM_PORTABLE_C -DFM_DECIM=4U -o $@ test/test_dsp_fm.c hal/dsp_fm.c kmod/analog_neon.c
 
+build/test_xc_angle: test/test_xc_angle.c hal/xc_angle.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Ihal $(CFLAGS) -o $@ $<
+
 build/test_fm_ratio: test/test_fm_ratio.c kmod/fm_ratio.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Ikmod $(CFLAGS) -DFM_RECIPROCAL -DFM_PORTABLE_C -o $@ $<
@@ -75,8 +79,8 @@ build/xc-shuffle/xc4500_iq.h: probe/xc_shuffle.py probe/xc_schedule.py probe/xc_
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
 
-build/test_xc_shuffle_video: $(KSIM_DEP) build/xc-shuffle/xc4500_iq.h hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
-	$(CC) $(CPPFLAGS) -Ikmod -Ibuild/xc-shuffle -Ihal -Itest $(CFLAGS) $(XC_FLAGS) -DTEST_DSP_FM -o $@ $(KSIM_SRC) hal/dsp_fm.c -lm
+build/test_xc_shuffle_video: hal/xc_angle.h $(KSIM_DEP) build/xc-shuffle/xc4500_iq.h hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
+	$(CC) $(CPPFLAGS) -Ikmod -Ibuild/xc-shuffle -Ihal -Itest $(CFLAGS) $(XC_FLAGS) -DFM_XC_ANGLE -DTEST_DSP_FM -o $@ $(KSIM_SRC) hal/dsp_fm.c -lm
 
 build/xc_model.o: $(KSIM_DEP) hal/xc4500_iq.h
 	@mkdir -p build
@@ -85,7 +89,8 @@ build/xc_model.o: $(KSIM_DEP) hal/xc4500_iq.h
 build/test_xc_compare: test/test_xc4500.c build/xc_model.o
 	$(CC) $(CPPFLAGS) -Ikmod $(CFLAGS) -DFM_PORTABLE_C -DFM_DECIM=4U -o $@ $^ kmod/analog_neon.c
 
-kmod-sim-test: $(KSIM_BINS) build/xc_selftest build/test_xc_compare build/test_dsp_fm build/test_fm_ratio build/test_dsp_fm_recip
+kmod-sim-test: $(KSIM_BINS) build/test_xc_angle build/xc_selftest build/test_xc_compare build/test_dsp_fm build/test_fm_ratio build/test_dsp_fm_recip
+	./build/test_xc_angle
 	./build/xc_selftest
 	./build/test_xc_compare
 	./build/test_fm_ratio

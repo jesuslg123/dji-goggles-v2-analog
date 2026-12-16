@@ -110,6 +110,12 @@ static inline void iq_dec2_mul(uint32_t w0, uint32_t w1, uint32_t *pzf, int32_t 
 }
 #endif
 
+#ifdef FM_XC_ANGLE
+#ifndef FM_XC_MODEL
+#error "FM_XC_ANGLE requires the Watch /4 host model"
+#endif
+#include "xc_angle.h"
+#else
 /* Quadrant Q14 atan2 (-16384..+16384, < 0.07 deg max error, 1 SDIV, no octant swap branch) */
 static inline int16_t atan2_quad_q14(int32_t y, int32_t x, uint32_t *mag_out, int16_t fallback)
 {
@@ -133,6 +139,8 @@ static inline int16_t atan2_quad_q14(int32_t y, int32_t x, uint32_t *mag_out, in
         ang = 16384 - ang;
     return (int16_t)(y < 0 ? -ang : ang);
 }
+
+#endif
 
 static __attribute__((noinline)) int16_t despike_slow(int16_t s0, int16_t s1, int16_t a)
 {
@@ -185,11 +193,17 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
         int was_dead = (int)st->dead;
 #ifdef FM_XC_MODEL
         int32_t bx[4], by[4];
+#ifdef FM_XC_ANGLE
+        int32_t angles[4];
+        uint32_t magnitudes[4];
+#endif
 #endif
 
         for (k = 0; k < FM_CHUNK_OUT; k++) {
             uint32_t mag;
+#ifndef FM_XC_ANGLE
             int32_t fx, fy;
+#endif
             int16_t a, out_v;
 #if FM_RAW_PER_OUT == 3U
             int32_t x0, y0, x1, y1, x2, y2;
@@ -220,10 +234,20 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             px = x1;
             py = y1;
 #elif defined(FM_XC_MODEL)
-            if ((k & 3U) == 0)
+            if ((k & 3U) == 0) {
                 xc_filter8(s + 4*k, &pzf, &px, &py, bx, by);
+#ifdef FM_XC_ANGLE
+                xc_angle4(bx, by, angles, magnitudes);
+#endif
+            }
+#ifdef FM_XC_ANGLE
+            mag = magnitudes[k & 3U];
+            /* Tiny vectors inherit the last valid angle in stream order. */
+            a = mag < FM_TINY_VEC ? last : (int16_t)angles[k & 3U];
+#else
             fx = bx[k & 3U];
             fy = by[k & 3U];
+#endif
 #elif FM_RAW_PER_OUT == 4U
             int32_t x0, y0, x1, y1;
             (void)pw;
@@ -238,7 +262,9 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
 #else
 #error "unsupported FM_RAW_PER_OUT (see analog_neon.h)"
 #endif
+#ifndef FM_XC_ANGLE
             a = atan2_quad_q14(fy, fx, &mag, last);
+#endif
             last = a;
             env_sum += (mag > (1U << 24)) ? (1U << 24) : mag;
 
