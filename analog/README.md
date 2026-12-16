@@ -60,11 +60,11 @@ The test bench (`test/`) generates a test card, turns it into **PAL (BT.470) or 
 To look at the picture a build would produce:
 
 ```bash
-make build/test_kmod_sim_4 build/fm_offline
+make build/test_kmod_sim_w4 build/fm_offline
 ```
 
 ```bash
-./build/test_kmod_sim_4 --dump build/sim.raw ntsc 2
+./build/test_kmod_sim_w4 --dump build/sim.raw ntsc 2
 ```
 
 ```bash

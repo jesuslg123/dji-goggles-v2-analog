@@ -96,3 +96,19 @@ no device operations. The timing runs used `compare`, `paired`,
 `simd32 --motion` and `generated --motion`. The motion stimulus uses
 fixed-point oscillators with 4,096-entry tables. Compare results on the
 same device under similar background load.
+
+Set `NDK` or `ANDROID_NDK_HOME` to the NDK installation directory before
+running the ARM build.
+
+## Diagnosing a stalled picture
+
+**[C]** The viewer counts accepted and failed frame submissions separately.
+Experimental frame return tracking is disabled by default. Run
+`make viewer-stats-test` in `analog` to check the counters and frame
+lifecycle on the host. **[?]** A successful submission alone cannot tell
+us whether the picture on the display changed.
+
+**[C]** Three offline tools in `analog/probe` have synthetic test cases.
+Use `fm_rate.py` to estimate the NTSC sample rate in successive windows,
+`fm_repeats.py` to find repeated samples outside gaps and `scan_timing.py`
+to inspect timing counters in saved logs.
