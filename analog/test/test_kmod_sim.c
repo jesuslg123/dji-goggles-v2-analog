@@ -136,6 +136,22 @@ static uint32_t radio_sample(void)
 static uint32_t g_ring[3][IQ_SLOT_SAMPLES];
 static struct fm_neon_state g_dem;
 static dsp_slot_t dsp;
+#ifdef TEST_DSP_FM
+#include "dsp_fm.h"
+#include "video_ring.h"
+static dsp_fm_t fm_worker;
+static uint32_t vring[VRING_TOTAL_BYTES / 4];
+static video_ring_consumer_t reader;
+
+static int start_fm(void)
+{
+    if (dsp_fm_init(&fm_worker, vring, sizeof(vring)))
+        return -1;
+    /* Force both the physical ring and the sample counter to wrap. */
+    ((video_ring_hdr_t *)vring)->write_pos = UINT32_MAX - 1000U;
+    return vring_consumer_attach(&reader, vring);
+}
+#endif
 static uint32_t mailbox[FM_NV12_BYTES / 4];
 static uint8_t picture[FM_WIDTH * FM_HEIGHT], chroma[FM_UV_BYTES];
 static int compare_dsp;
@@ -199,6 +215,10 @@ static void run_radio(struct stream *s, uint32_t ms, int pauses)
 
         if (compare_dsp)
             dsp_slot_process(&dsp, g_ring[slot], pause_next);
+#ifdef TEST_DSP_FM
+        if (compare_dsp)
+            dsp_fm_process(&fm_worker, g_ring[slot], pause_next);
+#endif
         if (!pause_next) {
             s->squelched += fm_slot_demod(g_ring[slot], stream_slot(s), &g_dem, !prev_valid, 0U);
             prev_valid = 1;
@@ -217,6 +237,10 @@ static void run_radio(struct stream *s, uint32_t ms, int pauses)
             fill = fm_pause_fill_slots(dt);
             if (compare_dsp)
                 dsp_slot_resume(&dsp, dt);
+#ifdef TEST_DSP_FM
+            if (compare_dsp)
+                dsp_fm_resume(&fm_worker, dt);
+#endif
             for (k = 0; k < 3U * IQ_SLOT_SAMPLES; k++)
                 (void)radio_sample();
             s->air_ms += 3;
@@ -337,6 +361,13 @@ static void scenario(const char *name, int ntsc, double rms, uint32_t ms, int pa
            ntsc ? "NTSC" : "PAL", rms, (unsigned)ms, pauses ? ", radio pauses" : "");
     radio_start(ntsc, rms, 25.0, 300e3);
     compare_dsp = dsp_slot_init(&dsp, mailbox, sizeof(mailbox), ntsc ? CVBS_NTSC : CVBS_PAL) == 0;
+#ifdef TEST_DSP_FM
+    CHECK(dsp_fm_init(&fm_worker, vring, sizeof(vring) - 1) != 0, "reject short ring");
+    if (start_fm()) {
+        CHECK(0, "attach video ring");
+        return;
+    }
+#endif
     run_radio(&s, ms, pauses);
     decode(&s, ntsc);
     {
@@ -370,6 +401,38 @@ static void scenario(const char *name, int ntsc, double rms, uint32_t ms, int pa
     CHECK(g_cap.count >= min_fields && g_dec.locked, "decoded %d fields (min %d), locked at the end",
           g_cap.count, min_fields);
     CHECK(p >= min_psnr, "%s PSNR %.1f dB (min %.0f)", pauses ? "picture" : "full-frame", p, min_psnr);
+#ifdef TEST_DSP_FM
+    {
+        uint32_t off = 0, bad = 0;
+        int16_t block[4096];
+        int fields = g_cap.count;
+        uint32_t n;
+        while ((n = vring_consumer_pull_i16(&reader, block, 4096)) != 0) {
+            uint32_t i;
+            if (n > s.n - off) {
+                bad++;
+                break;
+            }
+            for (i = 0; i < n; i++) {
+                int ref = s.fm[off];
+                bad += (ref == FM_GAP_SAMPLE) != (block[i] == FM_GAP_SAMPLE) ||
+                       abs(ref - block[i]) > 128;
+                s.fm[off++] = block[i];
+            }
+        }
+        CHECK(off == s.n && !bad && !reader.overruns && reader.hdr->fs_hz == 7680000,
+              "FM ring %u samples, %u gap or rounding errors, worker %zu bytes",
+              off, bad, sizeof(fm_worker));
+        decode(&s, ntsc);
+        double score = g_cap.count ? psnr_vs_reference(&g_cap, !pauses) : 0;
+        CHECK(g_dec.locked && g_cap.count == fields && score >= min_psnr && score >= p - 1,
+              "8-bit FM %d fields, PSNR %.2f dB vs %.2f dB", g_cap.count, score, p);
+        reader.hdr->stop_req = 1;
+        CHECK(dsp_fm_resume(&fm_worker, 4000000U) && reader.hdr->state == 2 &&
+              dsp_fm_process(&fm_worker, g_ring[0], 0) && reader.hdr->write_pos == reader.read_pos,
+              "stop before gap fill and stay stopped");
+    }
+#endif
     free(s.fm);
 }
 
@@ -517,8 +580,69 @@ static int benchmark(int ntsc)
     return 0;
 }
 
+#ifdef TEST_DSP_FM
+/* Ideal NTSC FM carrier with alternating dark/bright fields every 100 ms.
+ * Check actual decoded pixels and chroma after the viewer's ring reader. */
+static int motion(int ms)
+{
+    double phase = 0;
+    int16_t block[4096];
+    int m, changes = 0, colored = 0, prev = 0;
+    if (start_fm() || cvbs_decoder_init(&g_dec, 7680000, CVBS_NTSC, on_field, &g_cap))
+        return 1;
+    memset(&g_cap, 0, sizeof(g_cap));
+    cvbs_decoder_set_low_latency(&g_dec, 1, NULL);
+    for (m = 0; m < ms; m++) {
+        uint32_t i, n;
+        int bright = (m / 100) & 1;
+        for (i = 0; i < IQ_SLOT_SAMPLES; i++) {
+            double t = (m * (double)IQ_SLOT_SAMPLES + i) / 30.72e6;
+            double lines = t * 1e6 / 63.55555556;
+            double us = (lines - (int)lines) * 63.55555556;
+            int line = (int)lines % 262;
+            double w = 2 * M_PI * 3579545.45 * t;
+            double v = 0;
+            if (us < (line < 3 ? 54 : 4.7))
+                v = -0.286;
+            else if (us >= 5.3 && us < 7.8 && line >= 8)
+                v = -0.14 * sin(w);
+            else if (us >= 9.8 && us < 62 && line >= 20)
+                v = (bright ? 0.50 : 0.20) + 0.12 * sin(w);
+            phase += 2 * M_PI * (-1e6 + 6e6 * v) / 30.72e6;
+            g_ring[0][i] = (uint16_t)sat16(4200 * cos(phase)) |
+                           ((uint32_t)(uint16_t)sat16(4200 * sin(phase)) << 16);
+        }
+        if (dsp_fm_process(&fm_worker, g_ring[0], 0))
+            return 1;
+        while ((n = vring_consumer_pull_i16(&reader, block, 4096)) != 0)
+            cvbs_decoder_process(&g_dec, block, (int)n);
+        if (m % 100 == 99) {
+            int y = 0, uv = 0, x;
+            for (x = 100; x < 300; x++) {
+                y += g_cap.frame[100 * FM_WIDTH + x];
+                uv += abs(g_cap.uv[50 * FM_WIDTH + x] - 128);
+            }
+            y /= 200;
+            if (m >= 100 && (bright ? y - prev : prev - y) > 40)
+                changes++;
+            prev = y;
+            colored += g_dec.color_locked && uv > 200 * 5;
+        }
+    }
+    printf("NTSC %d ms, %d fields, %d luma changes, %d color checks, %u overruns\n",
+           ms, g_cap.count, changes, colored, reader.overruns);
+    return !g_dec.locked || changes != ms / 100 - 1 || colored != ms / 100 || reader.overruns;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef TEST_DSP_FM
+    if (argc == 2 && !strcmp(argv[1], "--motion"))
+        return motion(6000);
+    if (argc == 1)
+        CHECK(motion(300) == 0, "changing NTSC luma and active chroma through FM ring");
+#endif
     if (argc == 2 && !strcmp(argv[1], "--bench"))
         return benchmark(1) || benchmark(0);
     if (argc >= 5 && strcmp(argv[1], "--dump") == 0)

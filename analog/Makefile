@@ -30,9 +30,9 @@ KSIM_BINS = build/test_kmod_sim_w3 build/test_kmod_sim_w4 build/test_kmod_sim_s4
 build/test_kmod_sim_w3: $(KSIM_DEP)
 	@mkdir -p build
 	$(KSIM_CC) -DIQ_RING_DECIM=1U -DFM_DECIM=3U
-build/test_kmod_sim_w4: $(KSIM_DEP)
+build/test_kmod_sim_w4: $(KSIM_DEP) hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
 	@mkdir -p build
-	$(KSIM_CC) -DIQ_RING_DECIM=1U -DFM_DECIM=4U
+	$(KSIM_CC) -DIQ_RING_DECIM=1U -DFM_DECIM=4U -DTEST_DSP_FM hal/dsp_fm.c
 build/test_kmod_sim_s4: $(KSIM_DEP)
 	@mkdir -p build
 	$(KSIM_CC) -DIQ_RING_DECIM=2U -DFM_DECIM=4U

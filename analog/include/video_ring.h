@@ -160,7 +160,7 @@ static inline uint32_t vring_consumer_pull_i16(video_ring_consumer_t *c, int16_t
         }
 #endif
         for (; i < n1; i++)
-            out_q15[i] = (int16_t)((int16_t)src1[i] << 8);
+            out_q15[i] = (int16_t)((int16_t)src1[i] * 256);
 
         if (n2 > 0) {
             uint32_t j = 0;
@@ -171,7 +171,7 @@ static inline uint32_t vring_consumer_pull_i16(video_ring_consumer_t *c, int16_t
             }
 #endif
             for (; j < n2; j++)
-                out_q15[n1 + j] = (int16_t)((int16_t)src2[j] << 8);
+                out_q15[n1 + j] = (int16_t)((int16_t)src2[j] * 256);
         }
     }
     c->read_pos += take;
