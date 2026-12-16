@@ -59,8 +59,7 @@ def check_listing(batch, listing):
                 raise ValueError((actual, expected))
 
 
-def verify(root):
-    tests = list(cases())
+def verify_packets(root, tests):
     batch_size = 1152
     for i in range(0, len(tests), batch_size):
         batch = tests[i:i+batch_size]
@@ -72,6 +71,11 @@ def verify(root):
         commands.append(f"WinPrint.Data.List P:0x100--0x{0x100+len(data)-2:x}")
         _, listing = simulate(root, "CEVA-XC4500", "\n".join(commands))
         check_listing(batch, listing)
+
+
+def verify(root):
+    tests = list(cases())
+    verify_packets(root, tests)
     print(f"{len(tests)} conjugate product encodings matched (decode only)")
 
 
