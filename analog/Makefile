@@ -102,6 +102,9 @@ $(XC_PIPE): $(XC_GEN) kmod/analog_neon.h
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
 
+build/xc_capture: $(XC_PIPE) test/xc_capture.c $(KSIM_DEP)
+	$(XC_CC) -o $@ $< test/xc_capture.c kmod/analog_neon.c -lm
+
 build/test_xc_pipeline: $(XC_PIPE) test/test_xc4500.c $(KSIM_DEP)
 	$(XC_CC) -DTEST_XC_PACKED -o $@ $< test/test_xc4500.c kmod/analog_neon.c
 
