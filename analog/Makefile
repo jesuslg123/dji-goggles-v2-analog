@@ -138,6 +138,7 @@ probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
 	python3 -B probe/test_xc_products.py
 	python3 -B probe/test_xc_observe.py
+	python3 -B probe/test_xc_fir.py
 
 # Decode a /dev/analog_fm dump (real, or from test_kmod_sim_N --dump) to PNGs
 build/fm_offline: probe/fm_offline.c src/cvbs_decoder.c include/cvbs_decoder.h
