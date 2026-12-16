@@ -17,8 +17,21 @@ build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h 
 
 # iq-ring-test is not part of `test`: its writer thread runs at the real 30.72 Msps into a 2.45 ms ring, so it
 # fails whenever the reader thread is descheduled for longer than that (busy or shared machines). Run it alone.
-test: build/test_analog_rx probe-test dmi-test mailbox-test video-ring-test dsp-loop-test dsp-ring-test kmod-sim-test
+test: build/test_analog_rx viewer-stats-test probe-test dmi-test mailbox-test video-ring-test dsp-loop-test dsp-ring-test kmod-sim-test
 	./build/test_analog_rx
+
+.PHONY: viewer-stats-test
+viewer-stats-test: build/test_frame_cycle build/test_push_stats
+	./build/test_frame_cycle
+	./build/test_push_stats
+
+build/test_frame_cycle: test/test_frame_cycle.c view/frame_cycle.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Iview $(CFLAGS) -o $@ $< -lpthread
+
+build/test_push_stats: test/test_push_stats.c view/push_stats.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Iview $(CFLAGS) -o $@ $<
 
 # analog_dma.ko producer without radio: synthetic VTX -> radio/ring model -> the module's own
 # fm_slot.h + analog_neon.c (portable path) -> cvbs_decoder, once per supported module build.
