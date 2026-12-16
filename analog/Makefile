@@ -118,6 +118,28 @@ $(XC_PIPE): $(XC_GEN) kmod/analog_neon.h
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
 
+build/xc-native/group.json: probe/xc_native_group.py probe/xc_native_phase.py $(XC_GEN)
+	@mkdir -p $(@D)
+	python3 -B $< $@
+
+build/xc-native/group.c: build/xc-native/group.json kmod/analog_neon.h
+	python3 -B probe/xc_native_group.py $< --replay $@
+
+build/test_xc_native_group: build/xc-native/group.c test/test_xc4500.c $(KSIM_DEP)
+	$(XC_CC) -DTEST_XC_PACKED -o $@ $< test/test_xc4500.c kmod/analog_neon.c
+
+build/xc_group_capture: build/xc-native/group.c test/xc_capture.c $(KSIM_DEP)
+	$(XC_CC) -o $@ $< test/xc_capture.c kmod/analog_neon.c -lm
+
+build/test_xc_group_video: build/xc-native/group.c $(KSIM_DEP) hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
+	$(XC_CC) $(XC_REPLACE) -DTEST_DSP_FM -o $@ $< $(filter-out kmod/analog_neon.c,$(KSIM_SRC)) hal/dsp_fm.c -lm
+
+.PHONY: xc-native-group-test
+xc-native-group-test: build/test_xc_native_group build/test_xc_group_video
+	python3 -B probe/test_xc_native_group.py
+	./build/test_xc_native_group
+	./build/test_xc_group_video
+
 build/xc-native/watch4.c: $(XC_GEN) kmod/analog_neon.h build/xc-native/xc_angle.h
 	python3 -B $< --synthetic --native-replay > $@.tmp && mv $@.tmp $@
 
@@ -218,6 +240,7 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
 	python3 -B probe/test_xc_native_phase.py
+	python3 -B probe/test_xc_native_group.py
 	python3 -B probe/test_xc_products.py
 	python3 -B probe/test_xc_observe.py
 	python3 -B probe/test_xc_fir.py

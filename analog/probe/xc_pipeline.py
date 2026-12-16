@@ -137,6 +137,10 @@ def emit_group(layout, seq):
 
 def generate(layout, native_replay=False):
     seq = frontend(layout) if native_replay else program(layout)
+    return render(layout, seq, native_replay=native_replay)
+
+
+def render(layout, seq, *, native_replay=False, vi0=0):
     constants, body, last = emit_group(layout, list(seq))
     if native_replay:
         body += """
@@ -150,7 +154,7 @@ def generate(layout, native_replay=False):
     if native_replay:
         template = template.replace("@STATE@", '#include "xc_angle.h"\n@STATE@')
     return (template.replace("@STATE@", state).replace("@POOL@", constants)
-            .replace("@BODY@", body).replace("@LAST@", str(last)))
+            .replace("@VI0@", str(vi0)).replace("@BODY@", body).replace("@LAST@", str(last)))
 
 
 if __name__ == "__main__":

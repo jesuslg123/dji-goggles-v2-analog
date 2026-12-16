@@ -68,7 +68,7 @@ static void xc_run(const uint32_t *iq, int16_t *q14, int8_t *packed,
     }
     uint32_t r[12][8], mag[8];
     LANES {
-        r[0][k] = 0;
+        r[0][k] = @VI0@;
         r[6][k] = st->prev_zf;
         r[7][k] = (uint32_t)((k & 1) ? st->py : st->px);
     }
