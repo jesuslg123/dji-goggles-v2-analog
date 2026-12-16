@@ -583,9 +583,37 @@ static int benchmark(int ntsc)
 #ifdef TEST_DSP_FM
 /* Ideal NTSC FM carrier with alternating dark/bright fields every 100 ms.
  * Check actual decoded pixels and chroma after the viewer's ring reader. */
+#ifdef XC_FAST_STIMULUS
+/* Fixed-point oscillators for the small A7. The signal generator remains
+ * outside the timed region. One turn is 2^32, with 12-bit table indices. */
+#define PHASE_STEP(hz) ((uint32_t)((hz) * (4294967296.0 / 30720000.0) + 0.5))
+#define LINE_AT(us) ((uint32_t)((us) * (4294967296.0 / 63.55555556)))
+static uint16_t wave[4096];
+static uint32_t burst[4096], active[2][4096];
+
+static void init_stimulus(void)
+{
+    for (unsigned j = 0; j < 4096; ++j) {
+        double s = sin(j * (2*M_PI/4096));
+        wave[j] = (uint16_t)sat16(4200*s);
+        burst[j] = 0U - PHASE_STEP(1e6 + 6e6*0.14*s);
+        for (int b = 0; b < 2; ++b)
+            active[b][j] = PHASE_STEP(3e6 + 6e6*((b ? 0.50 : 0.20)+0.12*s)) - PHASE_STEP(4e6);
+    }
+}
+#endif
+
 static int motion(int ms)
 {
+    double fm_us = 0, cvbs_us = 0;
+    int late = 0;
+#ifdef XC_FAST_STIMULUS
+    uint32_t phase = 0, line_phase = 0, color_phase = 0;
+    unsigned line = 0;
+    init_stimulus();
+#else
     double phase = 0;
+#endif
     int16_t block[4096];
     int m, changes = 0, colored = 0, prev = 0;
     if (start_fm() || cvbs_decoder_init(&g_dec, 7680000, CVBS_NTSC, on_field, &g_cap))
@@ -596,6 +624,22 @@ static int motion(int ms)
         uint32_t i, n;
         int bright = (m / 100) & 1;
         for (i = 0; i < IQ_SLOT_SAMPLES; i++) {
+#ifdef XC_FAST_STIMULUS
+            unsigned j = color_phase >> 20;
+            uint32_t inc = 0U - PHASE_STEP(1e6);
+            if (line_phase < (line < 3 ? LINE_AT(54) : LINE_AT(4.7)))
+                inc = 0U - PHASE_STEP(1e6 + 6e6*0.286);
+            else if (line_phase >= LINE_AT(5.3) && line_phase < LINE_AT(7.8) && line >= 8)
+                inc = burst[j];
+            else if (line_phase >= LINE_AT(9.8) && line_phase < LINE_AT(62) && line >= 20)
+                inc = active[bright][j];
+            phase += inc;
+            color_phase += PHASE_STEP(3579545.45);
+            uint32_t prior = line_phase;
+            line_phase += PHASE_STEP(1e6/63.55555556);
+            if (line_phase < prior && ++line == 262) line = 0;
+            g_ring[0][i] = wave[((phase >> 20)+1024)&4095] | ((uint32_t)wave[phase >> 20] << 16);
+#else
             double t = (m * (double)IQ_SLOT_SAMPLES + i) / 30.72e6;
             double lines = t * 1e6 / 63.55555556;
             double us = (lines - (int)lines) * 63.55555556;
@@ -611,11 +655,19 @@ static int motion(int ms)
             phase += 2 * M_PI * (-1e6 + 6e6 * v) / 30.72e6;
             g_ring[0][i] = (uint16_t)sat16(4200 * cos(phase)) |
                            ((uint32_t)(uint16_t)sat16(4200 * sin(phase)) << 16);
+#endif
         }
+        /* Exclude synthesis and the frame checks from per-slot processing time. */
+        double start = now_us();
         if (dsp_fm_process(&fm_worker, g_ring[0], 0))
             return 1;
+        double split = now_us();
         while ((n = vring_consumer_pull_i16(&reader, block, 4096)) != 0)
             cvbs_decoder_process(&g_dec, block, (int)n);
+        double end = now_us();
+        fm_us += split - start;
+        cvbs_us += end - split;
+        late += end - start > 1000.0;
         if (m % 100 == 99) {
             int y = 0, uv = 0, x;
             for (x = 100; x < 300; x++) {
@@ -629,6 +681,8 @@ static int motion(int ms)
             colored += g_dec.color_locked && uv > 200 * 5;
         }
     }
+    printf("Mean us/slot: FM+publish %.2f, read+CVBS %.2f, total %.2f, >1ms %d/%d\n",
+           fm_us/ms, cvbs_us/ms, (fm_us+cvbs_us)/ms, late, ms);
     printf("NTSC %d ms, %d fields, %d luma changes, %d color checks, %u overruns\n",
            ms, g_cap.count, changes, colored, reader.overruns);
     return !g_dec.locked || changes != ms / 100 - 1 || colored != ms / 100 || reader.overruns;
