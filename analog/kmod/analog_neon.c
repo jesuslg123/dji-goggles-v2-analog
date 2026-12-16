@@ -29,7 +29,9 @@
 #define FM_CLICK_THR  6500      /* outlier gate in Q14 (+-16384 = +-7.68 MHz for D=4) */
 
 /* Match SMUAD wrap at the single positive overflow (+2^31). */
-#if defined(__ARM_FEATURE_SIMD32) && !defined(__aarch64__) && !defined(FM_PORTABLE_C)
+#if defined(FM_XC_MODEL)
+#include "xc4500_iq.h"
+#elif defined(__ARM_FEATURE_SIMD32) && !defined(__aarch64__) && !defined(FM_PORTABLE_C)
 #define FM_ARM_SIMD32
 #else
 static inline int32_t fm_dot(int16_t a, int16_t b, int16_t c, int16_t d)
@@ -83,7 +85,7 @@ static inline void iq_mul0(uint32_t w, uint32_t *pzf, int32_t *ox, int32_t *oy)
     *ox = x >> 3;
     *oy = y >> 3;
 }
-#else
+#elif !defined(FM_XC_MODEL)
 static inline void iq_dec2_mul(uint32_t w0, uint32_t w1, uint32_t *pzf, int32_t *ox, int32_t *oy)
 {
     uint32_t zf;
@@ -181,6 +183,9 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
         uint32_t env_sum = 0;
         int32_t sh;
         int was_dead = (int)st->dead;
+#ifdef FM_XC_MODEL
+        int32_t bx[4], by[4];
+#endif
 
         for (k = 0; k < FM_CHUNK_OUT; k++) {
             uint32_t mag;
@@ -214,6 +219,11 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             fy = py + y0 * 2 + y1;
             px = x1;
             py = y1;
+#elif defined(FM_XC_MODEL)
+            if ((k & 3U) == 0)
+                xc_filter8(s + 4*k, &pzf, &px, &py, bx, by);
+            fx = bx[k & 3U];
+            fy = by[k & 3U];
 #elif FM_RAW_PER_OUT == 4U
             int32_t x0, y0, x1, y1;
             (void)pw;

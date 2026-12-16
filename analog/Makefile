@@ -25,7 +25,7 @@ test: build/test_analog_rx probe-test dmi-test mailbox-test video-ring-test dsp-
 KSIM_SRC = hal/dsp_slot.c test/test_kmod_sim.c kmod/analog_neon.c src/cvbs_decoder.c test/gen_signal.c
 KSIM_DEP = kmod/fm_ratio.h hal/dsp_slot.h include/frame_mailbox.h $(KSIM_SRC) kmod/analog_neon.h kmod/fm_slot.h include/cvbs_decoder.h test/gen_signal.h
 KSIM_CC = $(CC) $(CPPFLAGS) -Ikmod -Ihal -Itest $(CFLAGS) -o $@ $(KSIM_SRC) -lm
-KSIM_BINS = build/test_kmod_sim_w3 build/test_kmod_sim_w4 build/test_kmod_sim_s4 build/test_kmod_sim_s6
+KSIM_BINS = build/test_kmod_sim_w3 build/test_kmod_sim_w4 build/test_kmod_sim_s4 build/test_kmod_sim_s6 build/test_xc4500
 
 build/test_kmod_sim_w3: $(KSIM_DEP)
 	@mkdir -p build
@@ -33,6 +33,13 @@ build/test_kmod_sim_w3: $(KSIM_DEP)
 build/test_kmod_sim_w4: $(KSIM_DEP) hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
 	@mkdir -p build
 	$(KSIM_CC) -DIQ_RING_DECIM=1U -DFM_DECIM=4U -DTEST_DSP_FM hal/dsp_fm.c
+XC_FLAGS = -DIQ_RING_DECIM=1U -DFM_DECIM=4U -DFM_XC_MODEL
+# The unscaled control intentionally fails weak-carrier checks. Run separately.
+build/test_xc4500_narrow: XC_FLAGS += -DFM_XC_NARROW
+build/test_xc4500 build/test_xc4500_narrow: $(KSIM_DEP) hal/xc4500_iq.h hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
+	@mkdir -p build
+	$(KSIM_CC) $(XC_FLAGS) -DTEST_DSP_FM hal/dsp_fm.c
+
 build/test_kmod_sim_s4: $(KSIM_DEP)
 	@mkdir -p build
 	$(KSIM_CC) -DIQ_RING_DECIM=2U -DFM_DECIM=4U
@@ -56,7 +63,15 @@ build/test_dsp_fm_recip: test/test_dsp_fm.c hal/dsp_fm.c hal/dsp_fm.h include/vi
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) -DFM_PORTABLE_C -DFM_RECIPROCAL -DFM_DECIM=4U -o $@ test/test_dsp_fm.c hal/dsp_fm.c kmod/analog_neon.c
 
-kmod-sim-test: $(KSIM_BINS) build/test_dsp_fm build/test_fm_ratio build/test_dsp_fm_recip
+build/xc_model.o: $(KSIM_DEP) hal/xc4500_iq.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Ikmod -Ihal $(CFLAGS) $(XC_FLAGS) -Dfm_neon_demod=xc_demod -c kmod/analog_neon.c -o $@
+
+build/test_xc_compare: test/test_xc4500.c build/xc_model.o
+	$(CC) $(CPPFLAGS) -Ikmod $(CFLAGS) -DFM_PORTABLE_C -DFM_DECIM=4U -o $@ $^ kmod/analog_neon.c
+
+kmod-sim-test: $(KSIM_BINS) build/test_xc_compare build/test_dsp_fm build/test_fm_ratio build/test_dsp_fm_recip
+	./build/test_xc_compare
 	./build/test_fm_ratio
 	./build/test_dsp_fm_recip
 	./build/test_dsp_fm
