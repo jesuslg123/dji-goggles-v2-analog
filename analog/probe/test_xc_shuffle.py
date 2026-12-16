@@ -11,11 +11,26 @@ import unittest
 
 from xc_route import cases, lower, permute, plan, routes, routing, trans
 from xc_shuffle import generate
+from xc_schedule import Step, allocate, encode, graph
 from xc_route_check import check, worksheet
 from xc_observe import NAMES
 
 
 class Shuffle(unittest.TestCase):
+    def test_registers(self):
+        rng = random.Random(4500)
+        for layout in [NAMES, NAMES[::2]+NAMES[1::2]] + [
+                rng.sample(NAMES, 16) for _ in range(1024)]:
+            seq = list(allocate(graph(layout)))
+            self.assertEqual([s.value for s in seq if s.op == "vmovi"], [-1, -3])
+            for s in seq:
+                self.assertFalse(set(s.inputs) & set(s.outputs))
+                self.assertTrue(all(0 <= reg < 12 for reg in s.inputs + s.outputs))
+                self.assertEqual(encode(s) is None, s.op in ("config", "mask"))
+            self.assertEqual(seq[-1].outputs, (1,))
+        with self.assertRaisesRegex(ValueError, "register conflict"):
+            list(allocate([Step("vadd32", ("lo", "hi"), ("result",))]))
+
     def test_packets(self):
         forms = list(cases())
         self.assertEqual(len(forms), 13945)

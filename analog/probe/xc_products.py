@@ -49,14 +49,15 @@ def check_listing(batch, listing):
     rows = re.findall(r"^\s*P:([\dA-F]+) +\*([\dA-F]+) +(.+)$", listing, re.M)
     if len(rows) != len(batch)*2:
         raise ValueError(f"{len(rows)} rows, expected {len(batch)*2}")
+    pc = 0x100
     for j, (raw, text) in enumerate(batch):
-        pc = 0x100 + 8*j
-        for offset, code, name in [(0, raw.hex().upper(), text), (6, "3CA0", "SQ.nop")]:
+        for offset, code, name in [(0, raw.hex().upper(), text), (len(raw), "3CA0", "SQ.nop")]:
             expected = (f"{pc+offset:08X}", code, name)
             addr, value, decoded = rows[2*j + int(offset != 0)]
             actual = (addr, value, " ".join(decoded.split()))
             if actual != expected:
                 raise ValueError((actual, expected))
+        pc += len(raw) + 2
 
 
 def verify_packets(root, tests):
