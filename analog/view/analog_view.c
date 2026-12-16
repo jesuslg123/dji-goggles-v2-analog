@@ -41,6 +41,8 @@
 #include "fpv_channels.h"
 #include "frame_mailbox.h"
 #include "mini_osd.h"
+#include "push_stats.h"
+#include "frame_cycle.h"
 #include "video_ring.h"
 
 /* ---- minimal libduml_hal declarations ---- */
@@ -105,6 +107,10 @@ typedef duss_result_t (*push_frame_fn)(duss_disp_instance_t *, duss_disp_plane_i
                                        struct duss_frame_buffer_s *);
 typedef duss_result_t (*release_plane_fn)(duss_disp_instance_t *, duss_disp_plane_id_t);
 typedef duss_result_t (*wait_sync_fn)(duss_disp_instance_t *);
+typedef duss_result_t (*cycle_fn)(duss_disp_instance_t *, duss_disp_plane_id_t,
+                                   struct duss_frame_buffer_s *, void *);
+typedef duss_result_t (*register_cycle_fn)(duss_disp_instance_t *, duss_disp_plane_id_t,
+                                            cycle_fn, void *);
 
 /* ---- settings ---- */
 
@@ -117,7 +123,7 @@ typedef duss_result_t (*wait_sync_fn)(duss_disp_instance_t *);
 #define NV12_BYTES (YUV_STRIDE * YUV_H * 3 / 2) /* 663,552 B (~648 KB) */
 
 #define PLANE_ID 6
-#define NBUF 3 /* triple-buffered ION NV12 frames: never write the buffer being scanned out */
+#define NBUF CYCLE_BUFFERS
 #define VOFFSET 575
 #define ANALOG_VIEW_SECONDS 45
 #define IMAGE_PATH "/blackbox/analog_view.pgm"
@@ -125,6 +131,7 @@ typedef duss_result_t (*wait_sync_fn)(duss_disp_instance_t *);
 #define MAILBOX_PATH "/blackbox/analog_view.mailbox"
 #define CHANNEL_PATH "/blackbox/analog_view.ch"
 #define VSYNC_PATH "/blackbox/analog_view.vsync"
+#define CYCLE_PATH "/blackbox/analog_view.cycle"
 #define START_PATH "/blackbox/analog_view.start"
 #define STOP_PATH "/blackbox/analog_view.stop"
 #define TUNE_BIN "/blackbox/analog_tune"
@@ -150,6 +157,8 @@ typedef struct {
     uint8_t *va[NBUF];
     uint8_t uv_neutral[NBUF];           /* CbCr plane already holds 128 */
     int front;
+    push_stats_t pushes;
+    int track_returns;
     int use_vsync;
     mem_sync_fn mem_sync;
     push_frame_fn push;
@@ -254,9 +263,43 @@ static int poll_channel_file(disp_ctx_t *dc)
 
 /* ---- NV12 triple-buffered presenter (Y + interleaved CbCr) ---- */
 
+/* The HAL rejects NULL callbacks and may retain the registration after
+ * release_plane. Keep the cookie and descriptors alive for process lifetime. */
+static frame_cycle_t cycles = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static uint64_t cycle_now(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t))
+        return 0;
+    return (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec;
+}
+
+static duss_result_t frame_returned(duss_disp_instance_t *disp, duss_disp_plane_id_t plane,
+                                    struct duss_frame_buffer_s *frame, void *cookie)
+{
+    if (cookie == &cycles && frame)
+        cycle_finish(&cycles, frame, disp, plane, cycle_now(), 0);
+    return 0;
+}
+
+static void log_cycles(void)
+{
+    cycle_stats_t s = cycle_stats(&cycles);
+    logf_("analog_view: returns=%u pending=%u busy_drops=%u mean_return_us=%llu max_return_us=%llu",
+          s.returned, s.pending, s.busy,
+          (unsigned long long)(s.returned ? s.total_ns / s.returned / 1000 : 0),
+          (unsigned long long)(s.max_ns / 1000));
+}
+
 static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, const uint8_t *uv, int w, int h)
 {
-    int back = (dc->front + 1) % NBUF;
+    int back = dc->track_returns ? cycle_choose(&cycles, dc->front) : (dc->front + 1) % NBUF;
+    if (back < 0) {
+        if (cycle_stats(&cycles).busy == 1)
+            logf_("analog_view: all display buffers pending, dropping field");
+        return;
+    }
     uint8_t *dst = dc->va[back];
     uint8_t *dst_uv = dst + (size_t)YUV_STRIDE * YUV_H;
     int y, copy_w = w < YUV_W ? w : YUV_W;
@@ -296,9 +339,16 @@ static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, const uint8_t *uv,
     }
 
     dc->mem_sync(dc->mem[back], 1);
-    if (dc->use_vsync && dc->wait_sync)
+    if (!dc->track_returns && dc->use_vsync && dc->wait_sync)
         dc->wait_sync(dc->disp);
-    dc->push(dc->disp, dc->plane, &dc->fb[back]);
+    if (dc->track_returns)
+        cycle_submit(&cycles, back, &dc->fb[back], dc->disp, dc->plane, cycle_now());
+    duss_result_t rc = dc->push(dc->disp, dc->plane, &dc->fb[back]);
+    if (rc && dc->track_returns)
+        cycle_finish(&cycles, &dc->fb[back], dc->disp, dc->plane, 0, 1);
+    push_record(&dc->pushes, rc);
+    if (rc && push_failed(&dc->pushes) == 1)
+        logf_("analog_view: first push failure plane=%d frame=%d rc=%d", dc->plane, back, (int)rc);
     dc->front = back;
 }
 
@@ -446,7 +496,7 @@ static void mailbox_loop(const uint8_t *box, disp_ctx_t *dc)
             ms = 0;
         }
     }
-    logf_("analog_view: mailbox loop stopped after %u frames", frames);
+    logf_("analog_view: mailbox loop stopped after %u attempts", frames);
 }
 
 static cvbs_decoder_t g_vring_cvbs;
@@ -459,7 +509,7 @@ static void on_vring_field(const uint8_t *luma, int w, int h, void *user)
 
 static void vring_loop(void *ring_map, disp_ctx_t *dc)
 {
-    video_ring_consumer_t cons;
+    video_ring_consumer_t cons = {0};
     static int16_t vid[4096];
     int attached = 0, idle_polls = 0;
 
@@ -606,7 +656,7 @@ typedef struct {
     volatile int stop;
     disp_ctx_t *dc;
     /* stats */
-    uint32_t published, presented, dropped;
+    uint32_t published, dropped;
 } field_handoff_t;
 
 static int16_t g_fm_chunk[FM_MAX_READ_SAMPS];
@@ -747,7 +797,6 @@ static void *present_thread(void *arg)
         pthread_mutex_unlock(&ho->mtx);
 
         present_nv12(ho->dc, ho->img[idx], has_uv ? ho->uv[idx] : NULL, CVBS_OUT_WIDTH, h);
-        ho->presented++;
     }
     return NULL;
 }
@@ -859,15 +908,18 @@ static int fm_stream_loop(disp_ctx_t *dc)
             g_fm_votes_pal = g_fm_votes_ntsc = 0;
             sf = fopen(FM_STATS_PATH, "w");
             if (sf) {
+                cycle_stats_t cs = dc->track_returns ? cycle_stats(&cycles) : (cycle_stats_t){0};
                 fprintf(sf, "std=%s fs=%u rate=%.2fMB/s (exp %.2f) fields=%.1f/s votes=%u/%u "
                             "published=%u presented=%u dropped=%u skipped=%u lost=%u relocks=%u locked=%d "
-                            "color=%d clines=%u losses=%u lv=%d tip=%d blank=%d thr=%d mn=%d mx=%d\n",
+                            "color=%d clines=%u losses=%u lv=%d tip=%d blank=%d thr=%d mn=%d mx=%d push_errors=%u "
+                            "cycle=%d returned=%u pending=%u busy_drops=%u\n",
                         std == CVBS_PAL ? "PAL" : "NTSC", g_fm_fs_hz, (double)bytes_win / secs / 1e6,
                         g_fm_fs_hz * 2.0 / 1e6,
-                        (double)df / secs, vp, vn, g_ho.published, g_ho.presented, g_ho.dropped, g_fm_skipped, g_fm_lost,
+                        (double)df / secs, vp, vn, g_ho.published, push_accepted(&dc->pushes), g_ho.dropped, g_fm_skipped, g_fm_lost,
                         g_fm_cvbs.relocks, g_fm_cvbs.locked, g_fm_cvbs.color_locked, g_fm_cvbs.color_lines,
                         g_fm_cvbs.lock_losses, g_fm_cvbs.levels_valid, g_fm_cvbs.tip, g_fm_cvbs.blank,
-                        g_fm_cvbs.thr, g_fm_cvbs.mn, g_fm_cvbs.mx);
+                        g_fm_cvbs.thr, g_fm_cvbs.mn, g_fm_cvbs.mx, push_failed(&dc->pushes),
+                        dc->track_returns, cs.returned, cs.pending, cs.busy);
                 fclose(sf);
             }
             fields_win0 = g_fm_cvbs.fields; /* 0 after a decoder restart */
@@ -886,7 +938,7 @@ static int fm_stream_loop(disp_ctx_t *dc)
     close(fd);
     logf_("analog_view: /dev/analog_fm stream stopped: reads=%u bytes=%llu fields=%u presented=%u "
           "dropped=%u",
-          reads, (unsigned long long)bytes, g_fm_cvbs.fields, g_ho.presented, g_ho.dropped);
+          reads, (unsigned long long)bytes, g_fm_cvbs.fields, push_accepted(&dc->pushes), g_ho.dropped);
     return 0;
 }
 
@@ -1141,7 +1193,7 @@ static int acquire_analog_plane(disp_ctx_t *dc, int v2)
 
 static void *view_thread(void *arg)
 {
-    disp_ctx_t dc;
+    static disp_ctx_t dc;
     struct duss_plane_blending_s pb;
     char dev[PROP_VALUE_MAX] = {0};
     int v2, i, w = 0, h = 0, waited = 0, mode, src;
@@ -1159,12 +1211,14 @@ static void *view_thread(void *arg)
     dc.mem_sync = (mem_sync_fn)hal_sym("duss_hal_mem_sync");
     dc.push = (push_frame_fn)hal_sym("duss_hal_display_push_frame");
     dc.wait_sync = (wait_sync_fn)hal_sym("duss_hal_display_wait_sync_signal");
-    dc.use_vsync = (access(VSYNC_PATH, F_OK) == 0);
+    dc.use_vsync = access(VSYNC_PATH, F_OK) == 0;
+    register_cycle_fn register_cycle = (register_cycle_fn)hal_sym("duss_hal_display_register_frame_cycle_callback");
+    int want_cycles = access(CYCLE_PATH, F_OK) == 0;
     snprintf(dc.osd_text, sizeof(dc.osd_text), "ANALOG VRX");
 
     __system_property_get("ro.product.device", dev);
     v2 = strcmp(dev, "pigeon_wm170_gls") == 0;
-    logf_("analog_view: start v2=%d vsync=%d", v2, dc.use_vsync);
+    logf_("analog_view: start v2=%d cycle_requested=%d", v2, want_cycles);
     if (!set_blending || !mem_map || !dc.mem_sync || !dc.push) {
         logf_("analog_view: missing HAL symbols");
         return NULL;
@@ -1249,8 +1303,23 @@ static void *view_thread(void *arg)
                 g_analog_active = 0;
                 continue;
             }
+            dc.track_returns = 0;
+            if (want_cycles) {
+                cycle_begin(&cycles);
+                int rc = register_cycle && dc.plane >= 0 && dc.plane <= 8 ?
+                    register_cycle(dc.disp, dc.plane, frame_returned, &cycles) : -1;
+                dc.track_returns = rc == 0;
+                logf_("analog_view: register cycle plane=%d rc=%d", dc.plane, rc);
+                if (rc && cycle_stats(&cycles).pending) {
+                    if (release_plane)
+                        release_plane(dc.disp, dc.plane);
+                    g_analog_active = 0;
+                    continue;
+                }
+            }
             pb.is_enable = 1;
             set_blending(dc.disp, dc.plane, &pb);
+            dc.pushes = (push_stats_t){0};
             dc.ch_mtime = 0;
             poll_channel_file(&dc);
             if (src == SRC_VRING)
@@ -1259,6 +1328,10 @@ static void *view_thread(void *arg)
                 mailbox_loop((const uint8_t *)src_map, &dc);
             else if (src == SRC_SNAP)
                 snap_loop(&dc);
+            if (dc.track_returns)
+                log_cycles();
+            logf_("analog_view: HAL accepted=%u push_errors=%u",
+                  push_accepted(&dc.pushes), push_failed(&dc.pushes));
             pb.is_enable = 0;
             set_blending(dc.disp, dc.plane, &pb);
             if (release_plane)
