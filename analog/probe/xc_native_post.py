@@ -103,11 +103,12 @@ def graph():
     return ops
 
 
-def allocate():
+def allocate(cache=False):
     ops = graph()
     uses = Counter(i for s in ops for i in s.inputs)
     regs = {}
     control = None
+    literals = {}
     for s in ops:
         src = tuple(regs[i] for i in s.inputs)
         if s.op == "write":
@@ -118,6 +119,14 @@ def allocate():
             if not free:
                 raise ValueError(f"register pressure at {s}")
             dst = free[0]
+            if cache:
+                # Reserve idle constant registers until pressure requires reuse.
+                hit = [r for r in free if s.op == "literal" and literals.get(r) == s.value]
+                vacant = [r for r in free if r not in literals]
+                dst = (hit or vacant or free)[0]
+                literals.pop(dst, None)
+                if s.op == "literal":
+                    literals[dst] = s.value
             regs[s.outputs[0]] = dst
             if s.op == "permute":
                 cfg = lower(list(s.value))[0]
@@ -136,11 +145,11 @@ def allocate():
         raise ValueError(regs)
 
 
-def schedule():
+def schedule(cache=False):
     # Keep a selector in vi8 across consecutive permutations. Stores also
     # use vi8, so invalidate the cached value on every register write.
     known = {}
-    for step in allocate():
+    for step in allocate(cache):
         if step.op == "literal" and known.get(step.outputs[0]) == step.value:
             continue
         for reg in step.outputs:
@@ -170,8 +179,8 @@ def packet(s, stride=32):
     return encoded(s)
 
 
-def assemble():
-    seq = list(schedule())
+def assemble(cache=False):
+    seq = list(schedule(cache))
     pool = {}
     offsets = [pool.setdefault(s.value, 32*len(pool)) for s in seq if s.op == "literal"]
     strides = iter(b-a for a, b in zip(offsets, offsets[1:]+[0]))
@@ -180,9 +189,9 @@ def assemble():
     return packets + [(bytes.fromhex("3c1f"), "SQ.ret")], table
 
 
-def instructions(data, table):
+def instructions(data, table, cache=False):
     """Decode packet operands into a small host interpreter table."""
-    packets, expected = assemble()
+    packets, expected = assemble(cache)
     if data != b"".join(raw for raw, _ in packets) or table != expected:
         raise ValueError("unexpected postprocessing image")
     offsets = [0]*8
@@ -223,9 +232,9 @@ def instructions(data, table):
         raise ValueError(offsets)
 
 
-def host_header(data, table):
+def host_header(data, table, cache=False):
     template = Path(__file__).with_suffix(".c.in").read_text()
-    rows = ",\n".join(f"    {{XC_{op}, {d}, {a}, {b}}}" for op, d, a, b in instructions(data, table))
+    rows = ",\n".join(f"    {{XC_{op}, {d}, {a}, {b}}}" for op, d, a, b in instructions(data, table, cache))
     pool = ",\n".join("    {" + ", ".join(f"0x{x:08x}U" for x in row) + "}"
                        for row in struct.iter_unpack("<8I", table))
     return template.replace("@OPS@", rows).replace("@POOL@", pool)

@@ -118,6 +118,31 @@ $(XC_PIPE): $(XC_GEN) kmod/analog_neon.h
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
 
+XC_JOIN_GEN = probe/xc_native_join.py probe/xc_native_call.py probe/xc_native_loop.py \
+              probe/xc_native_io.py probe/xc_native_group.py probe/xc_native_phase.py \
+              probe/xc_native_post.py probe/xc_native_post.c.in $(XC_GEN) kmod/analog_neon.h
+XC_JOIN_CC = $(XC_CC) -DXC_NATIVE_POST_REPLAY
+
+.PRECIOUS: build/xc-join-%/joined.c
+build/xc-join-%/joined.c: $(XC_JOIN_GEN)
+	python3 -B $< $(@D) $(if $(filter packed,$*),--packed)
+
+build/test_xc_join_%: build/xc-join-%/joined.c test/test_xc4500.c $(KSIM_DEP)
+	$(XC_JOIN_CC) -DTEST_XC_PACKED -o $@ $< test/test_xc4500.c kmod/analog_neon.c
+
+build/xc_join_capture_%: build/xc-join-%/joined.c test/xc_capture.c $(KSIM_DEP)
+	$(XC_JOIN_CC) -o $@ $< test/xc_capture.c kmod/analog_neon.c -lm
+
+build/xc_join_video: build/xc-join-plain/joined.c $(KSIM_DEP) hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
+	$(XC_JOIN_CC) $(XC_REPLACE) -DTEST_DSP_FM -o $@ $< $(filter-out kmod/analog_neon.c,$(KSIM_SRC)) hal/dsp_fm.c -lm
+
+.PHONY: xc-native-join-test
+xc-native-join-test: build/test_xc_join_plain build/test_xc_join_packed build/xc_join_video
+	python3 -B probe/test_xc_native_join.py
+	./build/test_xc_join_plain
+	./build/test_xc_join_packed
+	./build/xc_join_video
+
 XC_POST = build/xc-post/xc_post_replay.h
 XC_POST_CC = $(XC_CC) -Ibuild/xc-post -DXC_NATIVE_POST_REPLAY
 
@@ -329,6 +354,7 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
 	python3 -B probe/test_xc_native_phase.py
+	python3 -B probe/test_xc_native_join.py
 	python3 -B probe/test_xc_native_post.py
 	python3 -B probe/test_xc_native_call.py
 	python3 -B probe/test_xc_native_loop.py
