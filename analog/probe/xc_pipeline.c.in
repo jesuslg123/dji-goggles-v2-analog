@@ -48,6 +48,7 @@ static inline void xc_group(uint32_t r[12][8], const uint32_t *iq, uint32_t mag[
 
 #endif
 
+#ifndef XC_NATIVE_POST_REPLAY
 static inline int16_t xc_clean(int32_t prev, int32_t center, int32_t next)
 {
     /* A median of three is the center clipped to the two neighbors. */
@@ -56,6 +57,8 @@ static inline int16_t xc_clean(int32_t prev, int32_t center, int32_t next)
     if (lo - center > 6500) return (int16_t)lo;
     return (int16_t)center;
 }
+
+#endif
 
 static void xc_reset(struct fm_neon_state *st, const uint32_t *iq, int reset)
 {
@@ -69,6 +72,7 @@ static void xc_reset(struct fm_neon_state *st, const uint32_t *iq, int reset)
     }
 }
 
+#ifndef XC_NATIVE_POST_REPLAY
 static void xc_reduce8(struct fm_neon_state *st, const uint32_t *angle,
                        const uint32_t *mag, int16_t *buffer, uint32_t *env)
 {
@@ -100,6 +104,8 @@ static void xc_complete(struct fm_neon_state *st, int16_t *buffer, uint32_t env,
     }
 }
 
+#endif
+
 #if defined(XC_BUFFERED_GROUPS) || defined(XC_POST_ONLY)
 /* One chunk. Pass a prior state or set reset on the first input after a gap.
  * Each vector has eight 32-bit lanes. The caller owns all scratch storage. */
@@ -114,11 +120,18 @@ void xc_prepare(struct fm_neon_state *st, const uint32_t *iq, int reset,
     }
 }
 
+#ifdef XC_NATIVE_POST_REPLAY
+#include "xc_post_replay.h"
+#endif
+
 /* Pairs of angle and magnitude vectors in stream order, then two saved
  * history vectors in a separate array. Either output pointer may be NULL. */
 void xc_finish(struct fm_neon_state *st, const uint32_t intermediate[128],
                const uint32_t history[16], int16_t *q14, int8_t *packed)
 {
+#ifdef XC_NATIVE_POST_REPLAY
+    xc_post_replay(st, intermediate, q14, packed);
+#else
     int16_t buffer[64];
     uint32_t env = 0;
     for (unsigned j = 0; j < 64; j += 8) {
@@ -126,6 +139,7 @@ void xc_finish(struct fm_neon_state *st, const uint32_t intermediate[128],
         xc_reduce8(st, angle, angle+8, buffer+j, &env);
     }
     xc_complete(st, buffer, env, q14, packed);
+#endif
     st->prev_zf = history[@LAST@];
     st->px = (int32_t)history[14];
     st->py = (int32_t)history[15];

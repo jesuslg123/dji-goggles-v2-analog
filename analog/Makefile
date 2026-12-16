@@ -118,6 +118,31 @@ $(XC_PIPE): $(XC_GEN) kmod/analog_neon.h
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
 
+XC_POST = build/xc-post/xc_post_replay.h
+XC_POST_CC = $(XC_CC) -Ibuild/xc-post -DXC_NATIVE_POST_REPLAY
+
+$(XC_POST): probe/xc_native_post.py probe/xc_native_post.c.in probe/xc_native_group.py probe/xc_native_phase.py $(XC_GEN)
+	python3 -B $< $(@D)
+
+build/test_xc_vector_post: build/xc-call-packed/leaf.c $(XC_POST) test/test_xc4500.c $(KSIM_DEP)
+	$(XC_POST_CC) -DTEST_XC_PACKED -o $@ $< test/test_xc4500.c kmod/analog_neon.c
+
+build/xc_post_capture: build/xc-call-packed/leaf.c $(XC_POST) test/xc_capture.c $(KSIM_DEP)
+	$(XC_POST_CC) -o $@ $< test/xc_capture.c kmod/analog_neon.c -lm
+
+build/xc_post_video: build/xc-call-packed/leaf.c $(XC_POST) $(KSIM_DEP) hal/dsp_fm.c hal/dsp_fm.h include/video_ring.h
+	$(XC_POST_CC) $(XC_REPLACE) -DTEST_DSP_FM -o $@ $< $(filter-out kmod/analog_neon.c,$(KSIM_SRC)) hal/dsp_fm.c -lm
+
+build/test_xc_vector_edges: build/xc-call-packed/leaf.c $(XC_POST) test/test_xc_post.c $(KSIM_DEP)
+	$(XC_POST_CC) -o $@ $< test/test_xc_post.c
+
+.PHONY: xc-native-post-test
+xc-native-post-test: build/test_xc_vector_edges build/test_xc_vector_post build/xc_post_video
+	python3 -B probe/test_xc_native_post.py
+	./build/test_xc_vector_edges
+	./build/test_xc_vector_post
+	./build/xc_post_video
+
 build/xc-call-%/leaf.c: probe/xc_native_call.py probe/xc_native_loop.py probe/xc_native_io.py probe/xc_native_group.py probe/xc_native_phase.py $(XC_GEN) kmod/analog_neon.h
 	python3 -B $< $(@D) $(if $(filter plain,$*),--plain)
 
@@ -304,6 +329,7 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
 	python3 -B probe/test_xc_native_phase.py
+	python3 -B probe/test_xc_native_post.py
 	python3 -B probe/test_xc_native_call.py
 	python3 -B probe/test_xc_native_loop.py
 	python3 -B probe/test_xc_native_io.py
