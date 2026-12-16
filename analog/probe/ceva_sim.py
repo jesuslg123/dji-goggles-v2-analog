@@ -48,12 +48,12 @@ QUIT
         return result[1:], (work / "decode.txt").read_text()
 
 
-def probe(root, cpu, pc):
+def probe(root, cpu, pc, base=0x100):
     result, listing = simulate(root, cpu, f"""Register.Set A0 0x11
 Register.Set A1 0x22
 Register.Set PC 0x{pc:x}
-Data.Set P:0x100 %Byte 0x10 0x10 0x3c 0xa0 0x3c 0xa0 0x3c 0xa0
-WinPrint.Data.List P:0x100--0x106
+Data.Set P:0x{base:x} %Byte 0x10 0x10 0x3c 0xa0 0x3c 0xa0 0x3c 0xa0
+WinPrint.Data.List P:0x{base:x}--0x{base + 6:x}
 REPEAT 3.
 (
  Step.Asm
@@ -63,12 +63,12 @@ WRITE #1 Register(PC) " " Register(A0) " " Register(A1)
 """)
     if len(result) != 1:
         raise RuntimeError(result)
-    mnemonic = "add" if pc == 0x100 else "nop"
+    mnemonic = "add" if pc == base else "nop"
     line = next(s for s in listing.splitlines() if f"P:{pc:08X}" in s)
     if mnemonic not in line.lower():
         raise RuntimeError(line)
     actual = tuple(int(x, 16) for x in result[0].split())
-    expected = (pc + 6, 0x33 if pc == 0x100 else 0x11, 0x22)
+    expected = (pc + 6, 0x33 if pc == base else 0x11, 0x22)
     print(cpu, line.strip(), "=> PC A0 A1", result[0],
           "PASS" if actual == expected else "UNCONFIRMED", flush=True)
     return actual == expected
@@ -114,12 +114,19 @@ WRITE #1 Register(PC) " " Register(A4) " " Register(A5)""")
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system", type=Path, help="TRACE32 files directory on macOS")
-    parser.add_argument("--dot", action="store_true", help="test signed IQ dot products on X1643")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--address-control", action="store_true",
+                      help="compare two synthetic SIM program addresses on X1643 and XC4500")
+    mode.add_argument("--dot", action="store_true", help="test signed IQ dot products on X1643")
     args = parser.parse_args()
     root = args.system.resolve(strict=True)
     if args.dot:
         dot_test(root)
         raise SystemExit(0)
-    results = [probe(root, cpu, pc) for cpu in ("CEVA-X1622", "CEVA-X1643", "CEVA-XC4500")
-               for pc in (0x100, 0x102)]
+    if args.address_control:
+        results = [probe(root, cpu, base, base) for cpu in ("CEVA-X1643", "CEVA-XC4500")
+                   for base in (0x100, 0x10000100)]
+    else:
+        results = [probe(root, cpu, pc) for cpu in ("CEVA-X1622", "CEVA-X1643", "CEVA-XC4500")
+                   for pc in (0x100, 0x102)]
     raise SystemExit(0 if all(results) else 1)
