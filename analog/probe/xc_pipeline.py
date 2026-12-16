@@ -29,7 +29,7 @@ def bridge():
     yield Step("vadd32", (3, 0), (1,))
 
 
-def program(layout):
+def frontend(layout):
     """Yield physical register operations, including input and magnitude transfers."""
     for half in range(2):
         yield Step("input", (), (1, 2), 16*half)
@@ -37,6 +37,10 @@ def program(layout):
         if not half:
             yield Step("vadd32", (1, 0), (5,))
     yield from bridge()
+
+
+def program(layout):
+    yield from frontend(layout)
     phase, result = allocate_phase()
     saved = False
     for step in phase:
@@ -131,11 +135,20 @@ def emit_group(layout, seq):
     return constants, "\n".join(body), times.index(7)
 
 
-def generate(layout):
-    constants, body, last = emit_group(layout, list(program(layout)))
+def generate(layout, native_replay=False):
+    seq = frontend(layout) if native_replay else program(layout)
+    constants, body, last = emit_group(layout, list(seq))
+    if native_replay:
+        body += """
+    int32_t x[8], y[8], angles[8];
+    LANES { x[k] = (int32_t)r[1][k]; y[k] = (int32_t)r[2][k]; }
+    xc_angle8(x, y, angles, mag);
+    LANES r[1][k] = (uint32_t)angles[k];"""
     header = (ROOT / "kmod/analog_neon.h").read_text()
     state = re.search(r"struct fm_neon_state \{.*?\n\};", header, re.S).group()
     template = (ROOT / "probe/xc_pipeline.c.in").read_text()
+    if native_replay:
+        template = template.replace("@STATE@", '#include "xc_angle.h"\n@STATE@')
     return (template.replace("@STATE@", state).replace("@POOL@", constants)
             .replace("@BODY@", body).replace("@LAST@", str(last)))
 
@@ -145,6 +158,8 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--synthetic", action="store_true")
     source.add_argument("--worksheet", type=Path)
+    parser.add_argument("--native-replay", action="store_true",
+                        help="use the host header decoded from phase.packets")
     parser.add_argument("--verify", type=Path, help="check the logical packets in TRACE32 SIM")
     args = parser.parse_args()
     layout = NAMES
@@ -156,10 +171,12 @@ if __name__ == "__main__":
         if len(matches) != 1 or matches[0][:3] != ("wrap32", 1, False):
             parser.error("incompatible Watch /4 product layout")
         layout = matches[0][3]
+    if args.verify and args.native_replay:
+        parser.error("verify the native fragment with xc_native_phase.py")
     if args.verify:
         seq = list(program(layout))
         packets = [encoded(s) for s in seq if encoded(s) is not None]
         verify_packets(args.verify.resolve(strict=True), packets)
         print(f"{len(packets)} decoded, {len(seq)-len(packets)} C data transfers")
     else:
-        sys.stdout.write(generate(layout))
+        sys.stdout.write(generate(layout, args.native_replay))

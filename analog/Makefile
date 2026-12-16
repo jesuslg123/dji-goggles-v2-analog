@@ -79,6 +79,22 @@ build/xc-shuffle/xc4500_iq.h: probe/xc_shuffle.py probe/xc_schedule.py probe/xc_
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
 
+build/xc-native/phase.packets: probe/xc_native_phase.py probe/xc_phase.py probe/xc_schedule.py probe/xc_filter_ops.py probe/xc_products.py
+	@mkdir -p $(@D)
+	python3 -B $< $@
+
+build/xc-native/xc_angle.h: build/xc-native/phase.packets
+	python3 -B probe/xc_native_phase.py $< --replay $@
+
+build/test_xc_native_phase: test/test_xc_angle.c build/xc-native/xc_angle.h
+	$(CC) $(CPPFLAGS) -Ibuild/xc-native $(CFLAGS) -o $@ $<
+
+.PHONY: xc-native-phase-test
+xc-native-phase-test: build/test_xc_native_phase build/test_xc_native_pipeline
+	python3 -B probe/test_xc_native_phase.py
+	./build/test_xc_native_phase
+	./build/test_xc_native_pipeline
+
 build/xc-phase/xc_angle.h: probe/xc_phase.py probe/xc_schedule.py probe/xc_filter_ops.py probe/xc_products.py
 	@mkdir -p $(@D)
 	python3 -B $< > $@.tmp && mv $@.tmp $@
@@ -101,6 +117,15 @@ XC_REPLACE = -Dxc_demod=fm_neon_demod
 $(XC_PIPE): $(XC_GEN) kmod/analog_neon.h
 	@mkdir -p $(@D)
 	python3 -B $< --synthetic > $@.tmp && mv $@.tmp $@
+
+build/xc-native/watch4.c: $(XC_GEN) kmod/analog_neon.h build/xc-native/xc_angle.h
+	python3 -B $< --synthetic --native-replay > $@.tmp && mv $@.tmp $@
+
+build/xc_native_capture: build/xc-native/watch4.c test/xc_capture.c $(KSIM_DEP)
+	$(XC_CC) -o $@ $< test/xc_capture.c kmod/analog_neon.c -lm
+
+build/test_xc_native_pipeline: build/xc-native/watch4.c test/test_xc4500.c $(KSIM_DEP)
+	$(XC_CC) -DTEST_XC_PACKED -o $@ $< test/test_xc4500.c kmod/analog_neon.c
 
 build/xc_capture: $(XC_PIPE) test/xc_capture.c $(KSIM_DEP)
 	$(XC_CC) -o $@ $< test/xc_capture.c kmod/analog_neon.c -lm
@@ -192,6 +217,7 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 
 probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
+	python3 -B probe/test_xc_native_phase.py
 	python3 -B probe/test_xc_products.py
 	python3 -B probe/test_xc_observe.py
 	python3 -B probe/test_xc_fir.py

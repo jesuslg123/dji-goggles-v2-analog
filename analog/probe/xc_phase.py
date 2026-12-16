@@ -114,9 +114,12 @@ def encode_phase(s):
     return packet(s.op, a, b, d)
 
 
-def replay(ratio_only):
+def replay(ratio_only, native=None):
     """Replay the quotient test in four lanes and the integrated angle in eight."""
-    seq, result = allocate_phase(ratio_only)
+    if native is None:
+        seq, result = allocate_phase(ratio_only)
+    else:
+        seq, result, mag = native
     if ratio_only:
         out = ["static inline xc_s4 xc_ratio4(xc_s4 x, xc_u4 y)", "{",
                "    typedef xc_u4 vu;", "    typedef xc_s4 vs;",
@@ -129,15 +132,17 @@ def replay(ratio_only):
                "    vu r[12];",
                "    __builtin_memcpy(&r[1], fx, sizeof(vu));",
                "    __builtin_memcpy(&r[2], fy, sizeof(vu));"]
+    if native is not None:
+        out.append("    r[0] = (vu){0} + 1U;")
     magnitude_stored = False
     control = None
     for s in seq:
-        if s.op == "constant":
+        if native is None and s.op == "constant":
             out.append(f"    r[{s.outputs[0]}] = (vu){{0}} + {s.value}U;")
             continue
-        raw, mnemonic = encode_phase(s)
+        raw, mnemonic = encode_phase(s) if native is None else s
         word = int.from_bytes(raw[:4], "big")
-        if s.op == "vmovi":
+        if len(raw) == 4:
             control = ((word & 63) ^ 32) - 32
             continue
         if word >> 18 == 0xee04 >> 2:
@@ -155,19 +160,22 @@ def replay(ratio_only):
                 expr = f"r[{a}] {op} r[{b}]"
         out.append(f"    r[{d}] = {expr}; /* {mnemonic} */")
         # First sum is the unscaled L1 magnitude. Save before normalization.
-        if not ratio_only and not magnitude_stored and s.op == "vadd32":
+        if native is None and not ratio_only and not magnitude_stored and s.op == "vadd32":
             out.append(f"    __builtin_memcpy(magnitudes, &r[{d}], sizeof(vu));")
             magnitude_stored = True
     if ratio_only:
         out.append(f"    return (vs)r[{result}];")
     else:
-        assert magnitude_stored
+        if native is not None:
+            out.append(f"    __builtin_memcpy(magnitudes, &r[{mag}], sizeof(vu));")
+        else:
+            assert magnitude_stored
         out.append(f"    __builtin_memcpy(angles, &r[{result}], sizeof(vu));")
     out.append("}")
     return "\n".join(out)
 
 
-def generate():
+def generate(native=None):
     return """/* SPDX-License-Identifier: GPL-2.0-only */
 /* Generated host replay only. Assume wrapping 32-bit arithmetic,
  * signed low-half products, immediate constants and no pipeline stalls. */
@@ -176,7 +184,7 @@ def generate():
 #include <stdint.h>
 typedef uint32_t xc_u4 __attribute__((vector_size(16)));
 typedef int32_t xc_s4 __attribute__((vector_size(16)));
-""" + replay(True) + "\n" + replay(False) + """
+""" + replay(True) + "\n" + replay(False, native) + """
 #define XC_ANGLE_LANES 8U
 #define xc_angle_batch xc_angle8
 #endif"""
