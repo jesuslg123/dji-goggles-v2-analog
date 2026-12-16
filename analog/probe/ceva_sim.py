@@ -80,6 +80,8 @@ def vector_steps(root):
     cases = (
         ("bff40034", "vb.vmovi #0xfffffff4,vc0"),
         ("d6ad0b1838e0", "va.vmpyxp{8op,conj} vi10[0],vi11[0],vi8[0]"),
+        ("d6a50b183860", "va.vmpyx{8op,conj} vi10[0],vi11[0],vi8[0],vi0[0]"),
+        ("d6950b0838e8", "va.vmacx{8op,conj} vi10[0],vi11[0],vo0[0],vo2[0]"),
         ("1010", "s.add"),
     )
     advanced = []
