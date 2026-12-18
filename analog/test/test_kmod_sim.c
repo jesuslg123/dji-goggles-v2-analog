@@ -603,8 +603,10 @@ static void init_stimulus(void)
 }
 #endif
 
-static int motion(int ms)
+static int motion(int ms, int profile)
 {
+    double decode_us = 0;
+    int decode_late = 0;
     double fm_us = 0, cvbs_us = 0;
     int late = 0;
 #ifdef XC_FAST_STIMULUS
@@ -662,9 +664,16 @@ static int motion(int ms)
         if (dsp_fm_process(&fm_worker, g_ring[0], 0))
             return 1;
         double split = now_us();
-        while ((n = vring_consumer_pull_i16(&reader, block, 4096)) != 0)
+        double slot_decode = 0;
+        while ((n = vring_consumer_pull_i16(&reader, block, 4096)) != 0) {
+            double before = profile ? now_us() : 0;
             cvbs_decoder_process(&g_dec, block, (int)n);
+            if (profile)
+                slot_decode += now_us() - before;
+        }
         double end = now_us();
+        decode_us += slot_decode;
+        decode_late += slot_decode > 1000.0;
         fm_us += split - start;
         cvbs_us += end - split;
         late += end - start > 1000.0;
@@ -683,6 +692,9 @@ static int motion(int ms)
     }
     printf("Mean us/slot: FM+publish %.2f, read+CVBS %.2f, total %.2f, >1ms %d/%d\n",
            fm_us/ms, cvbs_us/ms, (fm_us+cvbs_us)/ms, late, ms);
+    if (profile)
+        printf("Profile us/slot: ring+loop %.2f, CVBS %.2f, CVBS >1ms %d/%d\n",
+               (cvbs_us - decode_us)/ms, decode_us/ms, decode_late, ms);
     printf("NTSC %d ms, %d fields, %d luma changes, %d color checks, %u overruns\n",
            ms, g_cap.count, changes, colored, reader.overruns);
     return !g_dec.locked || changes != ms / 100 - 1 || colored != ms / 100 || reader.overruns;
@@ -693,9 +705,11 @@ int main(int argc, char **argv)
 {
 #ifdef TEST_DSP_FM
     if (argc == 2 && !strcmp(argv[1], "--motion"))
-        return motion(6000);
+        return motion(6000, 0);
+    if (argc == 2 && !strcmp(argv[1], "--motion-profile"))
+        return motion(6000, 1);
     if (argc == 1)
-        CHECK(motion(300) == 0, "changing NTSC luma and active chroma through FM ring");
+        CHECK(motion(300, 0) == 0, "changing NTSC luma and active chroma through FM ring");
 #endif
     if (argc == 2 && !strcmp(argv[1], "--bench"))
         return benchmark(1) || benchmark(0);

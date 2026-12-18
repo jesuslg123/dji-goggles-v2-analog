@@ -1,5 +1,9 @@
 # Real IQ captures
 
+The table is a record of earlier measurements. Capture your own samples to
+replay these experiments. The current source tree includes the summary and
+checksums for reference.
+
 | File | Source | Conditions |
 |---|---|---|
 | `link_s0_fad76780.bin` | Same dump and range, 2026‑11‑29 16:40, **linked** to the Vista (`sync 1`, `DlFreq 2549` = 5735 MHz, `DlBw 4`, MCS 22, SINR 11). | **Not time-domain IQ** (see `../README.md`): flat spectrum, nearly constant envelope, bursts every ~4796 samples. Kept as a reference. |
@@ -29,7 +33,7 @@ iq = [complex(v[2 * k], v[2 * k + 1]) for k in range(len(v) // 2)]
 
 | Directory / file | What it is |
 |---|---|
-| `p0.tar.xz.part-aa`, `p0.tar.xz.part-ab` (27.0 + 23.8 MB), **in the GitHub release `v0.1.0`, not in git**; download them into this folder | P0, 2026‑12‑02: 1500 files (176 MiB) from 300 dumps of `FFFC0000`, `F8000000` and `FAD40000` every ~3.15 s with VTX and Vista off (`iqloop.sh 300 2`), xz-compressed. Extract with `cat p0.tar.xz.part-* \| tar -xJ` from this folder: it creates `p0/`, which git ignores |
+| `p0` | Historical baseline of 300 captures taken with the VTX and Vista off. The checked-in inventory and summary describe these measurements. |
 | [`p0.sha256`](p0.sha256) | SHA‑256 of the 1500 extracted files (`cd p0 && shasum -a 256 -c ../p0.sha256`). The compress → split → extract cycle was checked file by file |
 | [`p0_summary.txt`](p0_summary.txt) | Output of `benchsum.py p0 --ref-dir p0`: one line per dump and the noise reference per frequency |
-| [`p0b/`](p0b/) | P0b, 2026‑12‑02: 4473 samples of 8 KB from `F8000000` (RF ring) over 180 s (`hoploop.sh 180`): `times.txt`, `slices.bin.gz` (1 MB) and `hopsum.txt` with the summary. `python3 hopsum.py captures/p0b` |
+| [`p0b/`](p0b/) | P0b, 2026‑12‑02: 4473 samples of 8 KB from `F8000000` (RF ring) over 180 s (`hoploop.sh 180`): `times.txt` and `hopsum.txt` retain the timings and summary. The replay tool accepts a locally supplied `slices.bin.gz`. |

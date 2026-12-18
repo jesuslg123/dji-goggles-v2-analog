@@ -27,6 +27,6 @@ fi
 
 echo "Installed analog-vrx into /opt/etc/preload.d/dji_gls_wm150/."
 echo "Optional config before reboot:"
-echo "  echo snap > /blackbox/analog_view.mailbox       # or vring:0B6DA000"
+echo "  echo snap > /blackbox/analog_view.mailbox       # or vring:0B6E0000"
 echo "  echo R1   > /blackbox/analog_view.ch"
 echo "Reboot the goggles so wtfos-modloader loads libanalog_view.so cleanly."

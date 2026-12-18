@@ -34,9 +34,9 @@ to need otherwise; stop and ask the human instead.
   `kmod/fm_slot.h` and `kmod/analog_neon.c` against a simulated radio: keep
   per-slot producer logic in `fm_slot.h` so the bench exercises it.
   `make iq-ring-test` is timing-sensitive (real-rate writer thread): run it alone on an idle machine.
-- Kernel module: `sh analog/kmod/build.sh` (`FM_DECIM=3` or `4`; other values
-  hit `#error`). The script fails if VFP/NEON code leaks outside
-  `analog_neon.c`: keep all NEON there, entered only through `fm_neon_demod()`.
+- Kernel module: `sh analog/kmod/build.sh` (Watch /3 or /4; Scan /4 or /6 for
+  build and offline comparison). Live tuning uses watch mode with `SILENT_IND=1`.
+  The script fails if VFP/NEON code leaks outside `analog_neon.c`: keep all NEON there, entered only through `fm_neon_demod()`.
 - Viewer and tools: `sh analog/view/build.sh` (needs the Android NDK; set `NDK`).
 
 ## Constraints you cannot see from the code

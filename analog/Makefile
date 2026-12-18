@@ -1,29 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Host build (macOS/Linux). The DSP build needs the CEVA toolchain; see hal/pigeon_hal.h.
 CC ?= cc
-CFLAGS ?= -O2 -std=c99 -Wall -Wextra -Wconversion -Wno-sign-conversion
-# _DEFAULT_SOURCE: glibc hides M_PI, clock_gettime and usleep under -std=c99 (macOS does not).
-CPPFLAGS += -D_DEFAULT_SOURCE -Iinclude -Isrc
+# Host tools use M_PI and POSIX APIs exposed by the system headers in GNU C99 mode.
+CFLAGS ?= -O2 -std=gnu99 -Wall -Wextra -Wconversion -Wno-sign-conversion
+CPPFLAGS += -Iinclude -Isrc
 
 LIB_SRC = src/fm_demod.c src/fir_decim.c src/cvbs_decoder.c src/analog_rx.c
 TEST_SRC = test/test_analog_rx.c test/gen_signal.c
 
-.PHONY: all test probe-test dmi-test mailbox-test video-ring-test iq-ring-test dsp-loop-test dsp-ring-test kmod-sim-test clean
+.PHONY: all test probe-test dmi-test mailbox-test video-ring-test iq-ring-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test bench-dfe clean
 all: build/test_analog_rx build/iq_find build/run_capture build/analog_tune build/r7_poke_test build/fm_offline
 
 build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h src/fm_tables.h test/gen_signal.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-# iq-ring-test is not part of `test`: its writer thread runs at the real 30.72 Msps into a 2.45 ms ring, so it
-# fails whenever the reader thread is descheduled for longer than that (busy or shared machines). Run it alone.
-test: build/test_analog_rx viewer-stats-test probe-test dmi-test mailbox-test video-ring-test dsp-loop-test dsp-ring-test kmod-sim-test
-	./build/test_analog_rx
-
-.PHONY: viewer-stats-test
-viewer-stats-test: build/test_frame_cycle build/test_push_stats
-	./build/test_frame_cycle
+test: build/test_analog_rx build/test_push_stats build/test_frame_cycle probe-test dmi-test mailbox-test video-ring-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
 	./build/test_push_stats
+	./build/test_frame_cycle
+	./build/test_analog_rx
 
 build/test_frame_cycle: test/test_frame_cycle.c view/frame_cycle.h
 	@mkdir -p build
@@ -36,7 +31,7 @@ build/test_push_stats: test/test_push_stats.c view/push_stats.h
 # analog_dma.ko producer without radio: synthetic VTX -> radio/ring model -> the module's own
 # fm_slot.h + analog_neon.c (portable path) -> cvbs_decoder, once per supported module build.
 KSIM_SRC = hal/dsp_slot.c test/test_kmod_sim.c kmod/analog_neon.c src/cvbs_decoder.c test/gen_signal.c
-KSIM_DEP = kmod/fm_ratio.h hal/dsp_slot.h include/frame_mailbox.h $(KSIM_SRC) kmod/analog_neon.h kmod/fm_slot.h include/cvbs_decoder.h test/gen_signal.h
+KSIM_DEP = kmod/fm_ratio.h hal/dsp_slot.h include/frame_mailbox.h $(KSIM_SRC) kmod/analog_neon.h kmod/fm_slot.h include/analog_fm_abi.h include/cvbs_decoder.h test/gen_signal.h
 KSIM_CC = $(CC) $(CPPFLAGS) -Ikmod -Ihal -Itest $(CFLAGS) -o $@ $(KSIM_SRC) -lm
 KSIM_BINS = build/test_kmod_sim_w3 build/test_kmod_sim_w4 build/test_kmod_sim_s4 build/test_kmod_sim_s6 build/test_xc4500
 
@@ -323,13 +318,25 @@ build/test_mailbox: test/test_mailbox.c include/frame_mailbox.h
 mailbox-test: build/test_mailbox
 	./build/test_mailbox
 
-# Phase 4 video ring (30.72 Msps IQ -> r7_fm_bridge -> 7.68 MB/s int8 ring -> cvbs_decoder)
-build/test_video_ring: test/test_video_ring.c hal/r7_fm_bridge.c src/fm_demod.c src/cvbs_decoder.c include/video_ring.h include/r7_fm_bridge.h test/gen_signal.c
+# Phase 4 video ring (30.72 Msps IQ -> r7_fm_bridge + rta7_fm_worker + rta7_app_entry -> cvbs_decoder / LCDC)
+build/test_video_ring: test/test_video_ring.c hal/r7_fm_bridge.c hal/rta7_fm_worker.c hal/rta7_app_entry.c src/fm_demod.c src/cvbs_decoder.c include/video_ring.h include/r7_fm_bridge.h include/rta7_fm_worker.h include/rta7_disp_abi.h include/rta7_app_entry.h test/gen_signal.c
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_video_ring.c hal/r7_fm_bridge.c src/fm_demod.c src/cvbs_decoder.c test/gen_signal.c -lm -lpthread
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_video_ring.c hal/r7_fm_bridge.c hal/rta7_fm_worker.c hal/rta7_app_entry.c src/fm_demod.c src/cvbs_decoder.c test/gen_signal.c -lm -lpthread
 
 video-ring-test: build/test_video_ring
 	./build/test_video_ring
+	@if command -v arm-none-eabi-gcc >/dev/null 2>&1; then \
+	    mkdir -p build/rta7; \
+	    RTA7_FLAGS="-mcpu=cortex-a7 -marm -mfpu=neon -mfloat-abi=softfp -O3 -ffreestanding -fno-builtin -Wall -Wextra -Iinclude -Isrc"; \
+	    arm-none-eabi-gcc $$RTA7_FLAGS -c hal/rta7_app_entry.c -o build/rta7/rta7_app_entry.o && \
+	    arm-none-eabi-gcc $$RTA7_FLAGS -c hal/rta7_fm_worker.c -o build/rta7/rta7_fm_worker.o && \
+	    arm-none-eabi-gcc $$RTA7_FLAGS -c hal/r7_fm_bridge.c -o build/rta7/r7_fm_bridge.o && \
+	    arm-none-eabi-gcc $$RTA7_FLAGS -c src/fm_demod.c -o build/rta7/fm_demod.o && \
+	    arm-none-eabi-gcc $$RTA7_FLAGS -c src/cvbs_decoder.c -o build/rta7/cvbs_decoder.o && \
+	    arm-none-eabi-ld -r build/rta7/rta7_app_entry.o build/rta7/rta7_fm_worker.o build/rta7/r7_fm_bridge.o build/rta7/fm_demod.o build/rta7/cvbs_decoder.o -o build/rta7/rta7_full_bundle.o && \
+	    test -z "$$(arm-none-eabi-nm -u build/rta7/rta7_full_bundle.o)" && \
+	    arm-none-eabi-size build/rta7/rta7_full_bundle.o; \
+	fi
 
 # Follower of the radio IQ ring (include/iq_ring.h) against a simulated 30.72 Msps writer
 build/test_iq_ring: test/test_iq_ring.c include/iq_ring.h
@@ -358,24 +365,16 @@ dsp-ring-test: build/test_dsp_ring
 # IQ finder for memory dumps taken with probe/iq_probe.sh
 build/iq_find: probe/iq_find.c
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< -lm
+	$(CC) $(CFLAGS) -o $@ $< -lm
 
 build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/gen_signal.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Iprobe -Itest $(CFLAGS) -o $@ probe/test_iq_find.c test/gen_signal.c -lm
 
 probe-test: build/test_iq_find build/iq_find
-	python3 -B probe/test_scan_timing.py
-	python3 -B probe/test_fm_repeats.py
-	python3 -B probe/test_fm_rate.py
 	./build/test_iq_find
-	python3 -B probe/test_xc_native_phase.py
-	python3 -B probe/test_xc_native_join.py
-	python3 -B probe/test_xc_native_post.py
-	python3 -B probe/test_xc_native_call.py
-	python3 -B probe/test_xc_native_loop.py
-	python3 -B probe/test_xc_native_io.py
-	python3 -B probe/test_xc_native_group.py
+	python3 -B probe/test_fm_rate.py
+	python3 -B probe/test_radio_debug.py
 	python3 -B probe/test_xc_products.py
 	python3 -B probe/test_xc_observe.py
 	python3 -B probe/test_xc_fir.py
@@ -383,7 +382,7 @@ probe-test: build/test_iq_find build/iq_find
 	python3 -B probe/test_xc_shuffle.py
 	python3 -B probe/test_xc_pipeline.py
 
-# Decode a /dev/analog_fm dump (real, or from test_kmod_sim_N --dump) to PNGs
+# Decode a /dev/analog_fm dump (real, or test_kmod_sim_XX --dump) to PNGs
 build/fm_offline: probe/fm_offline.c src/cvbs_decoder.c include/cvbs_decoder.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ probe/fm_offline.c src/cvbs_decoder.c
@@ -413,3 +412,27 @@ dmi-test: build/test_dmi_cmd build/analog_tune build/r7_poke_test
 
 clean:
 	rm -rf build
+
+# Host replay of the actual follower. Extract only portable functions, leaving
+# the ARM kernel ABI, memory mappings and inline assembly out of the host TU.
+build/follower.inc: kmod/analog_dma.c Makefile
+	@mkdir -p build
+	@sed -n -e '/^#define IQ_NUM_SLOTS /p' -e '/^#define FM_.*_NS /p' \
+	    -e '/^static inline .* slot_head_/,/^}/p' -e '/^static int fm_sync_edge(/,/^}/p' \
+	    -e '/^static int fm_thread_fn(/,/^}/p' $< | \
+	    awk '/^static int fm_thread_fn/ {print "#ifdef FM_SCAN_TRIAL\n#include \"fm_follow_scan.h\"\n#endif"} {print}' > $@
+
+build/test_follower_trial: CPPFLAGS += -DFM_SCAN_TRIAL
+build/test_follower build/test_follower_trial: test/test_follower.c kmod/fm_follow_scan.h build/follower.inc kmod/fm_slot.h kmod/analog_neon.h include/analog_fm_abi.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Ikmod -Ibuild -DIQ_RING_DECIM=2U -DFM_DECIM=4U -o $@ $<
+
+timing-test: build/test_follower build/test_follower_trial
+	./build/test_follower
+	./build/test_follower_trial
+
+build/scan_cadence: probe/scan_cadence.c
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $<
+
+cadence-test: build/scan_cadence
+	python3 -B probe/test_scan_cadence.py

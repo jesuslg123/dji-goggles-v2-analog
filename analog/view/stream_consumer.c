@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * stream_consumer.c: Linux-side consumer for the Phase 4 video_ring_t in 0x0B6DA000.
+ * stream_consumer.c: Linux-side consumer for the Phase 4 video_ring_t in 0x0B6E0000.
  *
  * Maps the 7.68 MB/s int8 baseband video ring via /dev/mem, decodes NTSC/PAL fields in
  * low-latency mode (cvbs_decoder), and optionally records raw 8-bit luma frames (Y8,
@@ -49,7 +49,7 @@ static double now_sec(void)
 static void usage(const char *prog)
 {
     fprintf(stderr,
-            "Usage: %s [--seconds N] [--pal|--ntsc] [--record out.y8] [--addr 0x0B6DA000]\n",
+            "Usage: %s [--seconds N] [--pal|--ntsc] [--record out.y8] [--addr 0x0B6E0000]\n",
             prog);
 }
 
@@ -86,8 +86,8 @@ int main(int argc, char **argv)
         }
     }
 
-    if (phys_addr < 0x0B6DA000u || phys_addr > 0x0B7D9000u || (phys_addr & 4095u) != 0) {
-        fprintf(stderr, "error: addr 0x%08X must be 4KB-aligned inside 0x0B6DA000..0x0B7D9000\n",
+    if (phys_addr < VRING_DEFAULT_PHYS_ADDR || phys_addr > VRING_DDR_END - VRING_TOTAL_BYTES || (phys_addr & 4095u) != 0) {
+        fprintf(stderr, "error: addr 0x%08X must be 4KB-aligned inside 0x0B6E0000..0x0B7D9000\n",
                 phys_addr);
         return 2;
     }

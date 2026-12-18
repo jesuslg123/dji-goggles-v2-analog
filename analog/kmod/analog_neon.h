@@ -16,6 +16,7 @@
 
 #include <stdint.h>
 
+#include "analog_fm_abi.h"
 
 #ifndef FM_DECIM
 #define FM_DECIM 3U /* 30.72 / 3 = 10.24 Msps (4 = 7.68 Msps) */
@@ -52,9 +53,6 @@
 #if FM_SLOT_CHUNKS * FM_CHUNK_RAW != IQ_SLOT_SAMPLES || FM_SLOT_CHUNKS * FM_CHUNK_OUT != FM_SLOT_SAMPLES
 #error "slot geometry must be a whole number of chunks"
 #endif
-
-/* Public /dev/analog_fm sample-rate query. */
-#define ANALOG_FM_INFO_OFFSET 0x7FFF0000LL
 
 #define FM_DEAD_ON  1100U
 #define FM_DEAD_OFF 1900U

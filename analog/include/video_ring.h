@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * video_ring.h: Lock-free single-producer / single-consumer ring buffer in shared DDR
- * (0x0B6DA000) for carrying 7.68 Msps int8 demodulated FM baseband video (7.68 MB/s)
- * from the radio subsystem to Linux.
+ * (0x0B6E0000, avoiding the live 12 KB header measured at 0x0B6DA000..0x0B6DD000) for
+ * carrying 7.68 Msps int8 demodulated FM baseband video (7.68 MB/s) from the radio
+ * subsystem to Linux.
  *
- * Memory layout (placed at 0x0B6DA000, total 4,198,400 bytes = 4100 KB, fits inside
- * the 5120 KB Non-Secure DDR window 0x0B6DA000..0x0BBDA000):
+ * Memory layout (placed at 0x0B6E0000, total 4,198,400 bytes = 4100 KB, fits inside
+ * the 5096 KB static Non-Secure DDR window 0x0B6E0000..0x0BBDA000):
  *   +0x0000..0x0FFF:  video_ring_hdr_t (4 KB page, control & atomic indices)
  *   +0x1000..+4 MB:   int8_t data[VRING_DATA_BYTES] (4,194,304 samples = 546 ms at 7.68 Msps)
  *
@@ -32,7 +33,9 @@
 #define VRING_DATA_MASK (VRING_DATA_BYTES - 1u)
 #define VRING_TOTAL_BYTES (VRING_HEADER_BYTES + VRING_DATA_BYTES)
 
-#define VRING_DEFAULT_PHYS_ADDR 0x0B6DA000u
+#define VRING_DEFAULT_PHYS_ADDR 0x0B6E0000u
+#define VRING_DDR_END 0x0BBDA000u /* exclusive */
+#define VRING_GAP_SAMPLE ((int8_t)-128) /* unpacks to -32768 == CVBS_GAP_SAMPLE via << 8 */
 
 #ifndef VRING_BARRIER
 #if defined(__GNUC__) || defined(__clang__)
@@ -110,6 +113,31 @@ static inline void vring_producer_push(void *base, const int8_t *samples, uint32
     } else {
         vring_copy_bytes(dst + idx, samples, first);
         vring_copy_bytes(dst, samples + first, count - first);
+    }
+    vring_producer_commit(h, wp, count);
+}
+
+static inline void vring_fill_bytes(int8_t *dst, int8_t val, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        dst[i] = val;
+}
+
+/* Fill `count` time-continuous gap samples (VRING_GAP_SAMPLE = -128 -> -32768 on unpack). */
+static inline void vring_producer_push_gap(void *base, uint32_t count)
+{
+    video_ring_hdr_t *h = (video_ring_hdr_t *)base;
+    int8_t *dst = (int8_t *)base + VRING_HEADER_BYTES;
+    uint32_t wp = h->write_pos;
+    uint32_t idx = wp & VRING_DATA_MASK;
+    uint32_t first = VRING_DATA_BYTES - idx;
+
+    if (count <= first) {
+        vring_fill_bytes(dst + idx, VRING_GAP_SAMPLE, count);
+    } else {
+        vring_fill_bytes(dst + idx, VRING_GAP_SAMPLE, first);
+        vring_fill_bytes(dst, VRING_GAP_SAMPLE, count - first);
     }
     vring_producer_commit(h, wp, count);
 }

@@ -23,6 +23,13 @@
 #include <stddef.h>
 #include "analog_neon.h"
 
+#if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(__aarch64__) && \
+    !defined(FM_PORTABLE_C) && !defined(FM_XC_MODEL) && \
+    FM_RAW_PER_OUT == 4U && IQ_RING_DECIM == 1U
+#include <arm_neon.h>
+#define FM_USE_NEON_W4 1
+#endif
+
 #define FM_TINY_VEC   8
 #define FM_STEP_POW2  6
 #define FM_SH_NONE    (-100)
@@ -203,6 +210,111 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
 #endif
 #endif
 
+#ifdef FM_USE_NEON_W4
+        /*
+         * 4-wide NEON Watch /4 loop (16 IQ samples -> 4 Q14 FM outputs per iteration):
+         * exact same SHADD16 /2 prefilter + conj(prev)*curr >> 3 + [1, 2, 1] FIR +
+         * <0.07 deg quadrant atan2 (via vrecpeq_f32 + 1 Newton-Raphson step, zero SDIV).
+         */
+        {
+            int16_t prev_i = (int16_t)(pzf & 0xffffU);
+            int16_t prev_q = (int16_t)(pzf >> 16);
+            const float32x4_t v_one   = vdupq_n_f32(1.0f);
+            const float32x4_t v_zero  = vdupq_n_f32(0.0f);
+            const float32x4_t v_4096  = vdupq_n_f32(4096.0f);
+            const float32x4_t v_16384 = vdupq_n_f32(16384.0f);
+            const float32x4_t v_c1    = vdupq_n_f32(5501.5f);
+            const float32x4_t v_c2    = vdupq_n_f32(1405.5f);
+            const uint32x4_t  v_sign  = vdupq_n_u32(0x80000000U);
+
+            (void)pw;
+            for (k = 0; k < FM_CHUNK_OUT; k += 4U) {
+                const int16_t *p = (const int16_t *)s;
+                int16x8x2_t a_iq = vld2q_s16(p);
+                int16x8x2_t b_iq = vld2q_s16(p + 16);
+                int16x8x2_t i_uzp = vuzpq_s16(a_iq.val[0], b_iq.val[0]);
+                int16x8x2_t q_uzp = vuzpq_s16(a_iq.val[1], b_iq.val[1]);
+                int16x8_t zI = vhaddq_s16(i_uzp.val[0], i_uzp.val[1]);
+                int16x8_t zQ = vhaddq_s16(q_uzp.val[0], q_uzp.val[1]);
+                int16x8_t pI = vextq_s16(vdupq_n_s16(prev_i), zI, 7);
+                int16x8_t pQ = vextq_s16(vdupq_n_s16(prev_q), zQ, 7);
+                int32x4_t x_lo, y_lo, x_hi, y_hi;
+                int32x4x2_t x_uzp, y_uzp;
+                int32x4_t x_prev, y_prev, fx_i, fy_i;
+                float32x4_t fx, fy, ax, ay, sum, den, inv, r, ar, ang, ang_neg;
+                uint32x4_t x_lt0;
+                int32_t ang_buf[4];
+                uint32_t mag_buf[4];
+                uint32_t j;
+
+                s += 16;
+                prev_i = vgetq_lane_s16(zI, 7);
+                prev_q = vgetq_lane_s16(zQ, 7);
+
+                /* conj(prev) * curr >> 3 (matches iq_dec2_mul) */
+                x_lo = vshrq_n_s32(vmlal_s16(vmull_s16(vget_low_s16(pI), vget_low_s16(zI)),
+                                             vget_low_s16(pQ), vget_low_s16(zQ)), 3);
+                y_lo = vshrq_n_s32(vmlsl_s16(vmull_s16(vget_low_s16(pI), vget_low_s16(zQ)),
+                                             vget_low_s16(pQ), vget_low_s16(zI)), 3);
+                x_hi = vshrq_n_s32(vmlal_s16(vmull_s16(vget_high_s16(pI), vget_high_s16(zI)),
+                                             vget_high_s16(pQ), vget_high_s16(zQ)), 3);
+                y_hi = vshrq_n_s32(vmlsl_s16(vmull_s16(vget_high_s16(pI), vget_high_s16(zQ)),
+                                             vget_high_s16(pQ), vget_high_s16(zI)), 3);
+
+                /* [1, 2, 1] FIR: fx[m] = x_prev[m] + 2*x_even[m] + x_odd[m] */
+                x_uzp = vuzpq_s32(x_lo, x_hi); /* val[0]=x0,x2,x4,x6  val[1]=x1,x3,x5,x7 */
+                y_uzp = vuzpq_s32(y_lo, y_hi);
+                x_prev = vextq_s32(vdupq_n_s32(px), x_uzp.val[1], 3);
+                y_prev = vextq_s32(vdupq_n_s32(py), y_uzp.val[1], 3);
+                px = vgetq_lane_s32(x_uzp.val[1], 3);
+                py = vgetq_lane_s32(y_uzp.val[1], 3);
+
+                fx_i = vaddq_s32(vaddq_s32(x_prev, x_uzp.val[1]), vshlq_n_s32(x_uzp.val[0], 1));
+                fy_i = vaddq_s32(vaddq_s32(y_prev, y_uzp.val[1]), vshlq_n_s32(y_uzp.val[0], 1));
+
+                /* Quadrant Q14 atan2 (<0.07 deg max error) via vrecpeq_f32 + 1 NR step */
+                fx = vcvtq_f32_s32(fx_i);
+                fy = vcvtq_f32_s32(fy_i);
+                ax = vabsq_f32(fx);
+                ay = vabsq_f32(fy);
+                sum = vaddq_f32(ax, ay);
+                den = vaddq_f32(sum, v_one);
+                inv = vrecpeq_f32(den);
+                inv = vmulq_f32(inv, vrecpsq_f32(den, inv));
+
+                r = vmulq_f32(vsubq_f32(ax, ay), inv);
+                ar = vabsq_f32(r);
+                ang = vmlsq_f32(v_4096, r, vmlsq_f32(v_c1, ar, v_c2));
+                x_lt0 = vcltq_f32(fx, v_zero);
+                ang_neg = vsubq_f32(v_16384, ang);
+                ang = vbslq_f32(x_lt0, ang_neg, ang);
+                /* Copy sign of fy onto ang */
+                ang = vreinterpretq_f32_u32(
+                    vorrq_u32(vreinterpretq_u32_f32(ang),
+                              vandq_u32(vreinterpretq_u32_f32(fy), v_sign)));
+
+                vst1q_s32(ang_buf, vcvtq_s32_f32(ang));
+                vst1q_u32(mag_buf, vcvtq_u32_f32(sum));
+
+                for (j = 0; j < 4U; j++) {
+                    uint32_t mag = mag_buf[j];
+                    int16_t a = fm_unlikely(mag < (uint32_t)FM_TINY_VEC) ? last : (int16_t)ang_buf[j];
+                    int16_t out_v;
+                    last = a;
+                    env_sum += (mag > (1U << 24)) ? (1U << 24) : mag;
+                    if (fm_unlikely((uint32_t)((int32_t)a - (int32_t)s1 + FM_CLICK_THR) >
+                                         (uint32_t)(2 * FM_CLICK_THR)))
+                        out_v = despike_slow(s0, s1, a);
+                    else
+                        out_v = s1;
+                    s0 = s1;
+                    s1 = a;
+                    o[k + j] = was_dead ? (int16_t)-32768 : out_v;
+                }
+            }
+            pzf = ((uint32_t)(uint16_t)prev_q << 16) | (uint16_t)prev_i;
+        }
+#else
         for (k = 0; k < FM_CHUNK_OUT; k++) {
             uint32_t mag;
 #ifndef FM_XC_ANGLE
@@ -283,6 +395,7 @@ void fm_neon_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st, u
             s1 = a;
             o[k] = was_dead ? (int16_t)-32768 : out_v;
         }
+#endif /* FM_USE_NEON_W4 */
 
         if (st->dead)
             st->dead = (env_sum <= FM_DEAD_OFF);

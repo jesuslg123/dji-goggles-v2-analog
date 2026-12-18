@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Offline timing audit of scan keeper and analog FM statistics."""
+"""Offline timing audit of scan_bringup.sh stats_*.txt or dmesg_stats.txt."""
 import argparse
 from pathlib import Path
 import re

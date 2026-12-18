@@ -1,14 +1,21 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * analog_dma.c: Out-of-tree Linux 4.9.130 kernel module exposing:
- *   - /dev/analog_iq : raw baseband SRAM IQ ring (0xFAD76780..0xFADD0780, 368,640 B = 3.000 ms)
- *   - /dev/analog_fm : continuous 3.84 Msps int16 FM baseband stream (7,680 B per 1.000 ms slot).
+ *   - /dev/analog_iq : raw baseband SRAM IQ ring (3 x 1 ms slots from 0xFAD76780)
+ *   - /dev/analog_fm : continuous int16 FM baseband stream at 30.72 / FM_DECIM Msps.
  *                      A SCHED_FIFO kthread follows the 3-slot hardware ring, demodulates every
- *                      slot and appends it to a 64 ms ring; read() copies from that ring, so
+ *                      slot and appends it to a 128 ms ring; read() copies from that ring, so
  *                      user-space decode/present time no longer creates gaps in the signal.
  *
- * Uses ioremap_cache() + v7_flush_kern_dcache_area() (~388 MB/s fresh-IQ throughput) and
- * ARMv7 CONFIG_CPU_SW_DOMAIN_PAN DACR uaccess bracketing for arm_copy_to_user().
+ * The ring is read through ioremap_cache() + v7_flush_kern_dcache_area() (~388 MB/s fresh-IQ
+ * throughput [C], vs 6.6 MB/s through Strongly-Ordered /dev/mem [C]): the CPU already reads it
+ * through the cache, which is the win user-space projects get from a DMA shadow ring in
+ * cacheable memory. ARMv7 CONFIG_CPU_SW_DOMAIN_PAN DACR uaccess bracketing for arm_copy_to_user().
+ *
+ * IQ_RING_DECIM=2 (build.sh IQ_RING=scan) builds for the radio's 15.36 Msps scan ring instead of
+ * the 30.72 Msps watch ring: half the SRAM bytes, half the cache maintenance and no /2 stage on
+ * the A7. The geometry of that ring (3 x 61,440 B slots from 0xFAD76780) comes from another
+ * project's notes and is not yet checked on our goggles [?].
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -31,16 +38,22 @@ extern void misc_deregister(void *misc);
 extern int printk(const char *fmt, ...);
 
 /*
- * Hardware IQ ring geometry (verified via ring_period on DJI Goggles V2):
+ * Hardware IQ ring geometry (watch ring verified via ring_period on DJI Goggles V2 [C]):
  *   Start:  0xFAD76780
- *   Period: 3.000 ms @ 30.72 Msps * 4 B = 368,640 B (0x5A000 B) = 3 x 1.000 ms subframes
- *   End:    0xFADD0780
+ *   Period: 3.000 ms = 3 x 1.000 ms subframes of IQ_SLOT_BYTES (analog_neon.h)
+ *           watch 30.72 Msps: 3 x 122,880 B = 0x5A000 B, end 0xFADD0780
+ *           scan  15.36 Msps: 3 x  61,440 B = 0x2D000 B, end 0xFADA3780 [?]
+ * Only this already-used window is mapped; nothing at or past 0xFAF00000 is touched.
  */
 #define IQ_MAP_BASE    0xFAD76000UL
 #define IQ_MAP_SIZE    0x0005B000UL /* 0xFAD76000..0xFADD1000 (372,736 B) */
 #define IQ_DATA_OFF    0x00000780UL /* 0xFAD76780 */
 #define IQ_NUM_SLOTS   3U
-#define IQ_DATA_BYTES  (IQ_SLOT_BYTES * IQ_NUM_SLOTS) /* 368,640 B = 0x5A000 B */
+#define IQ_DATA_BYTES  (IQ_SLOT_BYTES * IQ_NUM_SLOTS)
+
+#if IQ_DATA_OFF + IQ_DATA_BYTES > IQ_MAP_SIZE
+#error "IQ ring does not fit the mapped window"
+#endif
 
 /*
  * FM output rate: 30.72 Msps / FM_DECIM (analog_neon.h). 3 -> 10.24 Msps (10,240 samples / 20,480 B per
@@ -129,6 +142,22 @@ static inline void slot_head_snapshot(uint8_t *slot_ptr, uint32_t saved[8])
 static uint32_t g_st_squelch; /* samples the NEON demod marked as dead carrier */
 
 /*
+ * Per-slot CPU cost, printed every 30 s (us, mean and max): `inv` is the cache maintenance of the
+ * slot, `touch` (FM_TOUCH builds only) reads one word per cache line first so the SRAM line fills
+ * are timed on their own, `dem` is the demodulator (math, plus the line fills when not touched).
+ * This is the measurement that decides whether a DMA copy to DDR could still pay off.
+ */
+static uint32_t g_st_n, g_st_inv_sum, g_st_inv_max, g_st_touch_sum, g_st_touch_max;
+static uint32_t g_st_dem_sum, g_st_dem_max;
+
+static inline void st_cost(uint32_t ns, uint32_t *sum, uint32_t *max)
+{
+    *sum += ns / 1000U;
+    if (ns > *max)
+        *max = ns;
+}
+
+/*
  * X1643 AGC: with a strong nearby VTX the front end cycles through three ~30 dB gain steps
  * (IQ RMS ~4000 (12-bit clipping) / ~120 / ~8). Measured with grab_3states on a live AIR65 on R1:
  * all three steps carry the same video (line autocorrelation 0.63..0.77), so the old absolute
@@ -209,6 +238,7 @@ static volatile uint32_t g_fm_discont;           /* producer resyncs (stream dis
 static volatile uint32_t g_fm_missed;            /* slots lost (late wake-ups) */
 static volatile uint32_t g_fm_overruns;          /* reader lapped by the producer */
 static volatile unsigned long long g_fm_last_read_ns;
+static volatile unsigned long long g_fm_last_edge_ns; /* last time a new radio slot was seen */
 /* Diagnostics, printed every 30 s while streaming: time between detected slot edges and how late
  * the producer noticed each edge (poll/wake latency), plus resync causes. */
 static uint32_t g_st_edge_hist[6];  /* <0.8, 0.8-1.2, 1.2-1.8, 1.8-2.5, 2.5-5, >=5 ms */
@@ -251,18 +281,58 @@ static int fm_sync_edge(uint8_t *slot_ptr[IQ_NUM_SLOTS], uint32_t saved[IQ_NUM_S
     return -1;
 }
 
+static inline void note_edge(unsigned long long now)
+{
+    g_fm_last_edge_ns = now;
+}
+
+#ifdef FM_TOUCH
+static volatile uint32_t g_touch_sink;
+
+/* Pull every cache line of the slot in before the demod, so its SRAM cost is timed on its own. */
+static __attribute__((noinline)) uint32_t touch_slot(const uint8_t *src)
+{
+    const volatile uint32_t *p = (const volatile uint32_t *)src;
+    uint32_t i, acc = 0;
+    for (i = 0; i < IQ_SLOT_BYTES / 4U; i += 16U) /* 64-byte lines */
+        acc += p[i];
+    return acc;
+}
+#endif
+
 static void fm_publish_slot(const uint8_t *src, struct fm_neon_state *st, int prev_valid, uint32_t tail_blank)
 {
     int16_t *dst = g_fm_ring[g_fm_wr_seq & FM_RING_MASK];
+    unsigned long long t0 = sched_clock(), t1;
 
     v7_flush_kern_dcache_area((void *)src, IQ_SLOT_BYTES);
+    t1 = sched_clock();
+    st_cost((uint32_t)(t1 - t0), &g_st_inv_sum, &g_st_inv_max);
+#ifdef FM_TOUCH
+    {
+        g_touch_sink = touch_slot(src);
+        t0 = t1;
+        t1 = sched_clock();
+        st_cost((uint32_t)(t1 - t0), &g_st_touch_sum, &g_st_touch_max);
+    }
+#endif
     if (!prev_valid)
         g_fm_discont++;
     g_st_squelch += fm_slot_demod(src, dst, st, !prev_valid, tail_blank);
+    st_cost((uint32_t)(sched_clock() - t1), &g_st_dem_sum, &g_st_dem_max);
+    g_st_n++;
     dmb_ish(); /* samples visible before the sequence number */
     g_fm_wr_seq++;
     g_st_published++;
 }
+
+static struct fm_neon_state g_fm_dem __attribute__((aligned(16)));
+
+#ifdef FM_SCAN_TRIAL
+static void fm_stats_maybe_print(void);
+static void fm_publish_gap(uint32_t n);
+#include "fm_follow_scan.h"
+#endif
 
 static void fm_stats_maybe_print(void)
 {
@@ -275,13 +345,27 @@ static void fm_stats_maybe_print(void)
         return;
     printk("analog_fm: 30s pub=%u fill=%u sq_ms=%u missed=%u discont=%u gap_resync=%u sync_fail=%u ovr=%u | "
            "edge ms <.8:%u .8-1.2:%u 1.2-1.8:%u 1.8-2.5:%u 2.5-5:%u >5:%u | "
-           "late <.1:%u <.3:%u <1:%u >1:%u\n",
+           "late <.1:%u <.3:%u <1:%u >1:%u | slot us inv %u/%u touch %u/%u dem %u/%u (mean/max)\n",
            g_st_published, g_st_fill, g_st_squelch / FM_SLOT_SAMPLES, g_fm_missed, g_fm_discont,
            g_st_gap_resync, g_st_sync_fail,
            g_fm_overruns, g_st_edge_hist[0], g_st_edge_hist[1], g_st_edge_hist[2],
            g_st_edge_hist[3], g_st_edge_hist[4], g_st_edge_hist[5], g_st_late_hist[0],
-           g_st_late_hist[1], g_st_late_hist[2], g_st_late_hist[3]);
+           g_st_late_hist[1], g_st_late_hist[2], g_st_late_hist[3],
+           g_st_n ? g_st_inv_sum / g_st_n : 0U, g_st_inv_max / 1000U,
+           g_st_n ? g_st_touch_sum / g_st_n : 0U, g_st_touch_max / 1000U,
+           g_st_n ? g_st_dem_sum / g_st_n : 0U, g_st_dem_max / 1000U);
+#ifdef FM_SCAN_TRIAL
+    printk("scan_grid: masks=%u,%u,%u,%u,%u,%u,%u deferred=%u merged=%u unconfirmed=%u\n",
+           scan_masks[1], scan_masks[2], scan_masks[3], scan_masks[4],
+           scan_masks[5], scan_masks[6], scan_masks[7],
+           scan_deferred, scan_merged, scan_unconfirmed);
+    for (unsigned i = 1; i < 8; i++)
+        scan_masks[i] = 0;
+    scan_deferred = scan_merged = scan_unconfirmed = 0;
+#endif
     g_st_published = g_st_gap_resync = g_st_sync_fail = g_st_fill = g_st_squelch = 0;
+    g_st_n = g_st_inv_sum = g_st_inv_max = g_st_touch_sum = g_st_touch_max = 0;
+    g_st_dem_sum = g_st_dem_max = 0;
     g_fm_missed = g_fm_discont = g_fm_overruns = 0;
     {
         int i;
@@ -302,8 +386,6 @@ static void fm_publish_gap(uint32_t n)
         g_st_fill++;
     }
 }
-
-static struct fm_neon_state g_fm_dem __attribute__((aligned(16)));
 
 static int fm_thread_fn(void *data)
 {
@@ -331,7 +413,12 @@ static int fm_thread_fn(void *data)
         }
         t_edge = sched_clock();
         t_grid = t_edge;
+        note_edge(t_edge);
 
+#ifdef FM_SCAN_TRIAL
+        fm_follow_scan(slot_ptr, saved, cur, t_grid);
+        continue;
+#endif
         /* Phase-locked: DMA is writing `cur`; when it enters cur+1, `cur` is complete and stays
          * intact for ~2 ms (until the DMA wraps around to it again). */
         while (!kthread_should_stop() && fm_readers_active()) {
@@ -393,6 +480,7 @@ static int fm_thread_fn(void *data)
                             g_st_late_hist[3]++;
                             t_edge = tn;
                             t_grid = tn;
+                            note_edge(tn);
                             fm_publish_gap(fill);
                             cur = restarted;
                             break;
@@ -418,6 +506,7 @@ static int fm_thread_fn(void *data)
                 g_st_edge_hist[b]++;
                 g_st_late_hist[late < 100000U ? 0 : late < 300000U ? 1 : late < 1000000U ? 2 : 3]++;
                 t_edge = tn;
+                note_edge(tn);
 
                 if (dt < FM_PAUSE_MIN_NS) {
                     /*
@@ -478,16 +567,24 @@ static long analog_fm_read(void *filp, char *user_buf, size_t count, long long *
     if (!ppos || count == 0)
         return -EINVAL;
 
-    /* Sentinel pread64 query: return active FM output sample rate in Hz (uint32_t). */
-    if (*ppos == ANALOG_FM_INFO_OFFSET) {
-        uint32_t fs_hz = FM_SLOT_SAMPLES * 1000U;
+    /* Sentinel pread64 queries (analog_fm_abi.h): one uint32_t, never stream data. */
+    if (*ppos == ANALOG_FM_INFO_OFFSET || *ppos == ANALOG_FM_RING_OFFSET || *ppos == ANALOG_FM_IDLE_OFFSET) {
+        uint32_t v;
         unsigned long dacr, rem;
-        if (count < sizeof(fs_hz))
+        if (count < sizeof(v))
             return -EINVAL;
+        if (*ppos == ANALOG_FM_INFO_OFFSET) {
+            v = FM_SLOT_SAMPLES * 1000U;
+        } else if (*ppos == ANALOG_FM_RING_OFFSET) {
+            v = IQ_RING_HZ;
+        } else {
+            unsigned long long idle = sched_clock() - g_fm_last_edge_ns;
+            v = (idle >> 10) > 0xFFFFFFFFULL ? 0xFFFFFFFFU : (uint32_t)(idle >> 10); /* ~us, no 64-bit div */
+        }
         dacr = uaccess_save_and_enable();
-        rem = arm_copy_to_user(user_buf, (const uint8_t *)&fs_hz, sizeof(fs_hz));
+        rem = arm_copy_to_user(user_buf, (const uint8_t *)&v, sizeof(v));
         uaccess_restore(dacr);
-        return rem ? -EFAULT : (long)sizeof(fs_hz);
+        return rem ? -EFAULT : (long)sizeof(v);
     }
 
     g_fm_last_read_ns = sched_clock();
@@ -601,9 +698,10 @@ int init_module(void)
         sched_setscheduler(g_fm_task, SCHED_FIFO, &sp);
         wake_up_process(g_fm_task);
     }
-    printk("analog_dma: /dev/analog_iq + /dev/analog_fm ready (0x%08lx, 3x1ms=%lu B, "
-           "fm ring %u ms, kthread %s)\n",
-           IQ_MAP_BASE + IQ_DATA_OFF, IQ_DATA_BYTES, FM_RING_SLOTS, g_fm_task ? "ok" : "FAILED");
+    printk("analog_dma: /dev/analog_iq + /dev/analog_fm ready (0x%08lx, ring %u Hz 3x1ms=%u B, "
+           "fm %u Hz, fm ring %u ms, kthread %s)\n",
+           IQ_MAP_BASE + IQ_DATA_OFF, IQ_RING_HZ, IQ_DATA_BYTES, FM_SLOT_SAMPLES * 1000U, FM_RING_SLOTS,
+           g_fm_task ? "ok" : "FAILED");
     return 0;
 }
 

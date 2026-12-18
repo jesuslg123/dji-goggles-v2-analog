@@ -105,8 +105,26 @@ static void test_debug_read_write(void) {
           "debug_read invalid data_type rejected");
 }
 
+static void test_scan_payload(void) {
+    uint8_t p[64];
+    unsigned i;
+    int all_r1 = 1;
+
+    /* R1 at LO 5658 MHz -> nf 2472 = 0x09A8, 10 MHz scan ring */
+    CHECK(dmi_build_scan_payload(p, sizeof(p), 5658, DMI_SCAN_BW_10MHZ) == 34, "scan payload is 34 bytes");
+    CHECK(p[0] == 16 && p[1] == 1, "scan payload header: 16 entries, bw 10 MHz");
+    for (i = 0; i < 16; i++)
+        all_r1 &= p[2 + 2 * i] == 0xA8 && p[3 + 2 * i] == 0x09;
+    CHECK(all_r1, "all 16 entries carry nf 0x09A8 (never a shorter list)");
+    CHECK(dmi_build_scan_payload(p, 33, 5658, 1) == 0, "short buffer rejected");
+    CHECK(dmi_build_scan_payload(p, sizeof(p), 5269, 1) == 0, "LO below 5270 MHz rejected");
+    CHECK(dmi_build_scan_payload(p, sizeof(p), 5925, 1) == 0, "LO above 5924 MHz rejected");
+    CHECK(dmi_build_scan_payload(p, sizeof(p), 5658, 2) == 0, "unknown bw rejected");
+}
+
 int main(void) {
     test_silent_tune_packet();
+    test_scan_payload();
     test_fpv_channels();
     test_generic_pack();
     test_debug_read_write();

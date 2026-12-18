@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """rfcfg.py DUMP_F8000000_64.bin...: decode the RF configuration records found in the
-0xF8000000 DSP region (see README "RF configuration registers").
+0xF8000000 DSP region (see README "Registros de configuración RF").
 
 A record is located by the signature <rate>,0,0,0xF000 (rate = 30720 kHz in 20 MHz mode, 1920 in 1.4 MHz mode). Relative to it:
   +0x0A  nf          tuned frequency, MHz = nf + 3186          [C] matches DlFreq when linked

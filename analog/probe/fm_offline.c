@@ -153,6 +153,8 @@ int main(int argc, char **argv)
     }
     crc_init();
     fs = atoi(argv[2]);
+    if (fs < 250)
+        return 2;
     std = strcmp(argv[3], "ntsc") == 0 ? CVBS_NTSC : CVBS_PAL;
     f = fopen(argv[1], "rb");
     if (!f) {
@@ -162,8 +164,12 @@ int main(int argc, char **argv)
     fseek(f, 0, SEEK_END);
     sz = ftell(f);
     fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz % 2) {
+        fclose(f);
+        return 1;
+    }
     v = malloc((size_t)sz);
-    if (fread(v, 1, (size_t)sz, f) != (size_t)sz)
+    if (!v || fread(v, 1, (size_t)sz, f) != (size_t)sz)
         return 1;
     fclose(f);
 
@@ -171,14 +177,34 @@ int main(int argc, char **argv)
     cvbs_decoder_set_low_latency(&g_d, 1, NULL);
     {
         long n = sz / 2, i = 0, gaps = 0;
-        for (long j = 0; j < n; j++)
-            gaps += v[j] == CVBS_GAP_SAMPLE;
+        long longest = 0, long_runs = 0, long_samples = 0;
+        const long five_ms = fs / 200 + (fs % 200 != 0);
+        for (long j = 0; j < n;) {
+            if (v[j] != CVBS_GAP_SAMPLE) {
+                j++;
+                continue;
+            }
+            long start = j;
+            while (j < n && v[j] == CVBS_GAP_SAMPLE)
+                j++;
+            long length = j - start;
+            gaps += length;
+            if (length > longest)
+                longest = length;
+            if (length >= five_ms) {
+                long_runs++;
+                long_samples += length;
+            }
+        }
         while (i < n) {
             int c = (int)(n - i > fs / 250 ? fs / 250 : n - i);
             cvbs_decoder_process(&g_d, v + i, c);
             i += c;
         }
         printf("%s: %.3f s, gap samples %.1f%%\n", argv[1], (double)n / fs, 100.0 * (double)gaps / (double)n);
+        printf("non-gap %.3f s, longest gap %.2f ms, gaps >=5 ms: %ld (%.1f%% of gap samples)\n",
+               (double)(n - gaps) / fs, 1000.0 * (double)longest / fs, long_runs,
+               gaps ? 100.0 * (double)long_samples / (double)gaps : 0.0);
     }
     printf("fields=%u(on_frame=%d) lines=%u coasted=%u relocks=%u lock_losses=%u false_vsync=%u relearns=%u "
            "locked=%d color_locked=%d color_lines=%u lv=%d tip=%d blank=%d\n",

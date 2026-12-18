@@ -112,3 +112,23 @@ us whether the picture on the display changed.
 Use `fm_rate.py` to estimate the NTSC sample rate in successive windows,
 `fm_repeats.py` to find repeated samples outside gaps and `scan_timing.py`
 to inspect timing counters in saved logs.
+
+## CVBS vectorisation and NEON FM
+
+**[C]** A 6,000-block synthetic NTSC run on the Linux A7 initially measured
+about 1.48 ms of CVBS work per 1 ms block. Sampling the decoder attributed
+roughly half of that time to chroma mixing, filtering and UV output.
+The updated NEON path handles Y/C separation, chroma mixing and filtering
+in tiles, and UV interpolation. The tiled implementation averaged
+1.15 ms for CVBS and 1.99 ms for the full loop in two repeat runs. Both runs
+decoded 359 fields with 59 brightness changes, 60 colour checks and no
+overruns. These timings exclude live RF and display.
+
+**[C]** The ARM tests compared the SIMD and scalar Y/C, chroma and UV paths,
+including clipped input values and short tails. The field-copy benchmark
+measured the first handoff copy independently from display. With three
+rotating buffers, it still had to update both line parities before reusing a
+buffer.
+
+Separate live measurements and the proposed two-worker split are in the
+[radio RTOS notes](rf-rtos/README.md).
