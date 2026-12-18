@@ -33,9 +33,10 @@ Kernel module (`analog/build/analog_dma.ko`). `FM_DECIM` picks the FM rate:
 sh analog/kmod/build.sh
 ```
 
-> **Known issue:** this module's SIMD32 demodulator does not yet keep up live
-> (measured 6 of 15 MB/s at `FM_DECIM=4`). For a working picture today, build
-> the scalar 5.12 Msps module (black and white) instead.
+**[C]** Watch /4 NEON (build with `FM_DECIM=4`) sustained 14.53–14.77 MB/s
+in live reads. The colour viewer remained CPU-limited. See the
+[measurement conditions](rf-rtos/README.md). For the tested live monochrome
+path, build the scalar 5.12 Msps module.
 
 ```bash
 sh analog/kmod/build.sh --scalar-5m12

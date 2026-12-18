@@ -27,6 +27,10 @@
 #define FM_HEADER_BYTES 0x1000u
 #define FM_SLOT_BYTES 0x66000u /* 414720 rounded up to 4 KB */
 #define FM_TOTAL_BYTES (FM_HEADER_BYTES + 2u * FM_SLOT_BYTES) /* 0xCD000 */
+/* Optional NV12 extension after both legacy Y slots. Never access it on a v1-sized mapping. */
+#define FM_UV_BYTES (FM_WIDTH * FM_HEIGHT / 2u)
+#define FM_NV12_BYTES (FM_TOTAL_BYTES + 2u * FM_UV_BYTES)
+#define FM_UV_SLOT(base, i) ((uint8_t *)(base) + FM_TOTAL_BYTES + (size_t)(i) * FM_UV_BYTES)
 #define FM_LOG_BYTES 1024u
 
 typedef struct {
@@ -40,7 +44,9 @@ typedef struct {
     uint32_t lines_rendered, coasted_lines, relocks, lock_losses;
     uint32_t log_head;    /* next write offset into log[] */
     uint32_t begun;       /* number of frames whose write has started (>= seq); lets a reader detect being overtaken */
-    uint32_t reserved[16];
+    uint32_t rows[2]; /* active rows per slot, zero in legacy v1 producers */
+    uint32_t has_uv[2];
+    uint32_t reserved[12];
     char log[FM_LOG_BYTES];
 } fm_header_t;
 
@@ -74,22 +80,33 @@ static inline void fm_stats(void *base, uint32_t lines, uint32_t coasted, uint32
     h->lock_losses = losses;
 }
 
-/* luma: width x height 8-bit; sizes other than 720x576 are not accepted. Returns 0 on success. */
-static inline int fm_publish(void *base, const uint8_t *luma, int width, int height)
+/* luma: width x height 8-bit; 720 columns, up to 576 active rows. Returns 0 on success. */
+static inline int fm_publish_planes(void *base, size_t bytes, const uint8_t *luma,
+                                    const uint8_t *uv, int width, int height)
 {
     volatile fm_header_t *h = (volatile fm_header_t *)base;
     uint32_t next;
-    if (width != FM_WIDTH || height > FM_HEIGHT)
+    if (bytes < FM_TOTAL_BYTES || width != FM_WIDTH || height <= 0 || height > FM_HEIGHT ||
+        (uv && (bytes < FM_NV12_BYTES || (height & 1))))
         return -1;
     next = h->latest ^ 1u;
     h->begun = h->begun + 1;
     fm_barrier();
+    h->has_uv[next] = uv != NULL;
+    if (uv)
+        memcpy(FM_UV_SLOT(base, next), uv, (size_t)width * (size_t)height / 2);
+    h->rows[next] = (uint32_t)height;
     memcpy(FM_SLOT(base, next), luma, (size_t)width * (size_t)height);
     fm_barrier();
     h->latest = next;
     fm_barrier();
     h->seq = h->seq + 1;
     return 0;
+}
+
+static inline int fm_publish(void *base, const uint8_t *luma, int width, int height)
+{
+    return fm_publish_planes(base, FM_TOTAL_BYTES, luma, NULL, width, height);
 }
 
 static inline void fm_log(void *base, const char *msg)
@@ -118,17 +135,29 @@ static inline int fm_valid(const void *base)
  * Copies the newest frame into dst (FM_WIDTH * FM_HEIGHT bytes) if one newer than *last_seq exists.
  * Returns 1 and updates *last_seq when a consistent copy was made, 0 when there is nothing new.
  */
-static inline int fm_read_latest(const void *base, uint8_t *dst, uint32_t *last_seq)
+static inline int fm_read_planes(const void *base, size_t bytes, uint8_t *dst, uint8_t *uv,
+                                 uint32_t *last_seq, int *height, int *has_uv)
 {
     const volatile fm_header_t *h = (const volatile fm_header_t *)base;
     int tries;
+    if (bytes < FM_TOTAL_BYTES)
+        return 0;
     for (tries = 0; tries < 4; tries++) {
-        uint32_t s1 = h->seq, slot, b2;
+        uint32_t s1 = h->seq, slot, b2, rows;
+        int color;
         if (s1 == *last_seq)
             return 0;
         fm_barrier();
         slot = h->latest & 1u;
-        memcpy(dst, FM_SLOT(base, slot), (size_t)FM_WIDTH * FM_HEIGHT);
+        rows = h->rows[slot];
+        if (!rows)
+            rows = FM_HEIGHT;
+        if (rows > FM_HEIGHT)
+            return 0;
+        color = uv && bytes >= FM_NV12_BYTES && h->has_uv[slot] == 1 && !(rows & 1u);
+        if (color)
+            memcpy(uv, FM_UV_SLOT(base, slot), (size_t)FM_WIDTH * rows / 2);
+        memcpy(dst, FM_SLOT(base, slot), (size_t)FM_WIDTH * rows);
         fm_barrier();
         b2 = h->begun;
         /*
@@ -136,11 +165,23 @@ static inline int fm_read_latest(const void *base, uint8_t *dst, uint32_t *last_
          * touches ours again when it STARTS frame s1+2. If it has not started that one, the copy is intact.
          */
         if (b2 - s1 <= 1u) {
+            *has_uv = color;
+            *height = (int)rows;
             *last_seq = s1;
             return 1;
         }
     }
     return 0;
+}
+
+static inline int fm_read_latest(const void *base, uint8_t *dst, uint32_t *last_seq)
+{
+    int height, color;
+    if (!fm_read_planes(base, FM_TOTAL_BYTES, dst, NULL, last_seq, &height, &color))
+        return 0;
+    if (height < FM_HEIGHT)
+        memset(dst + height * FM_WIDTH, 0, (size_t)(FM_HEIGHT - height) * FM_WIDTH);
+    return 1;
 }
 
 #endif

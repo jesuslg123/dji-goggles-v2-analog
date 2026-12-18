@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Host interpreter of the decoded Watch /4 postprocessing fragment. */
+enum xc_post_op { XC_read, XC_write, XC_permute, XC_vand, XC_vxor,
+                  XC_vadd32, XC_vsub32, XC_vshift };
+static const struct xc_post_instruction {
+    uint8_t op, d, a;
+    int16_t b;
+} xc_ops[] = {
+@OPS@
+};
+static const uint32_t xc_literals[][8] = {
+@POOL@
+};
+
+static void xc_post_replay(struct fm_neon_state *st, const uint32_t *intermediate,
+                           int16_t *q14, int8_t *packed)
+{
+    uint32_t r[12][8] = {{0}}, scratch[64], state[40], next[40];
+    LANES {
+        state[k] = (uint32_t)(k == 6 ? st->dsp_s0 : st->dsp_s1);
+        state[8+k] = (uint32_t)st->last_ang;
+        state[16+k] = st->dead;
+        state[24+k] = st->n_dead;
+        state[32+k] = (uint32_t)st->prev_sh;
+    }
+    for (unsigned i = 0; i < sizeof(xc_ops)/sizeof(xc_ops[0]); ++i) {
+        struct xc_post_instruction op = xc_ops[i];
+        unsigned a = op.a;
+        int b = op.b;
+        uint32_t *d = r[op.d];
+        switch (op.op) {
+        case XC_read: {
+            const uint32_t *src = a == 1 ? xc_literals[b/32] :
+                (a == 0 ? intermediate : a == 3 ? scratch : state) + b/4;
+            LANES d[k] = src[k];
+            break;
+        }
+        case XC_write:
+            if (a == 2 || a == 6) {
+                uint32_t *dst = (a == 2 ? scratch : next) + b/4;
+                LANES dst[k] = d[k];
+            } else if (a == 4 && packed) {
+                LANES packed[(unsigned)b+k] = (int8_t)(d[k/4] >> (8*(k%4)));
+            } else if (a == 7 && q14) {
+                LANES q14[(unsigned)b/2+k] = (int16_t)(d[k/2] >> (16*(k%2)));
+            }
+            break;
+        case XC_permute: xc_permute(d, r[a], r[b]); break;
+        case XC_vand: LANES d[k] = r[a][k] & r[b][k]; break;
+        case XC_vxor: LANES d[k] = r[a][k] ^ r[b][k]; break;
+        case XC_vadd32: LANES d[k] = r[a][k] + r[b][k]; break;
+        case XC_vsub32: LANES d[k] = r[a][k] - r[b][k]; break;
+        case XC_vshift:
+            LANES d[k] = b > 0 ? r[a][k] << b : (uint32_t)((int32_t)r[a][k] >> -b);
+            break;
+        }
+    }
+    st->dsp_s0 = (int16_t)next[6];
+    st->dsp_s1 = (int16_t)next[7];
+    st->last_ang = (int16_t)next[8];
+    st->dead = next[16];
+    st->n_dead = next[24];
+    st->prev_sh = (int32_t)next[32];
+}

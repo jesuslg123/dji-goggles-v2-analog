@@ -1,7 +1,32 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "cvbs_decoder.h"
 
+#include <stddef.h>
+
+#if defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
 #include <string.h>
+#define cvbs_memset memset
+#define cvbs_memcpy memcpy
+#else
+static inline void *cvbs_memset(void *dst, int c, size_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    size_t i;
+    for (i = 0; i < n; i++)
+        d[i] = (uint8_t)c;
+    return dst;
+}
+
+static inline void *cvbs_memcpy(void *dst, const void *src, size_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    size_t i;
+    for (i = 0; i < n; i++)
+        d[i] = s[i];
+    return dst;
+}
+#endif
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -11,13 +36,14 @@
 #define RING_MASK (RING_SIZE - 1)
 #define LOCK_EDGES 5        /* consecutive well-spaced hsyncs needed to lock */
 #define MAX_COAST 50        /* lines without an edge before declaring lock lost */
+#define LIVE_MAX_COAST 120  /* ~7.6 ms of predicted lines before free-running */
 #define RELOCK_MIN_COAST 8  /* only allow out-of-window phase relock after >= 8 missed HSYNCs */
 #define RELOCK_EDGES 6      /* consecutive 1H-spaced edges required for phase relock */
 #define RELEARN_LINES 1200  /* ~77 ms without an accepted level measurement -> re-learn */
 #define LEVEL_ALT_LINES 100 /* consistent out-of-range level measurements before adopting them */
 
 /* Quarter-wave Q14 sine LUT: sin(pi/2 * i / 256) * 16384 for i = 0..256 (zero libm needed) */
-static const int16_t k_qsin_q14[257] = {
+static const int16_t k_qsin_q14[] = {
         0,   101,   201,   302,   402,   503,   603,   704,   804,   904,  1005,  1105,  1205,  1306,  1406,  1506,
      1606,  1706,  1806,  1906,  2006,  2105,  2205,  2305,  2404,  2503,  2603,  2702,  2801,  2900,  2999,  3098,
      3196,  3295,  3393,  3492,  3590,  3688,  3786,  3883,  3981,  4078,  4176,  4273,  4370,  4467,  4563,  4660,
@@ -35,6 +61,96 @@ static const int16_t k_qsin_q14[257] = {
     16069, 16088, 16107, 16125, 16143, 16160, 16176, 16192, 16207, 16221, 16235, 16248, 16261, 16273, 16284, 16295,
     16305, 16315, 16324, 16332, 16340, 16347, 16353, 16359, 16364, 16369, 16373, 16376, 16379, 16381, 16383, 16384,
     16384,
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    /* Mirror the first quadrant through 5/4 cycles for direct sin/cos
+     * lookup. test_uv_neon verifies every entry against the scalar LUT. */
+    16384, 16383, 16381, 16379, 16376, 16373, 16369, 16364, 16359, 16353, 16347, 16340,
+    16332, 16324, 16315, 16305, 16295, 16284, 16273, 16261, 16248, 16235, 16221, 16207,
+    16192, 16176, 16160, 16143, 16125, 16107, 16088, 16069, 16049, 16029, 16008, 15986,
+    15964, 15941, 15917, 15893, 15868, 15843, 15817, 15791, 15763, 15736, 15707, 15679,
+    15649, 15619, 15588, 15557, 15525, 15493, 15460, 15426, 15392, 15357, 15322, 15286,
+    15250, 15213, 15175, 15137, 15098, 15059, 15019, 14978, 14937, 14896, 14854, 14811,
+    14768, 14724, 14680, 14635, 14589, 14543, 14497, 14449, 14402, 14354, 14305, 14256,
+    14206, 14155, 14104, 14053, 14001, 13949, 13896, 13842, 13788, 13733, 13678, 13623,
+    13567, 13510, 13453, 13395, 13337, 13279, 13219, 13160, 13100, 13039, 12978, 12916,
+    12854, 12792, 12729, 12665, 12601, 12537, 12472, 12406, 12340, 12274, 12207, 12140,
+    12072, 12004, 11935, 11866, 11797, 11727, 11656, 11585, 11514, 11442, 11370, 11297,
+    11224, 11151, 11077, 11003, 10928, 10853, 10778, 10702, 10625, 10549, 10471, 10394,
+    10316, 10238, 10159, 10080, 10001, 9921, 9841, 9760, 9679, 9598, 9516, 9434,
+    9352, 9269, 9186, 9102, 9019, 8935, 8850, 8765, 8680, 8595, 8509, 8423,
+    8337, 8250, 8163, 8076, 7988, 7900, 7812, 7723, 7635, 7545, 7456, 7366,
+    7276, 7186, 7096, 7005, 6914, 6823, 6731, 6639, 6547, 6455, 6363, 6270,
+    6177, 6084, 5990, 5897, 5803, 5708, 5614, 5520, 5425, 5330, 5235, 5139,
+    5044, 4948, 4852, 4756, 4660, 4563, 4467, 4370, 4273, 4176, 4078, 3981,
+    3883, 3786, 3688, 3590, 3492, 3393, 3295, 3196, 3098, 2999, 2900, 2801,
+    2702, 2603, 2503, 2404, 2305, 2205, 2105, 2006, 1906, 1806, 1706, 1606,
+    1506, 1406, 1306, 1205, 1105, 1005, 904, 804, 704, 603, 503, 402,
+    302, 201, 101, 0, -101, -201, -302, -402, -503, -603, -704, -804,
+    -904, -1005, -1105, -1205, -1306, -1406, -1506, -1606, -1706, -1806, -1906, -2006,
+    -2105, -2205, -2305, -2404, -2503, -2603, -2702, -2801, -2900, -2999, -3098, -3196,
+    -3295, -3393, -3492, -3590, -3688, -3786, -3883, -3981, -4078, -4176, -4273, -4370,
+    -4467, -4563, -4660, -4756, -4852, -4948, -5044, -5139, -5235, -5330, -5425, -5520,
+    -5614, -5708, -5803, -5897, -5990, -6084, -6177, -6270, -6363, -6455, -6547, -6639,
+    -6731, -6823, -6914, -7005, -7096, -7186, -7276, -7366, -7456, -7545, -7635, -7723,
+    -7812, -7900, -7988, -8076, -8163, -8250, -8337, -8423, -8509, -8595, -8680, -8765,
+    -8850, -8935, -9019, -9102, -9186, -9269, -9352, -9434, -9516, -9598, -9679, -9760,
+    -9841, -9921, -10001, -10080, -10159, -10238, -10316, -10394, -10471, -10549, -10625, -10702,
+    -10778, -10853, -10928, -11003, -11077, -11151, -11224, -11297, -11370, -11442, -11514, -11585,
+    -11656, -11727, -11797, -11866, -11935, -12004, -12072, -12140, -12207, -12274, -12340, -12406,
+    -12472, -12537, -12601, -12665, -12729, -12792, -12854, -12916, -12978, -13039, -13100, -13160,
+    -13219, -13279, -13337, -13395, -13453, -13510, -13567, -13623, -13678, -13733, -13788, -13842,
+    -13896, -13949, -14001, -14053, -14104, -14155, -14206, -14256, -14305, -14354, -14402, -14449,
+    -14497, -14543, -14589, -14635, -14680, -14724, -14768, -14811, -14854, -14896, -14937, -14978,
+    -15019, -15059, -15098, -15137, -15175, -15213, -15250, -15286, -15322, -15357, -15392, -15426,
+    -15460, -15493, -15525, -15557, -15588, -15619, -15649, -15679, -15707, -15736, -15763, -15791,
+    -15817, -15843, -15868, -15893, -15917, -15941, -15964, -15986, -16008, -16029, -16049, -16069,
+    -16088, -16107, -16125, -16143, -16160, -16176, -16192, -16207, -16221, -16235, -16248, -16261,
+    -16273, -16284, -16295, -16305, -16315, -16324, -16332, -16340, -16347, -16353, -16359, -16364,
+    -16369, -16373, -16376, -16379, -16381, -16383, -16384, -16384, -16384, -16383, -16381, -16379,
+    -16376, -16373, -16369, -16364, -16359, -16353, -16347, -16340, -16332, -16324, -16315, -16305,
+    -16295, -16284, -16273, -16261, -16248, -16235, -16221, -16207, -16192, -16176, -16160, -16143,
+    -16125, -16107, -16088, -16069, -16049, -16029, -16008, -15986, -15964, -15941, -15917, -15893,
+    -15868, -15843, -15817, -15791, -15763, -15736, -15707, -15679, -15649, -15619, -15588, -15557,
+    -15525, -15493, -15460, -15426, -15392, -15357, -15322, -15286, -15250, -15213, -15175, -15137,
+    -15098, -15059, -15019, -14978, -14937, -14896, -14854, -14811, -14768, -14724, -14680, -14635,
+    -14589, -14543, -14497, -14449, -14402, -14354, -14305, -14256, -14206, -14155, -14104, -14053,
+    -14001, -13949, -13896, -13842, -13788, -13733, -13678, -13623, -13567, -13510, -13453, -13395,
+    -13337, -13279, -13219, -13160, -13100, -13039, -12978, -12916, -12854, -12792, -12729, -12665,
+    -12601, -12537, -12472, -12406, -12340, -12274, -12207, -12140, -12072, -12004, -11935, -11866,
+    -11797, -11727, -11656, -11585, -11514, -11442, -11370, -11297, -11224, -11151, -11077, -11003,
+    -10928, -10853, -10778, -10702, -10625, -10549, -10471, -10394, -10316, -10238, -10159, -10080,
+    -10001, -9921, -9841, -9760, -9679, -9598, -9516, -9434, -9352, -9269, -9186, -9102,
+    -9019, -8935, -8850, -8765, -8680, -8595, -8509, -8423, -8337, -8250, -8163, -8076,
+    -7988, -7900, -7812, -7723, -7635, -7545, -7456, -7366, -7276, -7186, -7096, -7005,
+    -6914, -6823, -6731, -6639, -6547, -6455, -6363, -6270, -6177, -6084, -5990, -5897,
+    -5803, -5708, -5614, -5520, -5425, -5330, -5235, -5139, -5044, -4948, -4852, -4756,
+    -4660, -4563, -4467, -4370, -4273, -4176, -4078, -3981, -3883, -3786, -3688, -3590,
+    -3492, -3393, -3295, -3196, -3098, -2999, -2900, -2801, -2702, -2603, -2503, -2404,
+    -2305, -2205, -2105, -2006, -1906, -1806, -1706, -1606, -1506, -1406, -1306, -1205,
+    -1105, -1005, -904, -804, -704, -603, -503, -402, -302, -201, -101, 0,
+    101, 201, 302, 402, 503, 603, 704, 804, 904, 1005, 1105, 1205,
+    1306, 1406, 1506, 1606, 1706, 1806, 1906, 2006, 2105, 2205, 2305, 2404,
+    2503, 2603, 2702, 2801, 2900, 2999, 3098, 3196, 3295, 3393, 3492, 3590,
+    3688, 3786, 3883, 3981, 4078, 4176, 4273, 4370, 4467, 4563, 4660, 4756,
+    4852, 4948, 5044, 5139, 5235, 5330, 5425, 5520, 5614, 5708, 5803, 5897,
+    5990, 6084, 6177, 6270, 6363, 6455, 6547, 6639, 6731, 6823, 6914, 7005,
+    7096, 7186, 7276, 7366, 7456, 7545, 7635, 7723, 7812, 7900, 7988, 8076,
+    8163, 8250, 8337, 8423, 8509, 8595, 8680, 8765, 8850, 8935, 9019, 9102,
+    9186, 9269, 9352, 9434, 9516, 9598, 9679, 9760, 9841, 9921, 10001, 10080,
+    10159, 10238, 10316, 10394, 10471, 10549, 10625, 10702, 10778, 10853, 10928, 11003,
+    11077, 11151, 11224, 11297, 11370, 11442, 11514, 11585, 11656, 11727, 11797, 11866,
+    11935, 12004, 12072, 12140, 12207, 12274, 12340, 12406, 12472, 12537, 12601, 12665,
+    12729, 12792, 12854, 12916, 12978, 13039, 13100, 13160, 13219, 13279, 13337, 13395,
+    13453, 13510, 13567, 13623, 13678, 13733, 13788, 13842, 13896, 13949, 14001, 14053,
+    14104, 14155, 14206, 14256, 14305, 14354, 14402, 14449, 14497, 14543, 14589, 14635,
+    14680, 14724, 14768, 14811, 14854, 14896, 14937, 14978, 15019, 15059, 15098, 15137,
+    15175, 15213, 15250, 15286, 15322, 15357, 15392, 15426, 15460, 15493, 15525, 15557,
+    15588, 15619, 15649, 15679, 15707, 15736, 15763, 15791, 15817, 15843, 15868, 15893,
+    15917, 15941, 15964, 15986, 16008, 16029, 16049, 16069, 16088, 16107, 16125, 16143,
+    16160, 16176, 16192, 16207, 16221, 16235, 16248, 16261, 16273, 16284, 16295, 16305,
+    16315, 16324, 16332, 16340, 16347, 16353, 16359, 16364, 16369, 16373, 16376, 16379,
+    16381, 16383, 16384,
+#endif
 };
 
 static inline int32_t lut_sin_q14(uint32_t ph_q32)
@@ -69,18 +185,43 @@ static uint32_t isqrt64(uint64_t x)
     return (uint32_t)res;
 }
 
+/* Compute round(num * 2^32 / den) for 0 < num < den using 32-bit restoring division (no libgcc). */
+static uint32_t ratio_q32(uint32_t num, uint32_t den)
+{
+    uint32_t rem = num;
+    uint32_t q = 0;
+    int bit;
+    for (bit = 31; bit >= 0; bit--) {
+        int carry = (rem >> 31) != 0;
+        rem <<= 1;
+        if (carry || rem >= den) {
+            rem -= den;
+            q |= (1U << bit);
+        }
+    }
+    return q + ((rem >= (den - rem)) ? 1U : 0U);
+}
+
 /* Freestanding integer atan2 returning Q32 phase (-2^31..+2^31 == -pi..+pi, < 0.015 deg error) */
 static int32_t atan2_q32(int32_t y, int32_t x)
 {
-    int32_t ax = x < 0 ? -x : x;
-    int32_t ay = y < 0 ? -y : y;
-    int32_t mx = ax > ay ? ax : ay;
-    int32_t mn = ax < ay ? ax : ay;
+    uint32_t ax = (uint32_t)(x < 0 ? -(int64_t)x : (int64_t)x);
+    uint32_t ay = (uint32_t)(y < 0 ? -(int64_t)y : (int64_t)y);
+    uint32_t mx = ax > ay ? ax : ay;
+    uint32_t mn = ax < ay ? ax : ay;
     int32_t r_q15, r2, p, t_q14, ang_q14;
 
-    if (mx == 0)
+    if (mx == 0U)
         return 0;
-    r_q15 = (int32_t)(((int64_t)mn << 15) / mx);
+    if (mn == mx) {
+        r_q15 = 32768;
+    } else {
+        while (mx > 65535U) {
+            mx >>= 1;
+            mn >>= 1;
+        }
+        r_q15 = (int32_t)((mn << 15) / mx);
+    }
     r2 = (int32_t)(((int64_t)r_q15 * r_q15 + 16384) >> 15);
     p = 3108 + (int32_t)(((int64_t)(-852) * r2 + 16384) >> 15);
     p = -6723 + (int32_t)(((int64_t)p * r2 + 16384) >> 15);
@@ -95,15 +236,19 @@ static int32_t atan2_q32(int32_t y, int32_t x)
     return (int32_t)((uint32_t)ang_q14 << 17);
 }
 
-/* ns -> samples (integer); fs_khz * ns stays below 2^31 for ns < 139 us at 15.36 MHz. */
+/* ns -> samples (integer); fs_khz <= 32000, ns <= 64000 => product <= 2.048e9 < 2^31. */
 static int32_t ns_to_samples(int32_t fs_khz, int32_t ns)
 {
-    return (int32_t)(((int64_t)fs_khz * ns + 500000) / 1000000);
+    uint32_t p = (uint32_t)fs_khz * (uint32_t)ns;
+    return (int32_t)((p + 500000U) / 1000000U);
 }
 
 static int32_t ns_to_q8(int32_t fs_khz, int32_t ns)
 {
-    return (int32_t)(((int64_t)fs_khz * ns * 256 + 500000) / 1000000);
+    uint32_t p = (uint32_t)fs_khz * (uint32_t)ns;
+    uint32_t q = p / 1000000U;
+    uint32_t r = p - q * 1000000U;
+    return (int32_t)((q << 8) + ((r << 8) + 500000U) / 1000000U);
 }
 
 static int32_t iabs32(int32_t x) { return x < 0 ? -x : x; }
@@ -140,12 +285,12 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     int32_t act_len_q8;
     int i;
 
-    if ((int)std < 0 || (int)std > 1 || fs_khz < 3000 || fs_khz > 32000)
+    if ((unsigned)std > 1U || fs_khz < 3000 || fs_khz > 32000)
         return -1;
     s = &std_tab[std];
 
-    memset(d, 0, sizeof(*d));
-    memset(d->frame_uv, 128, sizeof(d->frame_uv));
+    cvbs_memset(d, 0, sizeof(*d));
+    cvbs_memset(d->frame_uv, 128, sizeof(d->frame_uv));
 
     d->std_is_ntsc = (std == CVBS_NTSC) ? 1 : 0;
     d->line_nom_q8 = ns_to_q8(fs_khz, s->line_ns);
@@ -154,7 +299,7 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     d->win_q8 = d->line_nom_q8 / 12; /* ~ +/-5.3 us */
     d->act_start_q8 = ns_to_q8(fs_khz, s->act_start_ns);
     act_len_q8 = ns_to_q8(fs_khz, s->act_len_ns);
-    d->step_q16 = (int32_t)(((int64_t)act_len_q8 << 8) / CVBS_OUT_WIDTH);
+    d->step_q16 = (int32_t)(((uint32_t)act_len_q8 << 8) / CVBS_OUT_WIDTH);
     d->tip_from = ns_to_samples(fs_khz, 1000);
     d->tip_to = ns_to_samples(fs_khz, 3700);
     d->blank_from = ns_to_samples(fs_khz, s->blank_from_ns);
@@ -171,7 +316,7 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     d->field_k_hi = s->lines_per_frame / 2 + 2;
     d->len_k[0] = s->lines_per_frame / 2 - 1;
     d->len_k[1] = s->lines_per_frame / 2;
-    d->field_q8 = (int32_t)((int64_t)d->line_nom_q8 * s->lines_per_frame / 2);
+    d->field_q8 = (int32_t)(((int64_t)d->line_nom_q8 * s->lines_per_frame) >> 1);
     d->stale_t = (d->field_q8 >> 8) * 3 / 2;
     d->height = s->height;
     d->white_num = s->white_num;
@@ -198,7 +343,7 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     if ((uint32_t)fs_hz > s->fsc_hz * 2U + 500000U) {
         int m, c_q14 = 16384;
         d->chroma_capable = 1;
-        d->fsc_dphi_q32 = (uint32_t)((((uint64_t)s->fsc_hz << 32) + ((uint32_t)fs_hz / 2U)) / (uint32_t)fs_hz);
+        d->fsc_dphi_q32 = ratio_q32(s->fsc_hz, (uint32_t)fs_hz);
         d->notch_stride = 1;
         for (m = 1; m <= 4; m++) {
             c_q14 = lut_cos_q14((uint32_t)m * d->fsc_dphi_q32);
@@ -309,8 +454,10 @@ static void update_color_burst(cvbs_decoder_t *d, uint32_t start_q8)
 
     /* B = (-I_s, -I_c) in raw units * 16 (extra 4 fractional bits for weak-burst precision) */
     {
-        int32_t b_re = (int32_t)((-2 * acc_s) / ((int64_t)n * 1024));
-        int32_t b_im = (int32_t)((-2 * acc_c) / ((int64_t)n * 1024));
+        int32_t s_scaled = (int32_t)((-acc_s) / 512);
+        int32_t c_scaled = (int32_t)((-acc_c) / 512);
+        int32_t b_re = s_scaled / n;
+        int32_t b_im = c_scaled / n;
         int32_t amp16 = (int32_t)isqrt64((uint64_t)((int64_t)b_re * b_re + (int64_t)b_im * b_im));
         int32_t white16 = ((sync_depth * d->white_num) / d->white_den) << 4;
         /* Plausible burst: 2.5% .. 65% of 100-IRE white span (nominal 20% = 40 IRE p-p) */
@@ -497,16 +644,121 @@ static void resample_scalar_buf(const cvbs_decoder_t *d, const int16_t *src, int
  * with a zero-phase 8x4 boxcar cascade (group delay = 0.000 samples, >> 5), apply 1H PAL delay comb,
  * and write 360 NV12 (Cb, Cr) pairs into d->frame_uv.
  */
+#if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(CVBS_SCALAR_UV)
+/* Four adjacent chroma outputs. Weighted sums keep the full signed
+ * difference even when adjacent samples span the entire int16 range. */
+static inline int16x4_t chroma4(const int16_t *src, uint8x8_t ia, int16x4_t f,
+                               int32_t scale, int16_t *prev, int comb)
+{
+    uint8x16_t bytes = vreinterpretq_u8_s16(vld1q_s16(src));
+    uint8x8x2_t win = {{ vget_low_u8(bytes), vget_high_u8(bytes) }};
+    int16x4_t a = vreinterpret_s16_u8(vtbl2_u8(win, ia));
+    int16x4_t b = vreinterpret_s16_u8(vtbl2_u8(win, vadd_u8(ia, vdup_n_u8(2))));
+    int32x4_t sum = vmull_s16(a, vsub_s16(vdup_n_s16(256), f));
+    sum = vmlal_s16(sum, b, f);
+    int32x4_t val = vshrq_n_s32(vmulq_n_s32(vshrq_n_s32(sum, 8), scale), 14);
+    int32x4_t out = comb ? vhaddq_s32(val, vmovl_s16(vld1_s16(prev))) : val;
+    vst1_s16(prev, vmovn_s32(val));
+    return vqmovn_s32(out);
+}
+
+static void render_uv_neon(cvbs_decoder_t *d, const int16_t *u, const int16_t *v,
+                           int sub, int cb, int cr, uint8_t *out)
+{
+    int step = 2 * d->step_q16;
+    int32x4_t pos = {sub, sub + step, sub + 2 * step, sub + 3 * step};
+    for (int x = 0; x < CVBS_OUT_WIDTH / 2; x += 4) {
+        int base = (sub + x * step) >> 16;
+        int16x4_t rel = vsub_s16(vshrn_n_s32(pos, 16), vdup_n_s16((int16_t)base));
+        /* Each 16-bit index becomes a pair of byte offsets (2i, 2i+1). */
+        uint8x8_t ia = vreinterpret_u8_s16(vmla_n_s16(vdup_n_s16(256), rel, 514));
+        int16x4_t f = vreinterpret_s16_u16(vshr_n_u16(vreinterpret_u16_s16(vmovn_s32(pos)), 8));
+        int16x4_t a = chroma4(u + base, ia, f, cb, d->pal_prev_u + x, d->pal_comb_valid);
+        int16x4_t b = chroma4(v + base, ia, f, cr, d->pal_prev_v + x, d->pal_comb_valid);
+        int16x4x2_t pair = vzip_s16(a, b);
+        int16x8_t uv = vcombine_s16(pair.val[0], pair.val[1]);
+        uv = vmaxq_s16(vdupq_n_s16(-112), vminq_s16(vdupq_n_s16(112), uv));
+        vst1_u8(out + 2*x, vmovn_u16(vreinterpretq_u16_s16(vaddq_s16(uv, vdupq_n_s16(128)))));
+        pos = vaddq_s32(pos, vdupq_n_s32(4 * step));
+    }
+}
+#endif
+
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* Four consecutive sliding sums of four samples. */
+static inline int32x4_t sum4(int32x4_t a, int32x4_t b)
+{
+    int32x4_t even = vaddq_s32(a, vextq_s32(a, b, 2));
+    int32x4_t odd = vaddq_s32(vextq_s32(a, b, 1), vextq_s32(a, b, 3));
+    return vaddq_s32(even, odd);
+}
+
+/* An 8-tap box is two 4-tap boxes offset by four. Apply the other
+ * 4-tap box first and keep adjacent 4x4 sums in registers. Round only
+ * after combining them, exactly as in the scalar 8x4 cascade.
+ * count outputs consume count + 10 initialized input samples. */
+static void filter_chroma_neon(const int32_t *src, int16_t *dst, int count)
+{
+    int i = 0;
+    if (count >= 6) {
+        int32x4_t a = vld1q_s32(src + 4);
+        int32x4_t b = vld1q_s32(src + 8);
+        int32x4_t first = sum4(vld1q_s32(src), a);
+        int32x4_t last = sum4(a, b);
+        int32x4_t prev = sum4(first, last);
+        for (; i + 16 <= count + 10; i += 4) {
+            int32x4_t next = vld1q_s32(src + i + 12);
+            int32x4_t box = sum4(b, next);
+            int32x4_t cur = sum4(last, box);
+            vst1_s16(dst + i, vrshrn_n_s32(vaddq_s32(prev, cur), 5));
+            prev = cur;
+            last = box;
+            b = next;
+        }
+    }
+    /* The final 2 to 5 outputs use the equivalent triangular weights. */
+    for (; i < count; ++i) {
+        const int32_t *p = src + i;
+        int32_t sum = p[0] + p[10] + 2*(p[1] + p[9]) + 3*(p[2] + p[8])
+                    + 4*(p[3] + p[4] + p[5] + p[6] + p[7]);
+        dst[i] = (int16_t)((sum + 16) >> 5);
+    }
+}
+
+/* Mix and filter one tile at a time. The 8x4 cascade needs ten samples
+ * beyond the output. Carry them across tile boundaries without re-mixing. */
+static void mix_filter_neon(const int16_t *src, int16_t *u, int16_t *v,
+                            int count, uint32_t phase, uint32_t step)
+{
+    enum { TILE = 128, EXTRA = 10 };
+    int32_t us[TILE + EXTRA], vs[TILE + EXTRA];
+    int kept = 0;
+    for (int x = 0; x < count; x += TILE) {
+        int n = count - x < TILE ? count - x : TILE;
+        for (int i = kept; i < n + EXTRA; ++i) {
+            unsigned idx = phase >> 22;
+            int32_t c = src[x + i];
+            us[i] = (c * k_qsin_q14[idx]) >> 13;
+            vs[i] = (c * k_qsin_q14[idx + 256]) >> 13;
+            phase += step;
+        }
+        filter_chroma_neon(us, u + x, n);
+        filter_chroma_neon(vs, v + x, n);
+        if (x + n < count) {
+            cvbs_memcpy(us, us + TILE, EXTRA * sizeof(*us));
+            cvbs_memcpy(vs, vs + TILE, EXTRA * sizeof(*vs));
+            kept = EXTRA;
+        }
+    }
+}
+#endif
+
 static void demod_line_chroma_nv12(cvbs_decoder_t *d, const int16_t *c_pad, uint32_t line_base,
                                    uint32_t base, int32_t sub, int row, int32_t span)
 {
     uint8_t *uv_out = &d->frame_uv[(size_t)(row >> 1) * CVBS_OUT_WIDTH];
-    int32_t u_s[CVBS_UP_SRC_MAX + 16];
-    int32_t v_s[CVBS_UP_SRC_MAX + 16];
-    int32_t u8[CVBS_UP_SRC_MAX + 8];
-    int32_t v8[CVBS_UP_SRC_MAX + 8];
-    int16_t u_bb[CVBS_UP_SRC_MAX + 4];
-    int16_t v_bb[CVBS_UP_SRC_MAX + 4];
+    int16_t u_bb[CVBS_UP_SRC_MAX + 8];
+    int16_t v_bb[CVBS_UP_SRC_MAX + 8];
     int32_t white_span = (span * d->white_num) / d->white_den;
     int32_t pll_amp16 = (int32_t)isqrt64((uint64_t)((int64_t)d->pll_c * d->pll_c +
                                                     (int64_t)d->pll_s * d->pll_s));
@@ -536,6 +788,12 @@ static void demod_line_chroma_nv12(cvbs_decoder_t *d, const int16_t *c_pad, uint
     dphi_eff = d->fsc_dphi_q32 + (uint32_t)drift_per_samp;
     th = t0 * d->fsc_dphi_q32 - ph0 + (uint32_t)(dt0 * drift_per_samp);
 
+    /* Chroma mixing and filtering */
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    mix_filter_neon(c_pad, u_bb, v_bb, n_c - 10, th, dphi_eff);
+#else
+    int32_t u_s[CVBS_UP_SRC_MAX + 16];
+    int32_t v_s[CVBS_UP_SRC_MAX + 16];
     for (k = 0; k < n_c; k++) {
         int32_t cv = (int32_t)c_pad[k];
         u_s[k] = (cv * lut_sin_q14(th)) >> 13; /* 2 * C(t) * sin(th) => U in raw units */
@@ -545,6 +803,8 @@ static void demod_line_chroma_nv12(cvbs_decoder_t *d, const int16_t *c_pad, uint
 
     /* Zero-phase 8x4 running boxcar cascade (total gain 32 -> >> 5, 0.000 sample delay) */
     {
+        int32_t u8[CVBS_UP_SRC_MAX + 8];
+        int32_t v8[CVBS_UP_SRC_MAX + 8];
         int32_t su = 0, sv = 0;
         for (k = 0; k < 8; k++) {
             su += u_s[k];
@@ -563,13 +823,23 @@ static void demod_line_chroma_nv12(cvbs_decoder_t *d, const int16_t *c_pad, uint
             v_bb[k] = (int16_t)((v8[k] + v8[k + 1] + v8[k + 2] + v8[k + 3] + 16) >> 5);
         }
     }
+#endif
 
     /* NV12 BT.601 scaling: Cb = 128 + 257 * (U / white_span) * ACC, Cr = 128 + 182 * (V / white_span) * ACC */
-    scale_cb_q14 = (int32_t)((((int64_t)257 * acc_q8) << 14) / ((int64_t)256 * white_span));
-    scale_cr_q14 = (int32_t)((((int64_t)182 * acc_q8) << 14) / ((int64_t)256 * white_span));
+    scale_cb_q14 = (int32_t)(((uint32_t)(257 * acc_q8) << 6) / (uint32_t)white_span);
+    scale_cr_q14 = (int32_t)(((uint32_t)(182 * acc_q8) << 6) / (uint32_t)white_span);
     if (!d->std_is_ntsc && d->pal_v_sign < 0)
         scale_cr_q14 = -scale_cr_q14;
 
+#if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(CVBS_SCALAR_UV)
+    /* Four chroma pixels span six luma steps. up_ok guarantees that both
+     * interpolation taps fit the 8-sample window, including at the right edge. */
+    if (d->up_ok) {
+        for (k = 1; k <= 7; ++k)
+            u_bb[d->up_src_n+k] = v_bb[d->up_src_n+k] = 0;
+        render_uv_neon(d, u_bb, v_bb, sub, scale_cb_q14, scale_cr_q14, uv_out);
+    } else
+#endif
     for (cx = 0; cx < CVBS_OUT_WIDTH / 2; cx++) {
         int32_t pos = sub + (2 * cx) * d->step_q16;
         int32_t idx = pos >> 16;
@@ -606,13 +876,53 @@ static int line_in_gap(const cvbs_decoder_t *d, uint32_t start_q8)
            (int32_t)(start_q8 + (uint32_t)d->line_nom_q8 - (d->gap_start_t << 8)) >= 0;
 }
 
+/* raw has a halo of at least 5 + stride on each side. Keeping the same
+ * origin for both outputs avoids conditional stores in the notch filter. */
+static void separate_yc(const int16_t *raw, int16_t *c, int16_t *y,
+                        int n, int m, int32_t na, int32_t nb)
+{
+    int16_t tmp[CVBS_UP_SRC_MAX + 16];
+    int i = 0;
+    raw -= 5;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    /* The Q15 coefficients from decoder_init fit signed 16 bits.
+     * Accumulate the two side taps separately to avoid a 16-bit sum. */
+    for (; i + 8 <= n + 11; i += 8) {
+        int16x8_t center = vld1q_s16(raw + i);
+        int16x8_t left = vld1q_s16(raw + i - m);
+        int16x8_t right = vld1q_s16(raw + i + m);
+        int32x4_t lo = vmull_n_s16(vget_low_s16(center), (int16_t)na);
+        int32x4_t hi = vmull_n_s16(vget_high_s16(center), (int16_t)na);
+        lo = vmlal_n_s16(lo, vget_low_s16(left), (int16_t)nb);
+        hi = vmlal_n_s16(hi, vget_high_s16(left), (int16_t)nb);
+        lo = vmlal_n_s16(lo, vget_low_s16(right), (int16_t)nb);
+        hi = vmlal_n_s16(hi, vget_high_s16(right), (int16_t)nb);
+        int16x8_t lum = vcombine_s16(vrshrn_n_s32(lo, 15), vrshrn_n_s32(hi, 15));
+        vst1q_s16(tmp + i, lum);
+        vst1q_s16(c + i, vsubq_s16(center, lum));
+    }
+#endif
+    for (; i < n + 11; ++i) {
+        int32_t sides = (int32_t)raw[i - m] + raw[i + m];
+        int32_t lum = (na * raw[i] + nb * sides + 16384) >> 15;
+        tmp[i] = (int16_t)lum;
+        c[i] = (int16_t)(raw[i] - lum);
+    }
+    for (i = 0; i < n + 2; ++i) {
+        int32_t lum = tmp[i + 5];
+        int32_t detail = lum - ((tmp[i + 4] + tmp[i + 6]) >> 1);
+        y[i] = (int16_t)(lum + ((detail * 3) >> 4));
+    }
+}
+
 static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsync)
 {
     int first, row;
     uint32_t base;
     int32_t frac0, sub, gain_q16, blank, span;
     uint8_t *out;
-    int in_gap = line_in_gap(d, start_q8);
+    int in_gap = line_in_gap(d, start_q8) ||
+                 (d->low_latency && d->locked && !is_hsync && d->coast_cnt >= 3);
 
     if (is_hsync && !in_gap) {
         update_levels(d, start_q8 >> 8);
@@ -634,7 +944,7 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
             uint32_t now = start_q8 >> 8;
             if (pair < d->height && (int32_t)(now - d->row_t[row]) > d->stale_t &&
                 (int32_t)(now - d->row_t[pair]) <= d->stale_t) {
-                memcpy(&d->frame[row * CVBS_OUT_WIDTH], &d->frame[pair * CVBS_OUT_WIDTH], CVBS_OUT_WIDTH);
+                cvbs_memcpy(&d->frame[row * CVBS_OUT_WIDTH], &d->frame[pair * CVBS_OUT_WIDTH], CVBS_OUT_WIDTH);
                 d->row_t[row] = d->row_t[pair];
                 if (d->low_latency && d->on_line)
                     d->on_line(row, &d->frame[row * CVBS_OUT_WIDTH], CVBS_OUT_WIDTH, d->user);
@@ -670,16 +980,18 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
         int16_t y_src[CVBS_UP_SRC_MAX + 16] __attribute__((aligned(16)));
         int16_t c_pad[CVBS_UP_SRC_MAX + 16] __attribute__((aligned(16)));
         const int16_t *luma_in;
+        const int16_t *raw;
         const int pad = 10;
         int total = d->up_src_n + 24;
         uint32_t b_pad = (base - (uint32_t)pad) & RING_MASK;
         int i;
 
         if (b_pad + (uint32_t)total <= RING_SIZE) {
-            memcpy(raw_pad, &d->ring[b_pad], (size_t)total * sizeof(int16_t));
+            raw = &d->ring[b_pad + (uint32_t)pad];
         } else {
             for (i = 0; i < total; i++)
                 raw_pad[i] = d->ring[(b_pad + (uint32_t)i) & RING_MASK];
+            raw = raw_pad + pad;
         }
 
         if (d->color_locked && d->levels_valid && d->coast_cnt <= 2) {
@@ -688,30 +1000,15 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
              *   y_notch[i] = a * raw[i] + b * (raw[i - m] + raw[i + m]),  a + 2*b*cos(m*w_sc) == 0
              *   c[i]       = raw[i] - y_notch[i]                          (exact 1.0 * C(t) at f_sc)
              */
-            const int16_t *raw = raw_pad + pad;
-            const int m = d->notch_stride;
-            const int32_t na = d->notch_a_q15, nb = d->notch_b_q15;
-            int n_luma = d->up_src_n + 2;
-            int16_t y_tmp[CVBS_UP_SRC_MAX + 16];
-
-            for (i = -5; i <= d->up_src_n + 5; i++) {
-                int32_t r0 = raw[i];
-                int32_t yn = (na * r0 + nb * ((int32_t)raw[i - m] + (int32_t)raw[i + m]) + 16384) >> 15;
-                c_pad[i + 5] = (int16_t)(r0 - yn);
-                if (i >= -1 && i <= n_luma)
-                    y_tmp[i + 1] = (int16_t)yn;
-            }
-            for (i = 0; i < n_luma; i++) {
-                int32_t yc = y_tmp[i + 1];
-                int32_t det = yc - ((y_tmp[i] + y_tmp[i + 2]) >> 1);
-                y_src[i] = (int16_t)(yc + ((det * 3) >> 4));
-            }
+            separate_yc(raw, c_pad, y_src, d->up_src_n, d->notch_stride,
+                        d->notch_a_q15, d->notch_b_q15);
             luma_in = y_src;
             demod_line_chroma_nv12(d, c_pad, start_q8 >> 8, base, sub, row, span);
         } else {
-            luma_in = raw_pad + pad;
+            luma_in = raw;
             d->pal_comb_valid = 0;
-            memset(&d->frame_uv[(size_t)(row >> 1) * CVBS_OUT_WIDTH], 128, CVBS_OUT_WIDTH);
+            if (d->chroma_capable)
+                cvbs_memset(&d->frame_uv[(size_t)(row >> 1) * CVBS_OUT_WIDTH], 128, CVBS_OUT_WIDTH);
         }
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -733,7 +1030,7 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
             ((d->low_latency && (d->progressive || d->fields == 0)) ||
              (int32_t)(d->row_t[row] - d->row_t[pair]) > d->stale_t)) {
             uint8_t *dst = &d->frame[pair * CVBS_OUT_WIDTH];
-            memcpy(dst, out, CVBS_OUT_WIDTH);
+            cvbs_memcpy(dst, out, CVBS_OUT_WIDTH);
             d->row_t[pair] = d->row_t[row] - (uint32_t)(d->field_q8 >> 8);
             if (d->low_latency && d->on_line)
                 d->on_line(pair, dst, CVBS_OUT_WIDTH, d->user);
@@ -818,7 +1115,7 @@ static void line_start(cvbs_decoder_t *d, uint32_t s_q8, int measured)
         }
     }
 
-    if (d->coast_cnt > MAX_COAST)
+    if (d->coast_cnt > (d->low_latency ? LIVE_MAX_COAST : MAX_COAST))
         unlock(d);
 }
 

@@ -12,8 +12,8 @@ sh analog/view/wtfos/install.sh
 ## Live control (no reboot)
 
 - **Choose the video source (`/blackbox/analog_view.mailbox`):**
-  - `vring:0B6DA000` — Phase 4 continuous `video_ring_t` stream (7.68 MB/s `int8` → low-latency CVBS decoder at 60/50 fps).
-  - `0B6DA000` (or `file:/blackbox/test.box`) — `frame_mailbox_t` mailbox.
+  - `vring:0B6E0000` — Phase 4 continuous `video_ring_t` stream (7.68 MB/s `int8` → low-latency CVBS decoder at 60/50 fps).
+  - `0B6E0000` (or `file:/blackbox/test.box`) — `frame_mailbox_t` mailbox.
   - `snap` — continuous `/dev/analog_fm` stream from `analog_dma.ko` when it is loaded; otherwise a mosaic of fast snapshots on the ARM with a `−1.5 MHz` DDC + IQ ÷2 filter.
 - **Change channel live (`/blackbox/analog_view.ch`):**
   ```bash

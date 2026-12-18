@@ -1,0 +1,309 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Generated Watch /4 arithmetic model, C99. No runtime, firmware or I/O.
+ * Requires signed arithmetic right shift and two's complement narrowing.
+ * Reset on the first group and after discontinuities. Input is packed IQ
+ * (I low, Q high), 256 words per chunk. Provide 64 outputs per chunk. */
+#include <stdint.h>
+#include <stddef.h>
+
+@STATE@
+
+#define LANES for (unsigned k = 0; k < 8; ++k)
+#ifndef XC_POST_ONLY
+static const uint32_t constants[][8] = {
+@POOL@
+};
+
+static inline uint32_t xc_half(uint32_t x)
+{
+    return ((x >> 1) & 0x7fff7fffU) | (x & 0x80008000U);
+}
+
+static inline uint32_t xc_add16(uint32_t a, uint32_t b)
+{
+    return ((a + b) & 65535U) | (((a & 0xffff0000U) + b) & 0xffff0000U);
+}
+
+static inline void xc_permute(uint32_t *dst, const uint32_t *src, const uint32_t *cfg)
+{
+    /* Both halfwords of a word move together in every generated selector. */
+    LANES dst[k] = src[(cfg[k >> 2] >> ((k & 3)*8 + 1)) & 7U];
+}
+
+static inline void xc_product(uint32_t *p, const uint32_t *a, const uint32_t *b)
+{
+    LANES {
+        int32_t i = (int16_t)a[k], q = (int16_t)(a[k] >> 16);
+        int32_t u = (int16_t)b[k], v = (int16_t)(b[k] >> 16);
+        p[k] = (uint32_t)(i*u) + (uint32_t)(q*v);
+        p[k+8] = (uint32_t)(q*u - i*v);
+    }
+}
+
+static inline void xc_group(uint32_t r[12][8], const uint32_t *iq, uint32_t mag[8])
+{
+    uint32_t parts[16];
+@BODY@
+}
+
+#endif
+
+#ifndef XC_NATIVE_POST_REPLAY
+static inline int16_t xc_clean(int32_t prev, int32_t center, int32_t next)
+{
+    /* A median of three is the center clipped to the two neighbors. */
+    int32_t lo = prev < next ? prev : next, hi = prev > next ? prev : next;
+    if (center - hi > 6500) return (int16_t)hi;
+    if (lo - center > 6500) return (int16_t)lo;
+    return (int16_t)center;
+}
+
+#endif
+
+static void xc_reset(struct fm_neon_state *st, const uint32_t *iq, int reset)
+{
+    if (reset) {
+        st->prev_w = st->prev_zf = iq[0];
+        st->px = st->py = 0;
+        st->prev_sh = -100;
+        st->dead = st->n_dead = 0;
+        st->last_ang = st->dsp_s0 = st->dsp_s1 = 0;
+        st->dsp_init = 1;
+    }
+}
+
+#ifndef XC_NATIVE_POST_REPLAY
+static void xc_reduce8(struct fm_neon_state *st, const uint32_t *angle,
+                       const uint32_t *mag, int16_t *buffer, uint32_t *env)
+{
+    LANES {
+        int16_t a = mag[k] < 8 ? st->last_ang : (int16_t)angle[k];
+        *env += mag[k] > (1U << 24) ? (1U << 24) : mag[k];
+        buffer[k] = xc_clean(st->dsp_s0, st->dsp_s1, a);
+        st->last_ang = a;
+        st->dsp_s0 = st->dsp_s1;
+        st->dsp_s1 = a;
+    }
+}
+
+static void xc_complete(struct fm_neon_state *st, int16_t *buffer, uint32_t env,
+                        int16_t *q14, int8_t *packed)
+{
+    uint32_t was_dead = st->dead;
+    st->dead = was_dead ? env <= 1900U : env < 1100U;
+    int32_t sh = 1;
+    for (uint32_t v = env; v > 1; v >>= 1) ++sh;
+    if (st->dead) st->n_dead += 64;
+    if (st->prev_sh != -100 && (sh - st->prev_sh >= 6 || st->prev_sh - sh >= 6))
+        buffer[0] = buffer[1] = buffer[2] = buffer[3];
+    st->prev_sh = sh;
+    for (unsigned j = 0; j < 64; ++j) {
+        int16_t out = (was_dead || st->dead) ? (int16_t)-32768 : buffer[j];
+        if (q14) *q14++ = out;
+        if (packed) *packed++ = (int8_t)(((int32_t)out + 128) >> 8);
+    }
+}
+
+#endif
+
+#if defined(XC_BUFFERED_GROUPS) || defined(XC_POST_ONLY)
+/* One chunk. Pass a prior state or set reset on the first input after a gap.
+ * Each vector has eight 32-bit lanes. The caller owns all scratch storage. */
+void xc_prepare(struct fm_neon_state *st, const uint32_t *iq, int reset,
+                uint32_t entry[24])
+{
+    xc_reset(st, iq, reset);
+    LANES {
+        entry[k] = 1U;
+        entry[8+k] = st->prev_zf;
+        entry[16+k] = (uint32_t)((k & 1) ? st->py : st->px);
+    }
+}
+
+#ifdef XC_NATIVE_POST_REPLAY
+#include "xc_post_replay.h"
+#endif
+
+/* Pairs of angle and magnitude vectors in stream order, then two saved
+ * history vectors in a separate array. Either output pointer may be NULL. */
+void xc_finish(struct fm_neon_state *st, const uint32_t intermediate[128],
+               const uint32_t history[16], int16_t *q14, int8_t *packed)
+{
+#ifdef XC_NATIVE_POST_REPLAY
+    xc_post_replay(st, intermediate, q14, packed);
+#else
+    int16_t buffer[64];
+    uint32_t env = 0;
+    for (unsigned j = 0; j < 64; j += 8) {
+        const uint32_t *angle = intermediate + 2*j;
+        xc_reduce8(st, angle, angle+8, buffer+j, &env);
+    }
+    xc_complete(st, buffer, env, q14, packed);
+#endif
+    st->prev_zf = history[@LAST@];
+    st->px = (int32_t)history[14];
+    st->py = (int32_t)history[15];
+}
+#endif
+
+#ifndef XC_POST_ONLY
+#ifdef XC_BUFFERED_GROUPS
+#if XC_BUFFERED_GROUPS != 8
+#error Watch /4 requires eight groups per chunk
+#endif
+static void xc_leaf_model(const uint32_t *iq, const uint32_t entry[24],
+                          uint32_t intermediate[128], uint32_t history[16])
+{
+    uint32_t r[12][8], mag[8];
+    LANES {
+        r[0][k] = entry[k];
+        r[6][k] = entry[8+k];
+        r[7][k] = entry[16+k];
+    }
+    for (unsigned pass = 0; pass < XC_BUFFERED_GROUPS; ++pass) {
+        xc_group(r, iq + 32*pass, mag);
+        LANES {
+            intermediate[16*pass+k] = r[4][k];
+            intermediate[16*pass+8+k] = r[8][k];
+        }
+    }
+    LANES {
+        history[k] = r[6][k];
+        history[8+k] = r[7][k];
+    }
+}
+#endif
+
+static void xc_run(const uint32_t *iq, int16_t *q14, int8_t *packed,
+                   struct fm_neon_state *st, uint32_t chunks, int reset)
+{
+    if (!chunks) return;
+#ifndef XC_BUFFERED_GROUPS
+    xc_reset(st, iq, reset);
+    uint32_t r[12][8], mag[8];
+    LANES {
+        r[0][k] = @VI0@;
+        r[6][k] = st->prev_zf;
+        r[7][k] = (uint32_t)((k & 1) ? st->py : st->px);
+    }
+#endif
+    for (uint32_t c = 0; c < chunks; ++c, iq += 256) {
+#ifdef XC_BUFFERED_GROUPS
+        uint32_t entry[24], intermediate[128], history[16];
+        xc_prepare(st, iq, reset && !c, entry);
+        xc_leaf_model(iq, entry, intermediate, history);
+        xc_finish(st, intermediate, history, q14, packed);
+#else
+        uint32_t env = 0;
+        int16_t buffer[64];
+        for (unsigned j = 0; j < 64; j += 8) {
+            xc_group(r, iq + 4*j, mag);
+            xc_reduce8(st, r[1], mag, buffer+j, &env);
+        }
+        xc_complete(st, buffer, env, q14, packed);
+#endif
+        if (q14) q14 += 64;
+        if (packed) packed += 64;
+    }
+#ifndef XC_BUFFERED_GROUPS
+    st->prev_zf = r[6][@LAST@];
+    st->px = (int32_t)r[7][6];
+    st->py = (int32_t)r[7][7];
+#endif
+}
+
+void xc_demod(const uint32_t *iq, int16_t *out, struct fm_neon_state *st,
+              uint32_t chunks, int reset)
+{
+    xc_run(iq, out, NULL, st, chunks, reset);
+}
+
+void xc_packed(const uint32_t *iq, int8_t *out, struct fm_neon_state *st,
+               uint32_t chunks, int reset)
+{
+    xc_run(iq, NULL, out, st, chunks, reset);
+}
+#undef LANES
+
+/* Zero-initialize xc_stream before first use. One millisecond per call. Pass NULL IQ for each known missing slot.
+ * Radio edge timing and publication remain with the caller. */
+struct xc_stream {
+    struct fm_neon_state state;
+    unsigned continuous;
+};
+
+void xc_slot(struct xc_stream *stream, const uint32_t *iq, int8_t *video, int before_pause)
+{
+    if (!iq) {
+        for (unsigned j = 0; j < 7680; ++j) video[j] = -128;
+        stream->continuous = 0;
+        return;
+    }
+    xc_packed(iq, video, &stream->state, 120, !stream->continuous);
+    if (before_pause)
+        for (unsigned j = 6144; j < 7680; ++j) video[j] = -128;
+    stream->state.n_dead = 0;
+    stream->continuous = !before_pause;
+}
+
+/* Optional standalone test. Build with -DXC_SELFTEST and call xc_selftest()
+ * or run main. The reference digest is independent of host byte order. */
+#ifdef XC_SELFTEST
+/* Caller supplies a monotonically increasing 32-bit cycle counter.
+ * Measure 120 separate calls, excluding stimulus generation and hashing.
+ * A nonzero return invalidates the report. */
+struct xc_measurement {
+    uint32_t digest, total, worst;
+};
+
+int xc_measure(uint32_t (*cycles)(void), struct xc_measurement *report)
+{
+    uint32_t seed = 41, hash = 2166136261U, iq[256];
+    struct fm_neon_state state;
+    int16_t q14[64];
+    uint32_t total = 0, worst = 0;
+    report->digest = report->total = report->worst = 0;
+    for (unsigned n = 0; n < 120; ++n) {
+        for (unsigned i = 0; i < 256; ++i) {
+            seed = 1664525U*seed + 1013904223U;
+            switch (n % 11) {
+            case 0: case 1: iq[i] = 0; break;
+            case 2: iq[i] = seed & 0x001f001fU; break;
+            case 3: iq[i] = 0x80008000U; break;
+            case 4: iq[i] = seed & 0x00ff00ffU; break;
+            default: iq[i] = seed; break;
+            }
+        }
+        uint32_t start = cycles ? cycles() : 0;
+        xc_demod(iq, q14, &state, 1, n % 29 == 0);
+        if (cycles) {
+            uint32_t elapsed = cycles() - start;
+            if (!elapsed || elapsed > UINT32_MAX-total) return 2;
+            if (elapsed > worst) worst = elapsed;
+            total += elapsed;
+        }
+        for (unsigned i = 0; i < 64; ++i) {
+            hash = (hash ^ (uint8_t)q14[i]) * 16777619U;
+            hash = (hash ^ (uint8_t)((uint16_t)q14[i] >> 8)) * 16777619U;
+        }
+    }
+    report->digest = hash;
+    if (hash != 0xcb0988ccU) return 1;
+    report->total = total;
+    report->worst = worst;
+    return 0;
+}
+
+volatile uint32_t xc_observed;
+int xc_selftest(void)
+{
+    struct xc_measurement report;
+    int status = xc_measure(NULL, &report);
+    xc_observed = report.digest;
+    return status;
+}
+#ifndef XC_NO_MAIN
+int main(void) { return xc_selftest(); }
+#endif
+#endif
+#endif /* !XC_POST_ONLY */

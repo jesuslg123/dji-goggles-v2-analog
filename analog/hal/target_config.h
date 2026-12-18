@@ -16,10 +16,11 @@
  *    Must lie in a Non-Secure modem-DDR region that Linux can map via /dev/mem without
  *    triggering f0480000.tzasc AND without overlapping DSP .data sections.
  *    Confirmed 2026-12-08: 0x11A00000 and 0x11F00000 hold live .data for XC4500 #0/#1
- *    (0x11F84E40..0x11FC4340). Use 0x0B6DA000 (5120 KB Non-Secure window) instead.
+ *    (0x11F84E40..0x11FC4340). Use 0x0B6E0000 (static Non-Secure window, avoiding
+ *    the live 12 KB header at 0x0B6DA000..0x0B6DD000 [C, hardware]) instead.
  */
 #ifndef ANALOG_MAILBOX_BASE
-#define ANALOG_MAILBOX_BASE ((void *)0x0B6DA000) /* [C] Non-Secure DDR, free of XC4500 .data */
+#define ANALOG_MAILBOX_BASE ((void *)0x0B6E0000) /* [C] static Non-Secure DDR, free of XC4500 .data */
 #endif
 
 /*

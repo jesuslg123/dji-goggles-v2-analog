@@ -5,7 +5,7 @@ Test mod for the analog receiver's **image output**. It shows a greyscale frame 
 > **Review note (2026‑12‑08):** see [../../docs/session-2026-12-08-findings-and-architecture.md](../../docs/session-2026-12-08-findings-and-architecture.md).
 > - **Cause of the hangs/reboots after ~6 s identified [C/I]:** `libduml_hal.so` / `libduml_frwk.so` open `/dev/watchdog` (`Watchdog_Init`/`Watchdog_Feed`) and only hand the watchdog back to the kernel when exiting on `SIGINT`; stopping `dji_gls_wm150` and starting `dji_gls_wm150_original` by hand from `adb` breaks the watchdog cycle and `RCCommon`. It must always be loaded through `wtfos-modloader`.
 > - **Latency and refresh stability:** `analog_view.c` currently allocates `2 × 4.66 MB` but calls `push_frame` only once on `fb[0]` and overwrites `va[0]` live with `mem_sync` every 8 ms. It should change to **real double-buffering** (`fb[0]` ↔ `fb[1]`, `768 × 480/576` NV12 = ~550–660 KB per buffer) synchronised with `duss_hal_display_wait_sync_signal`.
-> - **Mailbox address:** do not use `0x11F00000` (it overwrites `.data` of `XC4500 #1`); use `0x0B6DA000`.
+> - **Mailbox address:** do not use `0x11F00000` (it overwrites `.data` of `XC4500 #1`); use `0x0B6E0000`.
 
 Tags: **[C]** confirmed, **[I]** inferred, **[S]** assumed, **[?]** unknown.
 

@@ -102,6 +102,48 @@ static inline size_t dmi_build_silent_tune_pkt(uint8_t *out, size_t out_cap, uin
 }
 
 /*
+ * Radio scan request, DUML cmd_set=0x09 cmd_id=0x66, sent with dji_mb_ctrl to host 0x0E00.
+ *
+ * With bw = 1 the radio fills the IQ ring at 15.36 Msps (10 MHz channel, 3 x 61,440 B slots)
+ * instead of 30.72 Msps, so its own front end does the /2 the A7 otherwise pays for, and a single
+ * request keeps the ring running for about 2 s. Source: neonlightzz/goggles-v2-analog-sdr
+ * (README, docs/FINDINGS.md), also measured on V2 in docs/ceva-offload.md §22 [C].
+ * The R7 log string `P_L1C_HLC_SCAN_RACING_CHN_IND: num=%d, bw=%d, mode=%d, ch_info=[...]`
+ * (docs/radio-rx-chain.md 2.8) matches a {num, bw, channels} layout [I].
+ *
+ * Payload (34 bytes): u8 num = 16, u8 bw (1 = 10 MHz, 0 = 20 MHz), 16 x u16 LE nf (MHz - 3186).
+ * The list must have exactly 16 entries: a 1-entry payload reset the radio and the SoC on their
+ * unit [C per their notes]. This builder only ever writes 16 copies of one frequency.
+ * [C] R7 scan entry can clear the local watch flag (docs/ceva-offload.md §23).
+ * [?] A preceding SILENT_IND=1 does not establish RF silence during scan.
+ */
+#define DUML_CMD_ID_SET_VT_CONFIG 0x0Du /* cmd_set 0x09: forwarded as SET_VT_CONFIG_INFO */
+#define DUML_CMD_ID_SCAN 0x66u           /* cmd_set 0x09: racing-channel scan */
+#define DMI_SCAN_ENTRIES 16u
+#define DMI_SCAN_PAYLOAD_BYTES (2u + 2u * DMI_SCAN_ENTRIES)
+#define DMI_SCAN_BW_10MHZ 1u
+#define DMI_SCAN_BW_20MHZ 0u
+
+/* Returns DMI_SCAN_PAYLOAD_BYTES, or 0 if lo_mhz is out of range, bw invalid or `out` too small. */
+static inline size_t dmi_build_scan_payload(uint8_t *out, size_t out_cap, uint16_t lo_mhz, uint8_t bw) {
+    uint16_t nf;
+    unsigned i;
+
+    if (!out || out_cap < DMI_SCAN_PAYLOAD_BYTES || bw > 1u)
+        return 0;
+    if (lo_mhz < DMI_RF_MIN_MHZ || lo_mhz > DMI_RF_MAX_MHZ)
+        return 0;
+    nf = (uint16_t)(lo_mhz - DMI_RF_NF_OFFSET_MHZ);
+    out[0] = (uint8_t)DMI_SCAN_ENTRIES;
+    out[1] = bw;
+    for (i = 0; i < DMI_SCAN_ENTRIES; i++) {
+        out[2u + 2u * i] = (uint8_t)(nf & 0xFFu);
+        out[3u + 2u * i] = (uint8_t)(nf >> 8);
+    }
+    return DMI_SCAN_PAYLOAD_BYTES;
+}
+
+/*
  * Build a 17-byte DATA_WRITE_REQ (SDR_AP_CMD_SDR_DEBUG_WRITE, cmd_set=3, cmd_id=7) frame.
  * Payload (10 bytes, verified in bin/dji_hg_wm150 at 0x26c74..0x26d02):
  *   u32 addr LE, u32 value LE, u8 core (0=R7, >0=DSP), u8 data_type (0=u32, 1=u16, 2=u8).

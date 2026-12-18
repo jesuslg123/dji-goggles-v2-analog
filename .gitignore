@@ -36,3 +36,9 @@ refs/
 docs/extracted/
 *rf_nvram*
 analog/probe/captures/p0.tar.xz.part-*
+
+# Raw sample and memory dumps are collected locally.
+/analog/probe/captures/**/*.bin
+/analog/probe/captures/**/*.bin.gz
+/analog/probe/captures/**/*.iq
+/analog/probe/captures/**/*.raw

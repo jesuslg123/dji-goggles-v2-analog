@@ -44,7 +44,7 @@ Measured on Goggles V2, firmware 10.05.20.64, DIY mode, wtfos.
 |---|---|
 | RX-only tuning to any 5.8 GHz channel (`analog_tune`, e.g. `R1`) | ✅ tuning confirmed, TX silence flag set; RF output never measured |
 | IQ capture from the radio's SRAM ring (30.72 Msps) by `analog_dma.ko` | ✅ ~390 MB/s in kernel |
-| FM demodulation in the kernel module, continuous stream on `/dev/analog_fm` | ⚠️ the scalar 5.12 Msps module (`build.sh --scalar-5m12`) keeps up (no dropped blocks); the faster SIMD32 demod now on `main` does not yet (6 of 15 MB/s live) |
+| FM demodulation in the kernel module, continuous stream on `/dev/analog_fm` | [C] Scalar 5.12 Msps works with live monochrome video. Watch /4 NEON sustained 14.53–14.77 MB/s in live reads. [?] Sustained colour presentation. |
 | Composite decoder: sync, PAL/NTSC auto-detect, colour (NV12) | ✅ host-tested; black and white on hardware at 5.12 Msps |
 | On-screen viewer `analog_view` (wtfos mod), channel/band switching with the 5D joystick | ✅ ~43 fps presented |
 
@@ -69,11 +69,10 @@ Where help is most needed, roughly in order of impact.
    measurement (LED or stopwatch filmed through both camera and goggles at
    high frame rate) is a very welcome first contribution.
 3. **One Cortex-A7 core [C].** Linux, DJI's UI, the kernel demodulator and
-   the viewer share a single core, which is saturated. That caps the FM rate
-   at 5.12 Msps: soft picture, chroma subcarrier aliasing, no colour on
-   hardware. The faster SIMD32 demodulator on `main` builds but is still too
-   slow live (6 of 15 MB/s); use `build.sh --scalar-5m12` for now
-   ([getting started](docs/getting-started.md)).
+   the viewer share one core. The 5.12 Msps scalar module produced live
+   monochrome video. Watch /4 NEON kept up in live FM reads, and the colour
+   viewer remained CPU-limited. See the [RTOS measurements](docs/rf-rtos/README.md)
+   and the [build options](docs/getting-started.md).
 4. **Weak or noisy signal [I].** With a weak VTX the picture fills with
    snow; with no signal at all the decoder free-runs and uses the whole CPU.
    No de-emphasis is applied (real VTX pre-emphasis is unknown [?]).
@@ -111,8 +110,15 @@ VTX (FM, 5.8 GHz)
 
 ### Research notes
 
+- [Radio RTOS offload](docs/rf-rtos/README.md) records the experimental workers and live Watch /4 measurements.
+- [Watch and scan measurements](docs/neonlightzz-port.md) describes the scan timing experiments and offline replay.
+
+- [Radio RTOS offload](docs/rf-rtos/README.md) records the experimental workers and live Watch /4 measurements.
+- [Watch and scan measurements](docs/neonlightzz-port.md) describes the scan timing experiments and offline replay.
+
 | Document | Topic |
 |---|---|
+| [ceva-offload.md](docs/ceva-offload.md) | Offline XC4500 experiments and Cortex-A7 synthetic benchmarks |
 | [analog-status.md](docs/analog-status.md) | Overall status: what is known, what was measured on the bench, open bottlenecks |
 | [analog-implementation-plan.md](docs/analog-implementation-plan.md) | The original 5-phase plan for a low-latency internal analog mode |
 | [session-2026-12-08-findings-and-architecture.md](docs/session-2026-12-08-findings-and-architecture.md) | Critical review (2026‑12‑08): CEVA section map, safe Broadcast/Silent tuning, bug fixes, low-latency architecture |
