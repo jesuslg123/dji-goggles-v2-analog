@@ -1,7 +1,7 @@
 # Getting started
 
 From a fresh clone to analog video on your goggles. Read the
-[safety section](../README.md#️-safety-first) first.
+[safety section](../README.md#before-you-start) first.
 
 ## 1. What you need
 
