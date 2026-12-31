@@ -4,7 +4,9 @@
 
     xc_image.py OUTPUT
 
-Only code and tables of this project. The file: "XCI1", number of pieces, then for each piece its kind, address,
+XCI1 was the same with 32,768 records in the ring of core #0: its loop would write over the DVR's memory.
+
+Only code and tables of this project. The file: "XCI2", number of pieces, then for each piece its kind, address,
 size in memory, size in the file, and entry address (code only) or 0; then the data of all pieces; then the sum of all
 words before. All are 32-bit little-endian words. What the file does not give of a piece is zero.
 """
@@ -53,7 +55,7 @@ def image():
     for _, address, data, size, _ in every:
         if address % 4 or len(data) % 4 or size % 4 or len(data) > size:
             raise ValueError("whole words only")
-    raw = b"XCI1" + struct.pack("<I", len(every))
+    raw = b"XCI2" + struct.pack("<I", len(every))
     raw += b"".join(struct.pack("<5I", kind, address, size, len(data), entry) for kind, address, data, size, entry in every)
     raw += b"".join(data for _, _, data, _, _ in every)
     return raw + struct.pack("<I", sum(struct.unpack(f"<{len(raw)//4}I", raw)) & 0xFFFFFFFF)

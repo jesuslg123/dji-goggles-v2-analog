@@ -44,7 +44,7 @@ FM_DECIM=4 sh analog/kmod/build.sh
 sh analog/view/build.sh
 ```
 
-For `auto`, also `(cd analog && make dsp-auto-test draw-view-test)`. Done when `make test` exits 0 with `all passed`, the others
+For `auto`, also `(cd analog && make dsp-auto-test draw-view-test dvr-view-test)`. Done when `make test` exits 0 with `all passed`, the others
 exit 0 with `passed`, and no build warned.
 
 ## 4. Install

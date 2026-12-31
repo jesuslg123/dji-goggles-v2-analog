@@ -66,7 +66,7 @@ def package(version, files=FILES, commit=None):
             raise ValueError(f"{name} is not for the goggles' kernel")
         if name.endswith((".so", "analog_tune", "stream_consumer", "analog_dsp")) and content[:6] + content[18:20] != b"\x7fELF\x01\x01\x28\x00":
             raise ValueError(f"{name} is not a 32-bit ARM program")
-        if name.endswith(".img") and content[:4] != b"XCI1":
+        if name.endswith(".img") and content[:4] != b"XCI2":
             raise ValueError(f"{name} is not our DSP code")
     data += [(name, None, target) for name, target in LINKS]
     control = (HERE / "ipk/control").read_text().replace("@VERSION@", version)

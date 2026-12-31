@@ -114,7 +114,7 @@ static int load_image(const char *path)
         fclose(f);
     }
     n = bytes / 4u;
-    if (bytes % 4u || n < 3u || memcmp(image, "XCI1", 4) != 0 || image[1] == 0 || image[1] > MOST_PIECES)
+    if (bytes % 4u || n < 3u || memcmp(image, "XCI2", 4) != 0 || image[1] == 0 || image[1] > MOST_PIECES)
         return 0;
     for (i = 0; i + 1u < n; i++)
         sum += image[i];

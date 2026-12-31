@@ -21,17 +21,61 @@ Starting and stopping by arming comes later. When the video is back after such a
 - `view/dvr_rec.h` writes the MP4, tested the same way (`test/test_dvr_rec.c`). `rec_picture()` only copies; a thread writes to the card, so a slow card loses recorded
   pictures and does not hold up the view. The file is in pieces of one second, each complete, so a power cut costs the last one or two. It stops with 50 MB left.
   [C, host] 150 pictures of real H.264 (made on a Mac) in our file: macOS decodes all 150, each with the right content. Cut off at 70 % of its length, it shows 84.
-  [?] The goggles' own player and other programs.
+  [C, simulator] DJI's own Playback plays our file: all of its pictures. There with another H.264 stream, not the goggles' encoder's.
+  [C, simulator] A file cut off inside the head of a piece, or just before the end of a picture, stops Playback for good, and Back does not leave (2 of 9 cuts).
+- **After a power cut the viewer cuts the unfinished end off.** An empty `ANLG0001.rec` lies beside the file while it is written. Where one is left, the file ends after its last whole
+  piece; without any, it is removed. That happens within some seconds after the card is there, also while the view is closed, and before a recording. Other files are not touched: the mark
+  must be there, and the file must be as we write them. Only while `/blackbox/analog_view.dvr` exists.
+  [C, host] Cut at 3,000 places, the longest whole part stays. [C, simulator] Four power cuts while recording, three of them inside a piece; and DJI's Playback plays the files that stopped it before.
+  [I] Somebody who opens Playback in the first seconds can be faster. [?] What a real card loses beyond the last piece.
+  [?] Other programs.
 - `view/dvr_view.h` connects them in the viewer. **Off unless `/blackbox/analog_view.dvr` exists:** without it the record button leaves the view, as before.
   The file holds the seconds without video until a recording ends (empty: 10).
-  - Files: `ANALOG/ANLG0001.mp4` and so on, on the card. 30 pictures/s, without the text above the picture.
+  - Files: `DCIM/100MEDIA/ANLG0001.mp4` and so on, on the card, next to DJI's. [C, simulator] DJI's Playback lists every `.mp4` there and in the root of the card,
+    whatever its name, and no other folder. A new file shows `00'00"` in the list until the goggles start again; it plays all the same.
+    [?] Whether DJI's own recorder deletes our files when it makes room.
+    NTSC: 30 pictures/s, without the text above the picture. PAL: below.
   - Next to the channel: `REC 0:05`, then `SAVED`, or why it does not record: `NO SD CARD`, `SD FULL`, `REC ERROR`, `ENCODER ERROR`, `NO ENCODER`, and `NOT WITH THIS PICTURE` when the
-    DSP does not draw (PAL, or another source).
+    DSP does not draw (another source).
   - The thread that finds the lines only decides; opening, compressing and writing are in two other threads with less priority.
   - Leaving the view ends the recording and closes the file in the background.
   - [C, host] `make dvr-view-test` runs the viewer's loop and its button thread with a made-up encoder and card: all of the above except a full card, which `test_dvr_rec` has.
     [?] The CPU it takes on the goggles.
 - **Today the button answers `NO ENCODER`.** The place for the compressor is `dvr_encoder` in that file: open, header, picture, close.
+
+### PAL
+
+This branch stands on `pal`, where the DSP draws PAL too. **[C, host]** `dvr-view-test` and `test_dvr_rec`; nothing of it ran on the goggles.
+
+- 720x576 from the top of the frame, 25 pictures/s, a key picture each second. NTSC stays 720x480 and 30.
+- The compressor has a place of its own for each size: `dvr_encoder` and `dvr_encoder_pal`. Both are missing.
+- An MP4 has one size. When the camera changes between NTSC and PAL during a recording, the file is closed and another one begins by itself. The time on the screen starts at 0 again.
+  In the test both files together hold 3.68 s of about 3.7. The viewer needs a second or two to notice the change, and until then the first file goes on with a wrong picture.
+- PAL leaves no room for the text. `REC` and what comes at the end cover the first 36 rows for 5 s, then the picture has them again. **So with PAL the time is not on the screen all the while,
+  and those 5 s are in the recording**, since the compressor reads the same frame.
+- The words for the compressor: seven more of them change with the size. [C, emulator] `run.sh cp_RTOSa.bin YOFF=0 CH=576 FPS=25 BITS=160000 FRAMES=33`; the test compares four pictures of each size.
+- **Memory:** solved on paper, see the next part.
+
+### Memory for the compressor
+
+It needs 1,298,432 bytes to work in with PAL, and 1,083,392 with NTSC. With PAL only 28,672 were left beside that for the result, and a key picture is larger.
+
+So the buffer of the signal between core #0 and Linux is half as long: 16,384 records, 137 ms, not 273. The other half is free for the results.
+
+| Physical address | Bytes | What |
+|---|---|---|
+| `0x0B6E0000` | 1,572,864 | records of core #0 |
+| `0x0B860000` | 4 x 241,664 | results, in turns (`DVR_RESULT_PHYS`). 606,208 bytes stay free after them |
+| `0x0B9E0000` | 663,552 | the frame that the display shows |
+| `0x0BA82000` | 1,298,432 | the compressor's work (`DVR_WORK_PHYS`) |
+
+- **[C, code]** The free half was the records' own until now, so nothing else of ours or of DJI's uses it. The build fails if the parts overlap.
+- **What it costs:** Linux may stop for 134 ms before video is lost, not 271. In normal flight nothing changes, neither the picture nor the delay.
+- **Install the viewer, `analog_dsp` and `analog_dsp.img` together.** An older image would write over the results. So the file begins with `XCI2` now, and the viewer and `analog_dsp` refuse
+  an older one: the viewer then goes on without the DSPs and says so in the log.
+  After changing the image the goggles must be switched off and on, as always.
+- **[C, host]** In the DSPs' code only the address where the ring starts again is different. A test compares the size in the DSP's code with the one in `xc_feed.h`.
+- **[?]** Nothing of it ran on the goggles. Nothing uses the new place yet, as there is no compressor.
 
 ### Which code is the record button?
 
@@ -64,8 +108,8 @@ picture rate and bit rate. [C, emulator]
 - The stream is H.264, High profile. Its description (SPS, PPS) comes out of the same run, and macOS accepts it as 720x480 [C, host].
 - The input is NV12 with 768 bytes per line, as our picture is. [I] So it can read the picture where core #1 draws it, with nothing to copy. [?] Whether blue and red
   are in the order it expects.
-- **Memory:** 1,083,392 bytes to work in, and room for the result. [I] Between our frame and the draw slots, `0x0BA82000` to `0x0BBC6000` are 1,327,104 bytes, which leaves 243,712
-  for the result; at 4 Mbit/s a picture is about 17 KB, a key picture some times that. Only the R7 trials used an address in there (`0x0BAE2000`), and they are not part of the viewer.
+- **Memory:** 1,083,392 bytes to work in (PAL: more, see above), and room for the result. [I] Between our frame and the draw slots, `0x0BA82000` to `0x0BBC6000` are 1,327,104 bytes, which leaves 243,712
+  for the result; at 4 Mbit/s a picture is about 17 KB, a key picture some times that. The results have another place now, see "Memory for the compressor". Only the R7 trials used an address in there (`0x0BAE2000`), and they are not part of the viewer.
 
 ## Three ways to give it our picture
 
@@ -82,7 +126,7 @@ picture rate and bit rate. [C, emulator]
 1. **PC:** ~~the words for each picture, and the MP4~~ done, see above.
 2. **Goggles:** the button codes, and one read of the compressor: see below.
 3. **Goggles:** one still picture, then 10 s, then CPU and delay while recording.
-4. **PC:** put the compressor in `dvr_encoder`. The rest is connected.
+4. **PC:** put the compressor in `dvr_encoder` and `dvr_encoder_pal`, and find room for the result of PAL. The rest is connected.
 
 [?] To look at in step 3: core #1 draws into the picture while the compressor reads it, so a recorded picture can hold lines of two fields.
 

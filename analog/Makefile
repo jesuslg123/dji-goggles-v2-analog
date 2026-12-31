@@ -15,7 +15,7 @@ build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_pal_colour build/test_sync_runs probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
+test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_sync_runs build/test_dvr_ctl build/test_dvr_rec probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test build/test_pal_colour
 	./build/test_push_stats
 	./build/test_icc_wait
 	./build/test_frame_cycle
@@ -24,10 +24,20 @@ test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_
 	./build/test_line_jobs
 	./build/test_pal_colour
 	./build/test_sync_runs
+	./build/test_dvr_ctl
+	./build/test_dvr_rec
 
 build/test_fast_render: test/test_fast_render.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h include/cvbs_line_job.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< -lm
+
+build/test_dvr_ctl: test/test_dvr_ctl.c include/dvr_ctl.h include/xc_feed.h src/cvbs_decoder.c include/cvbs_decoder.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_dvr_ctl.c src/cvbs_decoder.c -lm
+
+build/test_dvr_rec: test/test_dvr_rec.c view/dvr_rec.h include/j1_words.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_dvr_rec.c -lpthread
 
 # The decoder twice: as it is, and with every sample through the plain rules.
 PLAIN = -DCVBS_PLAIN_SYNC $(foreach f,init process set_low_latency set_jobs,-Dcvbs_decoder_$(f)=plain_$(f)) -Dcvbs_sine_q14=plain_sine_q14
@@ -59,6 +69,15 @@ draw-view-test: test/test_draw_view.c view/analog_view.c
 	  -o build/draw-view/test test/test_draw_view.c src/analog_rx.c src/fm_demod.c src/fir_decim.c -lm -lpthread
 	rm -f build/draw-view/analog_view.*
 	./build/draw-view/test
+
+# The DVR in the viewer's loop: buttons, encoder and card are made up.
+.PHONY: dvr-view-test
+dvr-view-test: test/test_dvr_view.c test/test_draw_view.c view/analog_view.c view/dvr_view.h view/dvr_rec.h include/dvr_ctl.h
+	@mkdir -p build/draw-view
+	sed 's#"/blackbox/#"build/draw-view/#g; s#"/dev/input/event0"#"build/draw-view/keys"#' view/analog_view.c > build/draw-view/analog_view_host.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -Itest/host -Iview -Ibuild/draw-view -Wno-conversion -Wno-unused-function -fsanitize=address,undefined \
+	  -o build/draw-view/dvr test/test_dvr_view.c src/analog_rx.c src/fm_demod.c src/fir_decim.c -lm -lpthread
+	./build/draw-view/dvr
 
 # Source "auto": the viewer and view/analog_dsp.c against made-up goggles. The memory is a file with holes.
 .PHONY: dsp-auto-test
@@ -489,6 +508,7 @@ build/test_iq_find: probe/iq_find.c probe/test_iq_find.c test/gen_signal.c test/
 
 probe-test: build/test_iq_find build/iq_find
 	./build/test_iq_find
+	sh probe/test_venc_look.sh
 	python3 -B probe/test_fm_rate.py
 	python3 -B probe/test_radio_debug.py
 	python3 -B probe/test_xc_products.py

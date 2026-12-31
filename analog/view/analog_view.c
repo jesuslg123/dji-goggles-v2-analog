@@ -20,6 +20,7 @@
  *       * "snap"            ARM snapshot mosaic using Phase 3 DDC (-1.5 MHz) + IQ LPF /2
  *   - Crisp 5x7 Mini-OSD overlay + live channel switching via /blackbox/analog_view.ch
  *     (invokes /blackbox/analog_tune <ch> without restarting the viewer).
+ *   - With /blackbox/analog_view.dvr the record button is for the DVR (dvr_view.h), which has no encoder yet.
  *
  * Build: view/build.sh (Android NDK, armv7, API 23). Log: /blackbox/analog_view.log
  */
@@ -56,6 +57,7 @@
 #include "icc_wait.h"
 #include "frame_cycle.h"
 #include "video_ring.h"
+#include "dvr_view.h"
 
 /* ---- minimal libduml_hal declarations ---- */
 
@@ -180,6 +182,7 @@ typedef struct {
     uint64_t sync_ns;
     push_frame_fn push;
     char osd_text[48];
+    char dvr_text[24];
     time_t ch_mtime;
     int beside;          /* tune beside the VTX (7.68 Msps records only) */
 } disp_ctx_t;
@@ -371,6 +374,14 @@ static duss_result_t push_timed(disp_ctx_t *dc, int i)
     return rc;
 }
 
+/* The text above the picture: the channel, and what the DVR says. */
+#define OSD_CHARS 80
+static const char *osd_line(const disp_ctx_t *dc, char line[OSD_CHARS])
+{
+    snprintf(line, OSD_CHARS, "%s%s%s", dc->osd_text, dc->dvr_text[0] ? "  " : "", dc->dvr_text);
+    return line;
+}
+
 static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, const uint8_t *uv, int w, int h)
 {
     int back = dc->track_returns ? cycle_choose(&cycles, dc->front) : (dc->front + 1) % NBUF;
@@ -409,10 +420,11 @@ static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, const uint8_t *uv,
     dc->uv_neutral[back] = (uint8_t)(uv == NULL);
 
     if (dc->osd_text[0]) {
-        int box_w = ((int)strlen(dc->osd_text) * 12 + 24) & ~1;
+        char line[OSD_CHARS];
+        int box_w = ((int)strlen(osd_line(dc, line)) * 12 + 24) & ~1;
         if (box_w > YUV_W)
             box_w = YUV_W;
-        mini_osd_draw(dst, YUV_STRIDE, YUV_W, YUV_H, 16, 16, 2, dc->osd_text);
+        mini_osd_draw(dst, YUV_STRIDE, YUV_W, YUV_H, 16, 16, 2, line);
         for (y = 6; y < 17; y++)
             memset(dst_uv + (size_t)y * YUV_STRIDE + 12, 128, (size_t)(box_w - 12));
     }
@@ -850,7 +862,7 @@ static void fm_update_backlog(const struct timespec *t0, const struct timespec *
 #ifndef DRAW_TEXT_MS
 #define DRAW_TEXT_MS 5000
 #endif
-/* Two looks without progress end it: 100 ms, while the records hold 273 ms. */
+/* Two looks without progress end it: 100 ms, while the records hold 137 ms. */
 #define DRAW_CHECK_MS 50
 #define DRAW_REST_US 500u /* 8 lines: the most this adds to the delay, apart from late wake-ups */
 _Static_assert(YUV_STRIDE == XC_DRAW_STRIDE && YUV_H == XC_DRAW_ROWS && PANEL_PHYS == XC_DRAW_FRAMES_PHYS &&
@@ -909,19 +921,50 @@ static void on_draw_line(int row, const uint8_t *luma, int width, void *user)
 /* Black, with the text above the picture, where no line is drawn. With PAL, only for a while. */
 static int draw_blank(disp_ctx_t *dc)
 {
+    char line[OSD_CHARS];
     uint8_t *image = malloc(NV12_BYTES);
     if (!image)
         return -1;
     memset(image, 0, (size_t)YUV_STRIDE * YUV_H);
     memset(image + (size_t)YUV_STRIDE * YUV_H, 128, (size_t)YUV_STRIDE * YUV_H / 2);
     if (dc->osd_text[0])
-        mini_osd_draw(image, YUV_STRIDE, YUV_W, DRAW_TOP, 16, 16, 2, dc->osd_text);
+        mini_osd_draw(image, YUV_STRIDE, YUV_W, DRAW_TOP, 16, 16, 2, osd_line(dc, line));
     g_draw.text = g_draw.on && g_draw.w.top < DRAW_TOP && dc->osd_text[0];
     clock_gettime(CLOCK_MONOTONIC, &g_draw.t_text);
     draw_copy(g_draw.frame, image, NV12_BYTES);
     __sync_synchronize();
     free(image);
     return 0;
+}
+
+/* Lines on their way to the DSP: 4 ms at most. */
+static void draw_wait(void)
+{
+    for (int i = 0; i < 20 && g_draw.words[XC_DRAW_DONE] != g_draw.w.written; i++)
+        usleep(1000);
+}
+
+/* Only the text, at most once a second. PAL has no free rows for it: only news take the first rows, for DRAW_TEXT_MS. */
+static void draw_text(disp_ctx_t *dc, int news)
+{
+    static uint8_t strip[YUV_STRIDE * DRAW_TOP];
+    char line[OSD_CHARS];
+    int from = 10;
+    if (g_draw.w.top < DRAW_TOP) {
+        if (news) {
+            draw_wait();
+            memset(strip, 128, sizeof(strip));
+            draw_copy(g_draw.frame + YUV_H * YUV_STRIDE, strip, DRAW_TEXT_ROWS / 2 * YUV_STRIDE);
+            clock_gettime(CLOCK_MONOTONIC, &g_draw.t_text);
+            g_draw.text = 1;
+            from = 0;
+        } else if (!g_draw.text) {
+            return;
+        }
+    }
+    memset(strip, 0, sizeof(strip));
+    mini_osd_draw(strip, YUV_STRIDE, YUV_W, DRAW_TOP, 16, 16, 2, osd_line(dc, line));
+    draw_copy(g_draw.frame + from * YUV_STRIDE, strip + from * YUV_STRIDE, (size_t)(DRAW_TEXT_ROWS - from) * YUV_STRIDE);
 }
 
 static void draw_hook_up(void)
@@ -947,8 +990,7 @@ static void draw_standard(cvbs_standard_t std)
 {
     if (!g_draw.on)
         return;
-    for (int i = 0; i < 20 && g_draw.words[XC_DRAW_DONE] != g_draw.w.written; i++)
-        usleep(1000); /* lines of the picture before: 4 ms at most */
+    draw_wait();
     g_draw.w.top = std == CVBS_PAL ? 0 : DRAW_TOP;
 }
 
@@ -1332,6 +1374,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 t_got = t_start;
                 if (helper)
                     dsp_helper_go(helper);
+                dvr_view_start(std == CVBS_PAL);
                 logf_("analog_view: attached to %s (fs=%u Hz, %u-sample NEON pulls, 2-thread NV12 color)",
                       dsp ? "XC4500 records" : "rta7 video_ring", g_fm_fs_hz, pull_max);
             } else {
@@ -1346,7 +1389,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
             *hold = xc_park_step(&park, feed.records, *feed.started, g_fm_cvbs.locked);
             if (g_draw.on)
                 g_draw.words[XC_DRAW_IDLE] = 0;
-            /* Never more lines at once than there are free slots. The records wait: they hold 273 ms. */
+            /* Never more lines at once than there are free slots. The records wait: they hold 137 ms. */
             if (!g_draw.on)
                 got = xc_feed_pull(&feed, g_fm_chunk, pull_max);
             else if (g_draw.w.written - g_draw.words[XC_DRAW_DONE] <= XC_DRAW_SLOTS / 2)
@@ -1376,6 +1419,14 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
              * a time and takes the whole core: 21000 pulls per second, measured on the goggles. */
             if (g_draw.on && got < g_fm_fs_hz / 1000000u * DRAW_REST_US)
                 usleep(DRAW_REST_US);
+        }
+
+        int said = dvr_view_step(got, g_fm_cvbs.locked && g_fm_cvbs.coast_cnt <= DVR_LOCK_COAST, g_draw.fields, g_draw.on,
+                                 std == CVBS_PAL);
+        if (said) {
+            memcpy(dc->dvr_text, g_dvr.text, sizeof(dc->dvr_text));
+            if (g_draw.on)
+                draw_text(dc, said == 2);
         }
 
         clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1447,6 +1498,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
         }
     }
 
+    dvr_view_stop();
     draw_stop("viewer leaves");
     pthread_mutex_lock(&g_ho.mtx);
     g_ho.stop = 1;
@@ -1455,6 +1507,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
     pthread_join(pth, NULL);
     pthread_cond_destroy(&g_ho.cond);
     pthread_mutex_destroy(&g_ho.mtx);
+    dc->dvr_text[0] = 0;
     logf_("analog_view: vring loop stopped: pulls=%u samples=%llu fields=%u presented=%u "
           "dropped=%u overruns=%u",
           pulls, (unsigned long long)samples_total, g_fm_cvbs.fields,
@@ -1469,6 +1522,17 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
     return stopped;
 }
 
+/* The loop of an older file goes round in a longer ring: over the DVR's memory, and not as xc_feed.h reads it. */
+static int dsp_image_fits(const char *path)
+{
+    char mark[4] = {0};
+    FILE *f = fopen(path, "rb");
+    int fits = f && fread(mark, 1, sizeof(mark), f) == sizeof(mark) && memcmp(mark, "XCI2", 4) == 0;
+    if (f)
+        fclose(f);
+    return fits;
+}
+
 /* Source "auto". Returns 0 if the user left, 1 if the DSPs could not be used: then nothing of them is left running. */
 static int dsp_auto(disp_ctx_t *dc)
 {
@@ -1476,6 +1540,10 @@ static int dsp_auto(disp_ctx_t *dc)
     void *map;
     int failed = 1;
 
+    if (!dsp_image_fits(DSP_IMAGE)) {
+        logf_("analog_view: %s is not of this version: install all files together", DSP_IMAGE);
+        return 1;
+    }
     if (!dsp_helper_start(&helper, DSP_BIN, DSP_IMAGE, LOG_PATH)) {
         logf_("analog_view: the DSPs cannot be used now");
         return 1;
@@ -1599,6 +1667,7 @@ static void snap_loop(disp_ctx_t *dc)
  *   0xD1 = key_cen    (5D Center)-> long (>=800ms) while in standby: enter analog mode
  */
 #define V2_KEY_BACK   0xC8
+#define V2_KEY_RECORD 0xC9
 #define V2_KEY_DOWN   0xCD
 #define V2_KEY_UP     0xCE
 #define V2_KEY_CENTER 0xD1
@@ -1625,6 +1694,7 @@ static void *joystick_thread(void *arg)
     int band_idx = 4; /* default Raceband 'R' */
     int ch_idx = 0;   /* default channel 1 (R1) */
     int64_t down_ms = 0, up_ms = 0;
+    dvr_button_t record = {0};
     int grabbed = 0;
     (void)arg;
 
@@ -1661,6 +1731,7 @@ static void *joystick_thread(void *arg)
                 grabbed = 1;
             /* Drain any buffered release events from the menu click */
             while (read(fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {}
+            record.down = 0;
         } else if (!g_analog_active && grabbed) {
             ioctl(fd, EVIOCGRAB, (void *)0);
             grabbed = 0;
@@ -1682,9 +1753,18 @@ static void *joystick_thread(void *arg)
             int64_t t = ev_ms(&ev);
             if (ev.value == 1)
                 logf_("analog_view: key 0x%02X", (unsigned)ev.code);
-            /* Exit on Back (V2 hardware may map Back to 0xC8, 0xC9, 0xCB, or 0xCC) */
-            if ((ev.code == 0xC8 || ev.code == 0xC9 || ev.code == 0xCB || ev.code == 0xCC) &&
-                ev.value == 1) {
+            /* Exit on Back (V2 hardware may map Back to 0xC8, 0xC9, 0xCB, or 0xCC). With the DVR on, 0xC9
+             * records, and leaves only if held: nobody is locked in if it is Back after all. */
+            int leave = ev.value == 1 && (ev.code == V2_KEY_BACK || ev.code == 0xCB || ev.code == 0xCC);
+            if (ev.code == V2_KEY_RECORD && g_dvr_button) {
+                dvr_key_t k = dvr_button(&record, ev.value, t);
+                if (k == DVR_KEY_PRESS)
+                    g_dvr_presses++;
+                leave = k == DVR_KEY_LEAVE;
+            } else if (ev.code == V2_KEY_RECORD) {
+                leave = ev.value == 1;
+            }
+            if (leave) {
                 g_analog_active = 0;
                 if (grabbed) {
                     ioctl(fd, EVIOCGRAB, (void *)0);
@@ -1839,7 +1919,9 @@ static void *view_thread(void *arg)
     }
 
     if (src != SRC_STATIC) {
-        pthread_t joy_th;
+        pthread_t joy_th, mend_th;
+        if (pthread_create(&mend_th, NULL, dvr_mend_main, NULL) == 0)
+            pthread_detach(mend_th);
         g_joy_stop = 0;
         unlink(START_PATH);
         unlink(STOP_PATH);

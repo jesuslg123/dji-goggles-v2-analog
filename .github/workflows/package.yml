@@ -155,7 +155,7 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-24.04, suite: test}
-          - {os: ubuntu-24.04-arm, suite: dsp-auto-test draw-view-test}  # they need NEON
+          - {os: ubuntu-24.04-arm, suite: dsp-auto-test draw-view-test dvr-view-test}  # they need NEON
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

@@ -37,9 +37,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: make dsp-auto-test draw-view-test
+      - name: make dsp-auto-test draw-view-test dvr-view-test
         working-directory: analog
-        run: make dsp-auto-test draw-view-test
+        run: make dsp-auto-test draw-view-test dvr-view-test
 
   goggles-build:
     name: Cross-build for the goggles
