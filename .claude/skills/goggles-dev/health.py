@@ -20,7 +20,7 @@ for i in 1 2; do
 echo "T $(cat /proc/uptime)"; grep '^cpu ' /proc/stat
 echo M $(grep -E '^(MemAvailable|SUnreclaim)' /proc/meminfo) UI: $(grep -E 'VmRSS|Threads' /proc/$p/status) files $(ls /proc/$p/fd | wc -l)
 echo "V $(cat /blackbox/analog_view.stats 2>/dev/null)"
-cat /proc/$p/task/*/stat /proc/[0-9]*/stat 2>/dev/null | sed 's/^/P /'
+cat /proc/$p/task/*/stat 2>/dev/null | sed 's/^/H /'; cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^/P /'
 [ $i = 1 ] && sleep SECONDS_
 done
 tail -n 200 /blackbox/analog_view.log | grep -E 'analog_dsp:|DSP|DSPs|dsp drawing' | tail -n 4 | sed 's/^/G /'
@@ -56,10 +56,11 @@ def main():
             samples[-1]["cpu"] = [int(v) for v in rest.split()[:8]]
         elif kind in ("M", "V"):
             samples[-1][kind] = rest
-        elif kind == "P" and ")" in rest:
+        elif kind in ("H", "P") and ")" in rest:
             head, tail = rest.rsplit(")", 1)
             pid, name = head.split(" (", 1)
-            samples[-1]["use"][pid] = (name, sum(map(int, tail.split()[11:13])))
+            # The main thread has the number of the process: keep them apart.
+            samples[-1]["use"][pid + (" thread" if kind == "H" else "")] = (name, sum(map(int, tail.split()[11:13])))
         elif kind == "G":
             print("log:", rest)
     if len(samples) != 2 or "cpu" not in samples[1]:
@@ -73,7 +74,7 @@ def main():
     span = b["at"] - a["at"]
     rows = sorted(((v[1] - a["use"].get(p, (0, 0))[1], p, v[0]) for p, v in b["use"].items()), reverse=True)
     for ticks, pid, name in rows[:8]:
-        print(f"  {ticks/span:5.1f} %  {pid:>5} {name}")
+        print(f"  {ticks/span:5.1f} %  {pid:<12} {name}")
 
 
 if __name__ == "__main__":

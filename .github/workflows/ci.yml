@@ -26,6 +26,8 @@ jobs:
       - name: make test
         working-directory: analog
         run: make test
+      - name: Measuring tool on made-up goggles
+        run: python3 -B .claude/skills/goggles-dev/test_mode_load.py
       - name: IQ ring timing test (informational, timing-sensitive on shared runners)
         working-directory: analog
         continue-on-error: true
