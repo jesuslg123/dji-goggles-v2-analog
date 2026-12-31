@@ -32,7 +32,7 @@ def pieces():
     kernel = hw_image(kernel)
     first = bytearray(stub.SHORT_SIZE)
     first[stub.SHORT[1]:stub.SHORT[1] + len(table)] = table
-    loop = live.loop(LOOP, KERNEL, None, "video", True)
+    loop = live.loop(LOOP, KERNEL, None, "video", True, True)
     second = bytearray(draw_loop.place() - draw_loop.DATA)
     rows = draw_loop.assemble()[1]
     second[draw.SIZE:draw.SIZE + len(rows)] = rows
@@ -44,7 +44,7 @@ def pieces():
             (CODE, HOOK_2, raw := hook(HOOK_2, LOOP_2, draw_loop.SECOND), len(raw), 0x11FB1990),
             (ZEROED, DTCM_1 + live.WORK, b"", 2784, 0),
             (ZEROED, DTCM_1 + live.DATA, bytes(first), 0x1480, 0),
-            (ZEROED, DTCM_1 + live.SAVED, b"", 4*live.CHUNKS, 0),
+            (ZEROED, DTCM_1 + live.SAVED, b"", 4*live.CHUNKS + 12, 0),
             (KEPT, DTCM_2 + draw_loop.DATA, bytes(second), len(second), 0)]
 
 

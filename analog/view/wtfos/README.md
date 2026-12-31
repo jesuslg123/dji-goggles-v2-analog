@@ -58,6 +58,7 @@ adb shell '/opt/bin/opkg install /tmp/analog-vrx_0.1.0_pigeon-glasses-v2.ipk'
   ```
   Updates the Mini‑OSD (`ANALOG R1 5658MHZ`) and runs `/blackbox/analog_tune R1` (RX-only, `SILENT_IND=1`).
 - **Enable VSYNC wait (optional, not recommended):** `adb shell touch /blackbox/analog_view.vsync`. Measured on 2026‑12‑12: it drops presentation to ~1 frame/s.
+- **Use the better of the radio's two rings (off by default, not tried on the goggles yet):** `adb shell touch /blackbox/analog_view.antennas`, then open the view again. See [two-rings-best.md](../../../docs/two-rings-best.md).
 - **Hide the plane and leave the loop:** `adb shell touch /blackbox/analog_view.stop`.
 - **Leave analog mode and keep the standby (same as Back):** `adb shell touch /blackbox/analog_view.off`.
 - **Log:** `/blackbox/analog_view.log`.

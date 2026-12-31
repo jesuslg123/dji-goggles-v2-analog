@@ -45,6 +45,7 @@
 #include "analog_fm_abi.h"
 #include "xc_feed.h"
 #include "xc_park.h"
+#include "xc_pick.h"
 #include "xc_draw.h"
 #include "dsp_helper.h"
 #include "analog_rx.h"
@@ -144,6 +145,7 @@ typedef duss_result_t (*register_cycle_fn)(duss_disp_instance_t *, duss_disp_pla
 #define CYCLE_PATH "/blackbox/analog_view.cycle"
 #define START_PATH "/blackbox/analog_view.start"
 #define STOP_PATH "/blackbox/analog_view.stop"
+#define ANTENNAS_PATH "/blackbox/analog_view.antennas" /* exists: use the better of the radio's two rings */
 #define OFF_PATH "/blackbox/analog_view.off" /* same as Back: leave analog mode, keep the standby */
 #define TUNE_BIN "/blackbox/analog_tune"
 #define DSP_BIN "/blackbox/analog_dsp"
@@ -1238,7 +1240,10 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
     static xc_feed_reader_t feed;
     volatile uint32_t *watch = (volatile uint32_t *)((uint8_t *)ring_map + XC_FEED_WATCH_OFF);
     volatile uint32_t *hold = (volatile uint32_t *)((uint8_t *)ring_map + XC_FEED_HOLD_OFF);
+    volatile uint32_t *ring_pick = (volatile uint32_t *)((uint8_t *)ring_map + XC_FEED_PICK_OFF);
+    const int both = dsp && access(ANTENNAS_PATH, F_OK) == 0;
     xc_park_t park = {0};
+    xc_pick_t pick = {0};
     pthread_t pth;
     cvbs_standard_t std = CVBS_NTSC;
     int attached = 0, stopped = 0;
@@ -1309,6 +1314,8 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
         if (dsp) {
             *watch = 0; /* the DSP loop ends by itself when nobody clears this */
             *hold = xc_park_step(&park, feed.records, *feed.started, g_fm_cvbs.locked);
+            if (both)
+                *ring_pick = xc_pick_step(&pick, feed.records, *feed.started);
             if (g_draw.on)
                 g_draw.words[XC_DRAW_IDLE] = 0;
             /* Never more lines at once than there are free slots. The records wait: they hold 273 ms. */
@@ -1393,7 +1400,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                             "published=%u presented=%u dropped=%u skipped=%u lost=%u overruns=%u "
                             "relocks=%u locked=%d color=%d clines=%u losses=%u lv=%d tip=%d blank=%d "
                             "thr=%d push_errors=%u cycle=%d returned=%u pending=%u busy_drops=%u "
-                            "power=%u hold=%d holds=%u lows=%u blinds=%u\n",
+                            "power=%u hold=%d holds=%u lows=%u blinds=%u ring=%u levels=%u/%u changes=%u\n",
                         dsp ? "dsp" : "vring", std == CVBS_PAL ? "PAL" : "NTSC", g_fm_fs_hz,
                         (double)samples_win / secs / 1e6, (double)g_fm_fs_hz / 1e6,
                         (double)df / secs, vp, vn, g_ho.published, push_accepted(&dc->pushes),
@@ -1402,7 +1409,8 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                         g_fm_cvbs.color_lines, g_fm_cvbs.lock_losses, g_fm_cvbs.levels_valid,
                         g_fm_cvbs.tip, g_fm_cvbs.blank, g_fm_cvbs.thr, push_failed(&dc->pushes),
                         dc->track_returns, cs.returned, cs.pending, cs.busy, park.power,
-                        park.hold, park.holds, park.lows, park.blinds);
+                        park.hold, park.holds, park.lows, park.blinds, pick.pick, pick.power[0], pick.power[1],
+                        pick.changes);
                 fclose(sf);
             }
             fields_win0 = g_fm_cvbs.fields;
@@ -1424,6 +1432,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
           pulls, (unsigned long long)samples_total, g_fm_cvbs.fields,
           push_accepted(&dc->pushes), g_ho.dropped, dsp ? feed.overruns : cons.overruns);
     if (dsp) {
+        *ring_pick = 0;
         *(volatile uint32_t *)((uint8_t *)ring_map + XC_FEED_STOP_OFF) = 1;
         logf_("analog_view: dsp feed: missing chunks=%u pauses=%u laps=%u skipped=%u "
               "holds=%u lows=%u blinds=%u",

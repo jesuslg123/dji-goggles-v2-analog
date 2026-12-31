@@ -24,6 +24,11 @@ not take the core or stop the radio. That freezes the radio's gain, so Linux dec
 when (include/xc_park.h): only while HOLD is 1. Once a lap the loop writes that state
 again if the stock code left it, or starts the search again if HOLD is no longer 1. It
 also starts the search again when it ends.
+
+--second also looks at the radio's second ring, which fills in step with the first. Linux
+says in PICK which one to demodulate (include/xc_pick.h), and gets a sample of the other
+one in every eighth record. While PICK is 0 the second ring is not read at all. The followed words
+and the address in the header stay those of the first ring.
 """
 import argparse
 from pathlib import Path
@@ -61,9 +66,15 @@ WATCH = STOP + 12           # laps and pauses since Linux cleared it
 MAX_WATCH = 850             # about 2.6 s: a lap takes 3 ms
 PARKED = WATCH + 4          # times --park wrote the state since it last let go
 HOLD = PARKED + 4           # Linux writes 1: the search may be parked
+PICK = HOLD + 4             # Linux writes 1 or 2: the ring to demodulate, and look at the other. 0: only the first
 LEVELS = 0, 512             # bytes in a chunk: the samples that go into the header
 # The stock link search: its state is the upper half of this word, a count the lower.
 SEARCH, COLLECT, REST = 0x142A0, 4, 2
+SECOND = 0x5A000            # from a chunk to its pair in the second ring
+PICKED = SAVED + 4*CHUNKS   # what PICK said at the last look
+TAKE = PICKED + 8           # 0, or SECOND to copy from the second ring
+TURN = PICKED + 4           # chunks until the next look
+LOOK_EVERY = 8              # chunks: records 0, 8, 16... have the other ring's sample. A look takes 0.4 us
 MAX_POLLS = 1_000_000       # in a row
 
 # State that survives the kernel and the stock DMA routines, in a8 to a15.
@@ -171,7 +182,7 @@ def search_state(c):
     c.add(mov(SEARCH + 2, 7), mov(0, 2), bytes.fromhex(LOAD_HALF))
 
 
-def write(c, kernel, pointers, limit, record, park):
+def write(c, kernel, pointers, limit, record, park, second=False):
     """limit: chunks, or None to go on in a ring."""
     ring, end = IQ_RING
     source, header = RECORDS[record]
@@ -191,6 +202,9 @@ def write(c, kernel, pointers, limit, record, park):
         c.add(mov(value, 0), put(0, register))
     if park:
         c.add(mov(PARKED, 3), mov(0, 2), store(2, 3))
+    if second:
+        c.add(mov(PICKED, 3), mov(0, 2), store(2, 3), mov(TURN, 3), store(2, 3),
+              mov(TAKE, 3), store(2, 3))
 
     def start_search(done):
         """Undo our parking. Interrupts are off. Go to `done` if there is nothing to undo."""
@@ -280,7 +294,10 @@ def write(c, kernel, pointers, limit, record, park):
     c.label("ready")
     c.add(*cells(INTERRUPTS_OFF))
     c.call(WAIT)                                    # the previous record
-    c.add(mov(IQ, 0), get(RING_J, 1), mov(CHUNK, 2), put(2, 0))
+    if second:
+        c.add(mov(TAKE, 3), mov(CHUNK, 2), load(3, 5), mov(IQ, 0), put(2, 0), get(RING_J, 1), add(1, 5, 1))
+    else:
+        c.add(mov(IQ, 0), get(RING_J, 1), mov(CHUNK, 2), put(2, 0))
     c.call(START)
     # Bookkeeping, while the chunk is copied.
     c.add(mov(header, 3), get(RING_J, 2), store(2, 3))
@@ -303,11 +320,39 @@ def write(c, kernel, pointers, limit, record, park):
     # Remember the word that was copied, not one read at another time. It is also a sample.
     c.add(mov(IQ + LEVELS[0], 3), mov(IQ + LEVELS[1], 0), get(SAVED_J, 1), mov(4, 6),
           mov(SAVED + 4*CHUNKS, 4), load(3, 2), load(0, 5), add(1, 6, 7),
-          mov(header + 16, 3), mov(header + 20, 0), store(2, 1), store(2, 3), store(5, 0))
+          mov(header + 16, 3), mov(header + 20, 0), store(2, 3), store(5, 0))
+    if second:      # after a chunk of the second ring, the word of its pair in the first
+        c.add(mov(TAKE, 3), mov(0, 6), mov(header, 0), load(3, 5), load(0, 3))
+        c.branch(5, 6, True, "own word")
+        c.add(load(3, 2))
+        c.label("own word")
+    c.add(store(2, 1))
     c.branch(7, 4, False, "s")
     c.add(mov(SAVED, 7))
     c.label("s")
     c.add(put(7, SAVED_J))
+    if second:
+        c.add(mov(TURN, 3), mov(0xFFFFFFFF, 5), mov(0, 4), load(3, 2), add(2, 5, 5), store(5, 3))
+        c.branch(2, 4, False, "looked")
+        c.add(mov(LOOK_EVERY - 1, 2), store(2, 3))
+        # What this chunk was, and a sample of the next one in the ring that is not in use.
+        c.add(mov(PICKED, 3), load(3, 2), mov(header + 28, 3), store(2, 3))
+        c.branch(2, 4, True, "sampled")
+        c.add(get(RING_J, 3), mov(2, 4))
+        c.branch(2, 4, True, "sample")
+        c.add(mov(SECOND, 5), add(3, 5, 3))
+        c.label("sample")
+        c.add(load(3, 2), mov(header + 24, 3), store(2, 3))
+        c.label("sampled")
+        # From the next chunk on. Anything but 1 and 2 means 0.
+        c.add(mov(PICK, 3), load(3, 2), mov(1, 4), mov(0, 5))
+        c.branch(2, 4, True, "picked")
+        c.add(mov(2, 4), mov(SECOND, 5))
+        c.branch(2, 4, True, "picked")
+        c.add(mov(0, 2), mov(0, 5))
+        c.label("picked")
+        c.add(mov(PICKED, 3), store(2, 3), mov(TAKE, 3), store(5, 3))
+        c.label("looked")
     c.add(*cells(stub.MODES))
     c.add(*(mov(address, reg) for reg, address in enumerate(pointers)))
     c.call(kernel)
@@ -340,7 +385,7 @@ def write(c, kernel, pointers, limit, record, park):
     c.add(jump(WAIT_LOOP[0]))
 
 
-def loop(address, kernel, limit, record="q14", park=False):
+def loop(address, kernel, limit, record="q14", park=False, second=False):
     """Return the loop image. limit: chunks before it ends, or None for a stream."""
     from xc_native_image import hw_image
     stub.check_code(address)
@@ -359,7 +404,7 @@ def loop(address, kernel, limit, record="q14", park=False):
     labels = {}
     for _ in range(2):
         c = Code(address, labels)
-        write(c, kernel, pointers, limit, record, park)
+        write(c, kernel, pointers, limit, record, park, second)
         labels = c.labels
     if len(c.raw) % 16:
         c.raw += NOP*4
@@ -382,9 +427,10 @@ if __name__ == "__main__":
     how.add_argument("--stream", action="store_true", help="go on in a ring of records")
     parser.add_argument("--record", choices=RECORDS, default="q14")
     parser.add_argument("--park", action="store_true", help="stop the stock link search while HOLD is 1")
+    parser.add_argument("--second", action="store_true", help="demodulate the ring that PICK says")
     args = parser.parse_args()
     raw = loop(args.loop_address, args.kernel, args.chunks,
-               "video" if args.stream else args.record, args.park)
+               "video" if args.stream else args.record, args.park, args.second)
     args.hook.write_bytes(hook(args.hook_address, args.loop_address))
     args.loop.write_bytes(raw)
     print(f"{len(raw)} bytes")

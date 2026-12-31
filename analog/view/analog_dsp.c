@@ -46,7 +46,7 @@
 #define LOOPS (TICKS + 8u)
 #define STOP (TICKS + 12u)
 #define DONE (TICKS + 16u)
-#define WORDS 9u                /* from TICKS on */
+#define WORDS 10u               /* from TICKS on */
 #define DRAW(word) (XC_DRAW_WORDS_PHYS + 4u * (word))
 enum { CODE = 1, ZEROED, KEPT };
 enum { MOST_PIECES = 12, MOST_BYTES = 1 << 20, GO_MS = 6000, END_MS = 5000 };

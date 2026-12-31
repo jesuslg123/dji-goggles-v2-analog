@@ -32,6 +32,7 @@
 #define XC_FEED_STOP_OFF (0x0BBDF150u - XC_FEED_PHYS)  /* Linux writes 1: the DSP loop ends */
 #define XC_FEED_WATCH_OFF (0x0BBDF15Cu - XC_FEED_PHYS) /* Linux clears it, or the DSP stops */
 #define XC_FEED_HOLD_OFF (0x0BBDF164u - XC_FEED_PHYS)  /* Linux writes 1: park the search (xc_park.h) */
+#define XC_FEED_PICK_OFF (0x0BBDF168u - XC_FEED_PHYS)  /* Linux writes 0 to 2: which ring (xc_pick.h) */
 #define XC_FEED_FS_HZ 7680000u
 #define XC_FEED_GAP (-32768)
 /*
@@ -54,7 +55,9 @@ typedef struct {
     int8_t video[XC_FEED_VIDEO];
     xc_feed_header_t header;
     int16_t iq[4];  /* two samples of the chunk, I and Q: the level */
-    uint32_t unused[2];
+    /* Only in records 0, 8, 16...: */
+    int16_t other[2];   /* a sample of the radio's other ring, if pick is not 0 */
+    uint32_t pick;      /* 0 or 1: this record is of the first ring, 2: of the second */
 } xc_feed_record_t;
 
 typedef struct {

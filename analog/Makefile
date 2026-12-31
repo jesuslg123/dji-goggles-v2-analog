@@ -15,7 +15,7 @@ build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_sync_runs probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
+test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_sync_runs probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-pick-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
 	./build/test_push_stats
 	./build/test_icc_wait
 	./build/test_frame_cycle
@@ -424,6 +424,15 @@ build/test_xc_park: test/test_xc_park.c include/xc_park.h include/xc_feed.h
 
 xc-park-test: build/test_xc_park
 	./build/test_xc_park
+
+# Which of the radio's two rings the live loop should demodulate
+build/test_xc_pick: test/test_xc_pick.c include/xc_pick.h include/xc_feed.h src/cvbs_decoder.c test/gen_signal.c
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_xc_pick.c src/cvbs_decoder.c test/gen_signal.c -lm
+
+.PHONY: xc-pick-test
+xc-pick-test: build/test_xc_pick
+	./build/test_xc_pick
 
 build/xc_feed_offline: probe/xc_feed_offline.c include/xc_feed.h
 	@mkdir -p build
