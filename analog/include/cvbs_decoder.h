@@ -177,6 +177,7 @@ typedef struct {
     int16_t prev_raw;      /* previous input sample, before gap/noise substitution */
     uint32_t noise_samples; /* out-of-range (below sync tip) samples seen */
     int len_k[2];          /* measured field length (lines) per parity, flywheel close point */
+    int closed_field;      /* the field that the flywheel has just ended, 0 if none */
     uint32_t relocks;      /* re-locks to a shifted line phase (capture glitches) */
     uint32_t bad_fields;
 } cvbs_decoder_t;

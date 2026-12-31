@@ -489,3 +489,19 @@ Core #1 has about 23 us free per line, but the bigger picture (10) and the comb 
 RAM with a go-ahead.
 
 **Order:** this point is measured: about 45 to 48 % with signal, not the 39 % hoped for. [I] The first way is the next one worth doing.
+
+## 14. Fields that stay one line too short
+
+Seen on the goggles on 2026-12-28 [C]: after some relocks with a weak signal, `votes=` stayed at 30 per second instead of 60 for over a minute,
+though the picture kept 60 fields/s. The signal was not recorded then. It did not come back in seven later starts.
+
+[C, host] The same state comes out of a recording with bursts of noise or weak signal added, in 8 of 240 runs, and
+in the same way with the decoder of before point 13. A field that loses one line teaches the decoder a length one too short. From then on it ends
+that field just before its vertical sync, so it never measures it again, and takes the source for a progressive one in every second field: those lines
+are drawn in two rows, over the other field. [I] On the goggles it was this too.
+
+Fixed on the PC: a sync that comes just after such an early end now corrects the length. [C, host] None of the 240 runs stays in that state. In
+recordings with made-up radio pauses of 3 ms every 20, lines in their right row: 85.0 to 98.6 % in the longest one, 93.0 to 99.2 % in the newest.
+
+**Not on the goggles yet.** To try: walk between the drone and the goggles until `relocks` grows, then stand still. `votes=` must go back to `0/60`.
+Look also whether flashes or trembling get less (point 12) [?].
