@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Goggles live load</title>
+<meta name="viewport" content="width=device-width">
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--page:light-dark(#d9dee2,#0e1113);--card:light-dark(#fff,#191919);--ink:light-dark(#191919,#efefef);
+--soft:light-dark(#666,#9c9c9c);--grid:light-dark(#e7e7e7,#303030);--axis:light-dark(#c2c2c2,#474747);--line:light-dark(#257de0,#338ced);
+--wash:light-dark(#cce3fd,#0f3157);--bad:#dc3c3d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.45 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header{max-width:1240px;margin:auto;padding:12px 16px}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+h1{font-size:22px;margin:0;flex:none}h2{font-size:16px;margin:0 0 8px}
+p{margin:0}.soft{color:var(--soft);font-size:13px}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--axis);border-radius:6px;padding:7px 12px;min-height:38px}
+button{cursor:pointer}button:hover{border-color:var(--ink)}button.main{background:var(--ink);color:var(--card);border-color:var(--ink)}
+:focus-visible{outline:2px solid var(--line);outline-offset:2px}
+#state{flex:1 1 220px}
+.card{background:var(--card);border-radius:8px;padding:14px 16px}
+.top{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:12px}
+.big{font-size:84px;line-height:1;font-weight:650;letter-spacing:-.03em}.big small{font-size:32px;font-weight:500}
+.core{display:grid;grid-template-columns:150px minmax(0,1fr) 190px;gap:4px 14px;align-items:center;padding:9px 0;border-top:1px solid var(--grid)}
+.core:first-of-type{border:0}.core b{display:block;font-weight:600}.track{height:14px;background:var(--grid);border-radius:4px;overflow:hidden}
+.track i{display:block;height:100%;width:0;background:var(--line);border-radius:0 4px 4px 0}
+.core.none .track{background:repeating-linear-gradient(135deg,var(--grid) 0 5px,transparent 5px 10px)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}.row .gap{flex:1}
+#name{flex:0 1 230px}
+.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.chart h2 span{font-weight:400;color:var(--soft);font-size:13px}
+svg{display:block;width:100%;height:184px;touch-action:pan-y}svg text{fill:var(--soft);font-size:12px}
+.under{margin-top:12px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}
+th{font-weight:500;color:var(--soft);font-size:13px}th,td{text-align:right;padding:6px 10px;border-top:1px solid var(--grid);white-space:nowrap}
+thead th{border:0}th:first-child,td:first-child{text-align:left;padding-left:0;white-space:normal;min-width:120px}
+td button{min-height:26px;padding:1px 8px;margin-left:8px;font-size:13px}
+.alert{color:var(--bad);font-weight:600}
+#tip{position:fixed;pointer-events:none;background:var(--card);border:1px solid var(--axis);border-radius:6px;padding:6px 10px;font-size:13px;display:none;z-index:2}
+#tip b{font-size:15px}
+@media(max-width:800px){.top,.charts{grid-template-columns:minmax(0,1fr)}.core{grid-template-columns:minmax(0,1fr) auto}.core .track{grid-column:1/-1;grid-row:2}}
+</style>
+</head>
+<body>
+<header>
+<h1>Goggles live load</h1>
+<p id="state" class="soft" role="status">Loading</p>
+<button id="start" class="main">Start</button>
+</header>
+<main>
+<section class="top">
+<div class="card"><h2>Linux, one Cortex-A7</h2><div class="big"><span id="cpu">–</span><small> %</small></div>
+<p id="cpumean" class="soft">&nbsp;</p><p id="other" style="margin-top:14px">&nbsp;</p><p id="warn" class="alert"></p></div>
+<div class="card" id="cores"></div>
+</section>
+<div class="row">
+<select id="range" aria-label="Time shown"><option value="120">Last 2 minutes</option><option value="600" selected>Last 10 minutes</option><option value="3600">Last hour</option></select>
+<input id="name" maxlength="60" placeholder="Name of the next test" aria-label="Name of the next test"><button id="mark">Mark start</button>
+<span class="gap"></span><button id="csv">Save CSV</button><button id="clear">Clear</button>
+</div>
+<section class="charts" id="charts"></section>
+<section class="card under"><h2>By test</h2><p class="soft">Each mark starts a test; it ends at the next one. Means of all its readings.</p>
+<div class="scroll"><table><thead><tr><th>Test</th><th>Time</th><th>Linux %</th><th>µs per line</th><th>Fields/s</th><th>Signal level</th><th>Relocks</th><th>Losses</th><th>Late</th><th>Bad lines</th></tr></thead><tbody id="tests"></tbody></table></div></section>
+<section class="card under"><div class="row" style="margin-top:0"><h2 style="margin:0">Linux by thread</h2><span id="threadsat" class="soft"></span><span class="gap"></span>
+<label><input type="checkbox" id="auto" style="min-height:0;vertical-align:-2px"> Every 10 s</label><button id="threads">Measure now</button></div>
+<div class="scroll"><table><tbody id="threadrows"></tbody></table></div>
+<p class="soft">This one costs the goggles more than the rest of the page: it reads every process. It takes two readings, 3 s apart.</p></section>
+</main>
+<div id="tip"></div>
+<script>
+{
+const $=id=>document.getElementById(id),el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+const svg=(tag,at,text)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in at)e.setAttribute(k,at[k]);if(text!=null)e.textContent=text;return e}
+const fix=(v,d=1)=>v==null?'–':v.toFixed(d),short=v=>v==null?'–':v>=1e6?(v/1e6).toFixed(1)+' M':v>=1e4?Math.round(v/1e3)+' k':v>=1e3?(v/1e3).toFixed(1)+' k':String(Math.round(v))
+const clock=t=>new Date(t*1000).toLocaleTimeString([],{hour12:false}),span=s=>s<60?Math.round(s)+' s':Math.floor(s/60)+' min '+Math.round(s%60)+' s'
+const mean=(rows,f)=>{let n=0,s=0;for(const r of rows){const v=f(r);if(v!=null){n++;s+=v}}return n?s/n:null}
+const total=(rows,k)=>{const a=rows.filter(r=>r[k]!=null);return a.length?a.reduce((s,r)=>s+r[k],0):null}
+const drawing=r=>r.draw==='dsp'&&r.slots>0
+const CHARTS=[
+ {name:'Linux CPU',unit:'%',get:r=>r.cpu,max:100,fmt:v=>fix(v)+' %'},
+ {name:'DSP #1, time per line',unit:'µs',get:r=>drawing(r)?r.line_us:null,max:70,limit:r=>r.line_max,fmt:v=>fix(v)+' µs'},
+ {name:'Fields per second',unit:'',get:r=>r.fields,max:70,fmt:v=>fix(v)},
+ {name:'Signal level, after the gain',unit:'logarithmic',get:r=>r.power,log:true,fmt:short}]
+let rows=[],data={marks:[],threads:[]},hover=null
+
+for(const c of CHARTS){const box=el('div',null,'card chart'),h=el('h2',c.name+' ');h.append(el('span',c.unit));c.svg=svg('svg',{role:'img','aria-label':c.name});box.append(h,c.svg);$('charts').append(box)
+ c.svg.addEventListener('pointermove',e=>{const b=c.svg.getBoundingClientRect();hover={c,x:(e.clientX-b.left-L)/(b.width-L-R),px:e.clientX,py:e.clientY};draw()})
+ c.svg.addEventListener('pointerleave',()=>{hover=null;draw()})}
+const L=44,R=10,T=32,B=22
+const CORES=[['DSP #0','radio to video'],['DSP #1','draws the lines'],['Linux','finds the lines, DJI\'s menus'],['R7 and radio DSP','DJI\'s own code']].map(([n,w])=>{
+ const box=el('div',null,'core'),a=el('div'),t=el('div',null,'track'),i=el('i'),v=el('div');a.append(el('b',n),el('span',w,'soft'));t.append(i);const b=el('b','–'),s=el('span','','soft');v.append(b,s);box.append(a,t,v);$('cores').append(box);return{box,i,b,s}})
+const core=(n,share,value,note)=>{const c=CORES[n];c.box.classList.toggle('none',share==null);c.i.style.width=Math.min(100,share||0)+'%';c.b.textContent=value;c.s.textContent=note}
+
+function shown(){const end=rows.length?rows[rows.length-1].at:Date.now()/1000,len=+$('range').value;const start=Math.max(end-len,rows.length?Math.min(rows[0].at,end-60):end-60);return{start,end,list:rows.filter(r=>r.at>=start)}}
+
+function draw(){
+ const {start,end,list}=shown();let near=null
+ if(hover&&list.length){const t=start+hover.x*(end-start);near=list.reduce((a,b)=>Math.abs(b.at-t)<Math.abs(a.at-t)?b:a)}
+ for(const c of CHARTS){
+  const W=c.svg.clientWidth,H=c.svg.clientHeight,x=t=>L+(t-start)/(end-start||1)*(W-L-R);let lo=0,hi=c.max,ticks
+  if(c.log){const v=list.map(c.get).filter(v=>v>0);lo=Math.floor(Math.log10(Math.min(1e3,...v)));hi=Math.ceil(Math.log10(Math.max(1e6,...v)));ticks=[];for(let k=lo;k<=hi;k++)ticks.push(10**k)}
+  else{hi=Math.max(hi,...list.map(r=>c.get(r)||0));ticks=[0,.25,.5,.75,1].map(k=>k*100).filter(k=>k<=hi)}
+  const y=v=>{const k=c.log?(Math.log10(Math.max(v,10**lo))-lo)/(hi-lo):(v-lo)/(hi-lo);return H-B-k*(H-T-B)}
+  const out=[]
+  for(const k of ticks)out.push(svg('line',{x1:L,x2:W-R,y1:y(k),y2:y(k),stroke:k?'var(--grid)':'var(--axis)'}),svg('text',{x:L-6,y:y(k)+4,'text-anchor':'end'},c.log?short(k).replace('.0',''):k))
+  for(const [t,a] of [[start,'start'],[end,'end']])out.push(svg('text',{x:x(t),y:H-5,'text-anchor':a},clock(t)))
+  const free=[0,0]
+  for(const m of data.marks)if(m.at>=start&&m.at<=end){const p=x(m.at),name=m.name.length>18?m.name.slice(0,17)+'…':m.name,w=name.length*6+8
+   out.push(svg('line',{x1:p,x2:p,y1:4,y2:H-B,stroke:'var(--soft)','stroke-dasharray':'2 3'}))
+   const right=p+w<W,at=right?p+3:p-w,k=free.findIndex(f=>at>=f);if(k>=0){out.push(svg('text',{x:right?p+3:p-3,y:11+14*k,'text-anchor':right?'start':'end'},name));free[k]=at+w}}
+  const lim=c.limit&&mean(list.slice(-1),c.limit)
+  if(lim)out.push(svg('line',{x1:L,x2:W-R,y1:y(lim),y2:y(lim),stroke:'var(--bad)'}),svg('text',{x:W-R,y:y(lim)+14,'text-anchor':'end'},'time available, '+fix(lim)))
+  // A gap in the readings, or no value, breaks the line.
+  let d='',before=null
+  const step=Math.max(1,Math.floor(list.length/900))
+  for(let i=0;i<list.length;i+=step){const part=list.slice(i,i+step),v=mean(part,c.get),t=part[0].at
+   if(v==null){before=null;continue}
+   d+=(before!=null&&t-before<3.5+step?'L':'M')+x(t).toFixed(1)+' '+y(v).toFixed(1);if(before==null)d+='h.1';before=t}
+  if(d)out.push(svg('path',{d,fill:'none',stroke:'var(--line)','stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round'}))
+  else out.push(svg('text',{x:(W+L)/2,y:H/2,'text-anchor':'middle'},list.length?'no value':'no readings yet'))
+  if(near){out.push(svg('line',{x1:x(near.at),x2:x(near.at),y1:T,y2:H-B,stroke:'var(--axis)'}));const v=c.get(near);if(v!=null)out.push(svg('circle',{cx:x(near.at),cy:y(v),r:4,fill:'var(--line)',stroke:'var(--card)','stroke-width':2}))}
+  c.svg.replaceChildren(...out)
+ }
+ const tip=$('tip');tip.style.display=near?'block':'none'
+ if(near){tip.replaceChildren(el('span',clock(near.at),'soft'),...CHARTS.map(c=>{const p=el('div');p.append(el('b',c.fmt(c.get(near))+' '),el('span',c.name,'soft'));return p}))
+  const b=tip.getBoundingClientRect();tip.style.left=Math.max(4,hover.px+14+b.width>innerWidth?hover.px-b.width-14:hover.px+14)+'px';tip.style.top=Math.min(hover.py+14,innerHeight-b.height-4)+'px'}
+}
+
+function show(){
+ const r=rows[rows.length-1]||{},live=data.on&&data.state==='live',old=!live&&rows.length
+ const names={stopped:'Stopped',connecting:'Connecting',live:'Live, one reading a second','no answer':'No answer, trying again every 5 s'}
+ $('state').textContent=(data.simulated?'SIMULATED DATA, no goggles. ':'')+(names[data.state]||data.state)+(data.detail?': '+data.detail:'')+(old?'. Last reading at '+clock(r.at):'')
+ $('start').textContent=data.on?'Stop':'Start'
+ document.querySelector('.top').style.opacity=old?.5:1
+ $('cpu').textContent=fix(r.cpu,0)
+ const minute=rows.filter(q=>q.at>r.at-60);$('cpumean').textContent=rows.length?'Mean of the last minute: '+fix(mean(minute,q=>q.cpu))+' %':'Press Start to read the goggles'
+ $('other').textContent=rows.length?[r.video?`${r.std} ${fix(r.fields)} fields/s`:'No video running',r.mem!=null?`${Math.round(r.mem)} MB free`:null,r.cost!=null?`this page costs ${fix(r.cost,1)} %`:null].filter(Boolean).join(' · '):''
+ const w=[];if(rows.length&&!r.ui)w.push('DJI\'s interface not found');if(r.video&&!r.locked)w.push('No lock on the signal')
+ const bad=total(minute,'bad'),left=total(minute,'left_out'),late=total(minute,'lost');if(bad)w.push(bad+' bad lines in a minute');if(left)w.push(left+' lines not drawn in a minute');if(late)w.push('Linux came late '+late+' times in a minute')
+ $('warn').textContent=w.join('. ')
+ core(0,null,'Not measured',r.src==='dsp'?`delivers ${fix(r.rate,2)} of ${fix(r.rate_exp,2)} MS/s`:r.video?'not in use, source '+r.src:'')
+ if(!r.video)core(1,null,'–','no video running')
+ else if(r.draw!=='dsp')core(1,0,'Not in use','Linux draws')
+ else if(!drawing(r))core(1,0,'Waiting','no lines to draw')
+ else core(1,100*r.line_us/r.line_max,fix(100*r.line_us/r.line_max,0)+' %',`${fix(r.line_us)} of ${fix(r.line_max)} µs per line`)
+ core(2,r.cpu,fix(r.cpu,0)+' %','')
+ core(3,null,'Not measured','would need changes in DJI\'s code')
+
+ const parts=[];let list=rows.slice(),marks=data.marks
+ if(rows.length&&(!marks.length||rows[0].at<marks[0].at))parts.push({name:marks.length?'Before the first mark':'All readings',from:rows[0].at,to:marks.length?marks[0].at:Infinity})
+ marks.forEach((m,i)=>parts.push({name:m.name,id:m.id,from:m.at,to:i+1<marks.length?marks[i+1].at:Infinity}))
+ $('tests').replaceChildren(...parts.map(p=>{const q=list.filter(x=>x.at>=p.from&&x.at<p.to),tr=el('tr'),first=el('td',p.name)
+  if(p.id){const b=el('button','Remove');b.onclick=()=>send('unmark',p.id);first.append(b)}
+  tr.append(first,...[q.length?span(q[q.length-1].at-q[0].at):'–',fix(mean(q,x=>x.cpu)),fix(mean(q,x=>drawing(x)?x.line_us:null)),fix(mean(q,x=>x.fields)),short(mean(q,x=>x.power)),
+   ...['relocks','losses','lost','bad'].map(k=>total(q,k)??'–')].map(v=>el('td',v)));return tr}))
+
+ $('threadsat').textContent=data.threads_busy?'Measuring':data.threads_at?'at '+clock(data.threads_at):'Not measured yet'
+ $('auto').checked=!!data.auto;$('threads').disabled=!live
+ $('threadrows').replaceChildren(...data.threads.map(t=>{const tr=el('tr'),bar=el('td'),track=el('div',null,'track'),i=el('i');bar.style.width='50%';i.style.width=Math.min(100,t.cpu)+'%';track.append(i);bar.append(track);tr.append(el('td',t.name),el('td',t.id),bar,el('td',fix(t.cpu)+' %'));return tr}))
+ draw()
+}
+
+let busy=false
+async function poll(){
+ if(busy)return;busy=true
+ try{const last=rows.length?rows[rows.length-1].at:0,d=await(await fetch('/data?after='+last)).json()
+  data=d;rows=d.first==null?[]:rows.filter(r=>r.at>=d.first).concat(d.rows);show()}
+ catch{$('state').textContent='The program on this computer does not answer. Start panel.py again.'}
+ busy=false}
+async function send(what,value=null){await fetch('/do',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({do:what,value})});poll()}
+$('start').onclick=()=>send(data.on?'stop':'start')
+$('mark').onclick=()=>{send('mark',$('name').value);$('name').value=''}
+$('name').onkeydown=e=>{if(e.key==='Enter')$('mark').click()}
+$('threads').onclick=()=>send('threads');$('auto').onchange=e=>send('auto',e.target.checked)
+$('clear').onclick=()=>{if(confirm('Forget all readings and marks?')){rows=[];send('clear')}}
+$('range').onchange=draw
+$('csv').onclick=()=>{if(!rows.length)return
+ const keys=Object.keys(rows[0]),cell=v=>{const s=v==null?'':String(v);return/[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
+ const test=r=>data.marks.filter(m=>m.at<=r.at).at(-1)?.name.replace(/^[=+@-]/,"'$&")??''
+ const a=el('a');a.href=URL.createObjectURL(new Blob([[['time','test',...keys].join(),...rows.map(r=>[new Date(r.at*1000).toISOString(),test(r),...keys.map(k=>r[k])].map(cell).join())].join('\n')+'\n'],{type:'text/csv'}))
+ a.download=(data.simulated?'simulated-':'')+'goggles-load.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+addEventListener('resize',draw);poll();setInterval(poll,1000)
+}
+</script>
+</body>
+</html>

@@ -525,6 +525,10 @@ build/r7_read_patch: probe/r7_read_patch.c probe/r7_read_stub_words.h \
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ probe/r7_read_patch.c
 
+# The live load page against simulated goggles (12 s, no adb).
+live-panel-test:
+	python3 -B tools/live_panel/test_panel.py
+
 r7-read-stub: build/r7_read_patch
 	./build/r7_read_patch --verify --dry-run
 

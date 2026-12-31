@@ -79,6 +79,16 @@ python3 -B .claude/skills/goggles-dev/health.py       # 10 s; only reads
 adb shell cat /blackbox/analog_view.log
 ```
 
+For a session with several tests, a page on the computer shows the load once a second and compares the tests by name:
+
+```bash
+python3 -B analog/tools/live_panel/panel.py --simulate   # made-up goggles, no adb
+python3 -B analog/tools/live_panel/panel.py              # the real ones, once Start is pressed: needs the human's go-ahead
+```
+
+It only reads: Linux, DSP #1's time per line, fields, signal level and the counters below. DSP #0, the R7 and the radio DSP publish no load.
+[I] It should cost the goggles under 1 %, as a reading starts no program there; not measured yet. The page shows its own cost.
+
 Reference with `auto`, NTSC, 2026-12-28: CPU busy 45 to 49 %, viewer thread 27 % (without signal 57 and 37 %), 60 fields/s, `line_us` 40.0, DJI process 134 to 135 MB, 58 threads.
 
 | Field of the stats | Meaning |
