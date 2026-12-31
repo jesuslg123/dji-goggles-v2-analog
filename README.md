@@ -10,12 +10,8 @@ draw the picture, and Linux only finds the lines.
 *The goggles' screen filmed with a phone on 2026-12-27, an NTSC camera on R1 (click for the 5 s video, without sound).
 At the start, false colours show in the middle of the fan for a moment.*
 
-> **Status: experimental, not flyable yet.** It works end to end on real
-> hardware, now in colour, but it has been tested on one pair of goggles
-> only, and latency from camera to screen has not been measured. See [Current limitations](#current-limitations).
-> The faster line search and drawing are in `main` since 2026-12-31. They ran on the goggles, but these checks are still open: a close look at the
-> picture, the signal coming back after a loss, and changing channel ([list](docs/priorities.md)).
-> We are looking for help: see [Contributing](#contributing).
+> **Status: experimental, not flyable yet.** It works in colour on real hardware, but it was tested on one pair of
+> goggles only, and the delay from camera to screen has not been measured.
 
 ## ⚠️ Safety first
 
@@ -26,15 +22,10 @@ Read this before running anything on your goggles.
   config). Nobody has measured the RF output yet. Never use
   the AMT factory commands (`0x602` / `0x605` / `0x607`); pull requests that
   add transmit features will not be accepted.
-- **Some memory reads reboot the goggles.** Reading physical `0x10420000`
-  trips the TrustZone controller (`f0480000.tzasc`), and reading the radio
-  SRAM at or beyond `0xFAF00000` or the DSP program memory at `0xF9200000`
-  reboots too (treat `0xF8A00000` the same). One write to DSP
-  program memory through the R7 was followed by a reboot, cause unknown. Stick to the tools and ranges the code uses.
-- **The automatic mode runs our code on two of the radio's DSPs.** It writes
-  only to RAM and puts back what it changed when you leave; turning the
-  goggles off clears the rest. It refuses to start if the DSPs are not in the state it
-  knows, but that has only been tried on one firmware version.
+- **Some memory reads reboot the goggles.** Use only the tools of this project and the addresses they read
+  ([list](AGENTS.md#guardrails)).
+- **It runs our code on two of the radio's DSPs.** It writes only to RAM and puts back what it changed when you leave;
+  turning the goggles off clears the rest. Tried on one firmware version only.
 - **Load the viewer through wtfos-modloader**, never by killing and
   restarting `dji_gls_wm150` by hand: the DJI service owns `/dev/watchdog`
   and the goggles reboot a few seconds later.
@@ -42,11 +33,7 @@ Read this before running anything on your goggles.
 
 ## What works today
 
-Measured on Goggles V2, firmware 10.05.20.64, DIY mode, wtfos, in the mode called
-`auto`. If the DSPs cannot be used, the viewer falls back to a simpler mode, `snap`
-([both](docs/getting-started.md#4-install)).
-
-[C] Measured on 2026-12-27 and 28, an NTSC camera on R1:
+Measured on Goggles V2, firmware 10.05.20.64, with an NTSC camera on R1:
 
 | | |
 |---|---|
@@ -55,9 +42,6 @@ Measured on Goggles V2, firmware 10.05.20.64, DIY mode, wtfos, in the mode calle
 | CPU busy | 45 to 48 %; 57 % without a signal |
 | From the DSP taking the signal to the line drawn | half within 0.7 ms, slowest of 899 lines 4.2 ms |
 | Leaving, entering again, changing channel | work without a reboot |
-
-The 19 minutes and the changes of channel were tried with the version before the faster line search. The radio is tuned 3 MHz
-beside the channel, which removes grain and false colours; another offset can be [set](docs/getting-started.md#4-install).
 
 | Part | State |
 |---|---|
@@ -68,27 +52,9 @@ beside the channel, which removes grain and false colours; another offset can be
 
 ## Current limitations
 
-Where help is most needed, roughly in order of impact.
-
-1. **Total latency not measured [?].** Our own processing adds
-   about 0.7 ms (table above). The camera, its transmitter and the goggles'
-   display are not in that figure. Flying needs well under ~25 ms; we don't know where it stands. A glass-to-glass
-   measurement (LED or stopwatch filmed through both camera and goggles at
-   high frame rate) is a very welcome first contribution.
-2. **The gain is held where it was [C].** We stop DJI's search for a digital link, because it
-   interrupts the signal. The radio's gain then stays at the level it had, which
-   changes from one start to the next. What that does to the picture far away is unknown [?].
-3. **One Cortex-A7 core [C].** Linux, DJI's UI and the viewer share one core. About half of it is free.
-4. **Weak or noisy signal [I].** With a weak VTX the picture fills with
-   snow. No de-emphasis is applied (real VTX pre-emphasis is unknown [?]).
-5. **Only one setup tested.** One pair of goggles (firmware 10.05.20.64,
-   DIY mode), mostly a BetaFPV Air65 (NTSC) on R1 and one PAL drone. Other
-   firmware, VTXs and cameras are untested.
-6. **Integration [S].** Starting the viewer needs files under `/blackbox`
-   and the menu hook of wtfos-modloader; there is no settings UI. The longest
-   session looked at was 19 minutes; the temperature was not measured.
-
-Details and measurements: [docs/analog-status.md](docs/analog-status.md).
+- **Total delay not measured.** Our own part is about 0.7 ms; the camera, its transmitter and the display are not in that.
+- **Weak signal.** The picture fills with snow, and the radio's gain stays where it was at the start.
+- **One setup tested.** One pair of goggles and mostly one NTSC camera. PAL, other firmware and long sessions are open.
 
 ## How it works
 
@@ -100,27 +66,7 @@ VTX (FM, 5.8 GHz)
   → XC4500 #1: draws each line straight into the frame the display reads
 ```
 
-The details and measurements are in
-[docs/xc4500-hook-surface.md](docs/xc4500-hook-surface.md).
-
-## Repository layout
-
-| Path | What it is |
-|---|---|
-| [`analog/src`, `analog/include`](analog/README.md) | Portable DSP: FM discriminator, decimating FIR, composite (CVBS) decoder, IQ ring and frame mailbox formats |
-| [`analog/kmod`](analog/kmod/) | `analog_dma.ko`: kernel module for the fallback mode |
-| [`analog/view`](analog/view/README.md) | `analog_view`: the on-goggles viewer, plus the [wtfos package](analog/view/wtfos/README.md) |
-| [`analog/probe`](analog/probe/README.md) | Hardware probes, tuning tool, capture scripts, IQ analysis, summaries of captures; the generators of the DSP code |
-| [`analog/view/analog_dsp.c`](analog/view/analog_dsp.c) | Loads our DSP code, and puts everything back |
-| `analog/hal` | Hardware abstraction for running on the radio's DSPs (research, not used by the Linux pipeline) |
-| `analog/test` | Host tests: synthetic PAL/NTSC FM signal generator and pipeline tests |
-| `analog/tools` | Generators for FIR coefficients and FM tables |
-| [`docs/`](docs/) | Research notes (see [below](#research-notes)), [firmware reference](docs/firmware-reference.md) |
-
-### Research notes
-
-- [Radio RTOS offload](docs/rf-rtos/README.md) records the experimental workers and live Watch /4 measurements.
-- [Watch and scan measurements](docs/neonlightzz-port.md) describes the scan timing experiments and offline replay.
+## Documentation
 
 | Document | Topic |
 |---|---|
@@ -128,22 +74,12 @@ The details and measurements are in
 | [to-try-on-goggles.md](docs/to-try-on-goggles.md) | Each test and feature in detail: steps, limits, measurements |
 | [xc4500-hook-surface.md](docs/xc4500-hook-surface.md) | Our code on both XC4500 DSPs: how it runs beside DJI's, and every measurement |
 | [ceva-offload.md](docs/ceva-offload.md) | Offline XC4500 experiments and Cortex-A7 synthetic benchmarks |
-| [analog-status.md](docs/analog-status.md) | Overall status: what is known, what was measured on the bench, open bottlenecks |
-| [analog-implementation-plan.md](docs/analog-implementation-plan.md) | The original 5-phase plan for a low-latency internal analog mode |
-| [session-2026-12-08-findings-and-architecture.md](docs/session-2026-12-08-findings-and-architecture.md) | Critical review (2026‑12‑08): CEVA section map, safe Broadcast/Silent tuning, bug fixes, low-latency architecture |
-| [session-2026-12-14-r7-silent-bw.md](docs/session-2026-12-14-r7-silent-bw.md) | Why silent tuning is fixed at 20 MHz / 30.72 Msps |
-| [neonlightzz-comparison.md](docs/neonlightzz-comparison.md) | Comparison with `goggles-v2-analog-sdr`, and the radio's 15.36 Msps scan ring measured on our goggles |
-| [native-expert-questions.md](docs/native-expert-questions.md) | Nine open questions for anyone who knows this radio |
-| [goggles3-references.md](docs/goggles3-references.md) | Comparison with Goggles 3 projects (`OpenDJI-Analog`, `fuck-visor`) and the X1643 AGC findings |
 | [radio-rx-chain.md](docs/radio-rx-chain.md) | The radio's receive chain from antenna to screen, with evidence |
-| [dvr.md](docs/dvr.md) | Recording to the SD card: what is known and what is missing |
-| [radio-bench.md](docs/radio-bench.md) | What can be observed of the radio on a receive-only test bench |
 | [firmware-reference.md](docs/firmware-reference.md) | Firmware versions, radio partitions, how to get them and their SHA‑256 |
 | [getting-started.md](docs/getting-started.md) | Build, install, run and report |
-| `docs/img/` | Captures of decoded video, from the first lines to the live screen |
 
-DJI's firmware is **not** included. To follow the reverse-engineering notes,
-get the files from your own goggles: [docs/firmware-reference.md](docs/firmware-reference.md).
+The code is in [`analog/`](analog/README.md), and older research notes are in [`docs/`](docs/). Notes mark each claim as **[C]** confirmed,
+**[I]** inferred, **[S]** assumed or **[?]** unknown. DJI's firmware is not included.
 
 ## Getting started
 
@@ -176,58 +112,15 @@ or with `adb shell touch /blackbox/analog_view.start`.
 
 This runs our code on the radio's DSPs: read the [safety section](#️-safety-first) first.
 
-Instead of the script, the mod can also be one package for `opkg`, which goes on and off the goggles in one piece:
-[how to make and install it](analog/view/wtfos/README.md). GitHub makes one for each pull request too. There is no
-release yet.
-
-## Open pull requests
-
-Written and tested on a computer. **None has run on the goggles**, so each needs somebody to try it. What is missing for
-each, and the order we suggest: [docs/priorities.md](docs/priorities.md).
-
-| Pull request | What it does |
-|---|---|
-| [#5](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/5) `field-length` | Corrects a field length that was learnt one line too short |
-| [#6](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/6) `weak-sync` | Finds the vertical sync in noise |
-| [#7](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/7) `relearn-5ms` | Picture back sooner after a jump of the signal level |
-| [#8](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/8) `viewer-loop` | Fewer system calls in the viewer |
-| [#9](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/9) `short-delay` | When Linux comes late, goes on with the newest video |
-| [#10](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/10) `pal` | PAL drawn by the DSP, in colour |
-| [#11](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/11) `big-picture` | Bigger picture, 50 to 100 %, never deformed. On top of #10 |
-| [#12](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/12) `strip-menu` | A menu above the bigger picture, and a question before leaving. On top of #11 |
-| [#13](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/13) `shorter-kernel` | The same demodulation in less time on the DSP |
-| [#14](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/14) `antenna-sum` | Adds both receive rings of the radio |
-| [#15](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/15) `antenna-best` | Takes the better ring. Plan B for #14 |
-| [#16](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/16) `mode-load` | Measures the CPU of DJI's menu, AV IN and our viewer |
-| [#17](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/17) `gain-control` (draft) | Sets the radio's receive gain ourselves, off by default |
-| [#18](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/18) `dvr` (draft) | Records to the SD card; the compressor is still missing. On top of #10 |
-
-## Documentation conventions
-
-Research docs tag every claim with how sure we are:
-**[C]** confirmed (binary or hardware), **[I]** inferred, **[S]** assumed,
-**[?]** unknown. Please keep using them.
-
-## How this was built
-
-This project was developed with substantial help from AI coding assistants
-(Claude). They helped write the code, analyse captures and binaries, and draft
-the docs; commits they helped with carry a `Co-Authored-By: Claude` line.
-Every **[C]** claim was checked on real hardware or in the binaries; anything
-tagged **[I]**, **[S]** or **[?]** has not been, so treat it as a lead, not a
-fact. Independent reviews and re-measurements are especially welcome.
-If you use an AI agent here, point it at [AGENTS.md](AGENTS.md). There are three
-skills for it: [`goggles-dev`](.claude/skills/goggles-dev/SKILL.md) to change, try and
-measure the code, [`goggles-install`](.claude/skills/goggles-install/SKILL.md) to
-install the mod so it runs without a computer, and
-[`goggles-package`](.claude/skills/goggles-package/SKILL.md) to make and install it as one wtfos package.
+The mod can also be made as [one `opkg` package](analog/view/wtfos/README.md).
 
 ## Contributing
 
-Contributions of every size are welcome: testing on your goggles and VTX,
-captures, DSP ideas, reverse engineering, improving the docs.
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the list of
-[what to do next](docs/priorities.md).
+Testing on your goggles is what helps most. The [open pull requests](https://github.com/jesuslg123/dji-goggles-v2-analog/pulls) are written and
+tested on a computer, but none has run on the goggles: [what to try, in order](docs/priorities.md). Then see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+This project was made with much help from AI coding assistants. If you use one here, point it at [AGENTS.md](AGENTS.md).
 
 ## License
 

@@ -20,8 +20,8 @@ the most useful things you can do.
 ## Ground rules
 
 1. **Receive only.** No code that makes the goggles transmit, and no use of
-   the AMT factory commands. Respect the address ranges in the README's
-   safety section.
+   the AMT factory commands. Respect the address ranges in the
+   [guardrails](AGENTS.md#guardrails).
 2. **No DJI files.** Do not add DJI binaries, decrypted modules, full
    disassembly listings or the goggles' rootfs. Short quotes inside an
    analysis are fine. Reference files by name and SHA-256
