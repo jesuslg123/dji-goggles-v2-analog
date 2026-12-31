@@ -2,9 +2,9 @@
 
 Receive **analog 5.8 GHz FPV video (FM, PAL/NTSC)** on DJI Goggles V2 using
 their **internal radio**: no external receiver, no AV-IN cable. The radio is
-tuned in receive-only mode, raw IQ samples are pulled from its memory by a
-small Linux kernel module, and the goggles' ARM CPU demodulates FM and decodes
-composite video in real time.
+tuned in receive-only mode. In the newer mode, two of the radio's own DSPs
+demodulate the signal and draw the picture, and Linux only finds the lines. In
+the older one, a kernel module and the goggles' ARM CPU do all of it.
 
 [![Goggles screen filmed with a phone: Betaflight OSD over analog video, R1 5658 MHz](docs/img/goggles_live_r1.jpg)](docs/img/goggles_live_r1.mp4)
 
@@ -52,15 +52,18 @@ ways to run it, chosen by one file on the goggles
 - **`auto`** (experimental): two of the radio's DSPs demodulate and draw, and
   Linux only finds the lines. Falls back to `snap` if the DSPs cannot be used.
 
-[C] Measured on 2026-12-27 with `auto`, an NTSC camera on R1:
+[C] Measured on 2026-12-27 and 28 with `auto`, an NTSC camera on R1:
 
 | | `auto` |
 |---|---|
 | Fields shown | 60 per second, in colour |
 | Lines drawn wrong or left out | 0 of 18 million, in 19 minutes |
-| CPU busy | about 50 % (all of it when Linux drew the picture) |
+| CPU busy | 45 to 48 %; 57 % without a signal (all of it when Linux drew the picture) |
 | From the DSP taking the signal to the line drawn | half within 0.7 ms, slowest of 899 lines 4.2 ms |
 | Leaving, entering again, changing channel | work without a reboot |
+
+The 19 minutes and the changes of channel were tried with the version before the faster line search. `auto` tunes 3 MHz
+beside the channel, which removes grain and false colours; another offset can be [set](docs/getting-started.md#4-install).
 
 | Part | State |
 |---|---|
@@ -98,7 +101,7 @@ Where help is most needed, roughly in order of impact.
    viewer remained CPU-limited. See the [RTOS measurements](docs/rf-rtos/README.md)
    and the [build options](docs/getting-started.md).
 4. **Weak or noisy signal [I].** With a weak VTX the picture fills with
-   snow; with no signal at all the decoder free-runs and uses the whole CPU.
+   snow. With no signal at all `snap` uses the whole CPU, `auto` 57 % [C].
    No de-emphasis is applied (real VTX pre-emphasis is unknown [?]).
 5. **Only one setup tested.** One pair of goggles (firmware 10.05.20.64,
    DIY mode), mostly a BetaFPV Air65 (NTSC) on R1 and one PAL drone. Other
@@ -139,7 +142,7 @@ The details and measurements are in
 | [`analog/src`, `analog/include`](analog/README.md) | Portable DSP: FM discriminator, decimating FIR, composite (CVBS) decoder, IQ ring and frame mailbox formats |
 | [`analog/kmod`](analog/kmod/) | `analog_dma.ko`: IQ capture and in-kernel FM demodulator |
 | [`analog/view`](analog/view/README.md) | `analog_view`: the on-goggles viewer, plus the [wtfos package](analog/view/wtfos/README.md) |
-| [`analog/probe`](analog/probe/README.md) | Hardware probes, tuning tool, capture scripts, IQ analysis, real captures |
+| [`analog/probe`](analog/probe/README.md) | Hardware probes, tuning tool, capture scripts, IQ analysis, summaries of captures; the generators of the DSP code |
 | [`analog/view/analog_dsp.c`](analog/view/analog_dsp.c) | Loads our DSP code for `auto`, and puts everything back |
 | `analog/hal` | Hardware abstraction for running on the radio's DSPs (research, not used by the Linux pipeline) |
 | `analog/test` | Host tests: synthetic PAL/NTSC FM signal generator and pipeline tests |
@@ -165,6 +168,7 @@ The details and measurements are in
 | [native-expert-questions.md](docs/native-expert-questions.md) | Nine open questions for anyone who knows this radio |
 | [goggles3-references.md](docs/goggles3-references.md) | Comparison with Goggles 3 projects (`OpenDJI-Analog`, `fuck-visor`) and the X1643 AGC findings |
 | [radio-rx-chain.md](docs/radio-rx-chain.md) | The radio's receive chain from antenna to screen, with evidence |
+| [dvr.md](docs/dvr.md) | Recording to the SD card: what is known and what is missing |
 | [radio-bench.md](docs/radio-bench.md) | What can be observed of the radio on a receive-only test bench |
 | [firmware-reference.md](docs/firmware-reference.md) | Firmware versions, radio partitions, how to get them and their SHA‑256 |
 | [getting-started.md](docs/getting-started.md) | Build, install, run and report |
@@ -206,6 +210,32 @@ To try the experimental mode on the DSPs, install with
 `sh analog/view/wtfos/install.sh --auto` instead, or write `auto` in place of
 `snap`. Read the [safety section](#️-safety-first) first.
 
+Instead of the script, the mod can also be one package for `opkg`, which goes on and off the goggles in one piece:
+[how to make and install it](analog/view/wtfos/README.md). GitHub makes one for each pull request too. There is no
+release yet.
+
+## Open pull requests
+
+Written and tested on a computer. **None has run on the goggles**, so each needs somebody to try it. What is missing for
+each, and the order we suggest: [docs/priorities.md](docs/priorities.md).
+
+| Pull request | What it does |
+|---|---|
+| [#5](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/5) `field-length` | Corrects a field length that was learnt one line too short |
+| [#6](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/6) `weak-sync` | Finds the vertical sync in noise |
+| [#7](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/7) `relearn-5ms` | Picture back sooner after a jump of the signal level |
+| [#8](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/8) `viewer-loop` | Fewer system calls in the viewer |
+| [#9](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/9) `short-delay` | When Linux comes late, goes on with the newest video |
+| [#10](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/10) `pal` | PAL drawn by the DSP, in colour |
+| [#11](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/11) `big-picture` | Bigger picture, 50 to 100 %, never deformed. On top of #10 |
+| [#12](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/12) `strip-menu` | A menu above the bigger picture, and a question before leaving. On top of #11 |
+| [#13](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/13) `shorter-kernel` | The same demodulation in less time on the DSP |
+| [#14](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/14) `antenna-sum` | Adds both receive rings of the radio |
+| [#15](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/15) `antenna-best` | Takes the better ring. Plan B for #14 |
+| [#16](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/16) `mode-load` | Measures the CPU of DJI's menu, AV IN and our viewer |
+| [#17](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/17) `gain-control` (draft) | Sets the radio's receive gain ourselves, off by default |
+| [#18](https://github.com/jesuslg123/dji-goggles-v2-analog/pull/18) `dvr` (draft) | Records to the SD card; the compressor is still missing. On top of #10 |
+
 ## Documentation conventions
 
 Research docs tag every claim with how sure we are:
@@ -230,8 +260,8 @@ install the mod so it runs without a computer, and
 
 Contributions of every size are welcome: testing on your goggles and VTX,
 captures, DSP ideas, reverse engineering, improving the docs.
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the issues labelled
-`good first issue`.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the list of
+[what to do next](docs/priorities.md).
 
 ## License
 
