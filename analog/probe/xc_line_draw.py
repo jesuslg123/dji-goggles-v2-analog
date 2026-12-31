@@ -108,10 +108,10 @@ def notch(part, chunks):
         part.put_half_rows(6, CHROMA + 64*c, part.pack(chroma))
 
 
-def level(part, chunks):
+def level(part, chunks, first=0):
     """Chunk c: samples 8c .. 8c+7."""
     blank, gain = part.load(5, PARAM["blank"]), part.factor(5, PARAM["gain"])
-    for c in range(chunks):
+    for c in range(first, first + chunks):
         row = part.load(3, FLAT + 64*(c + 2))       # samples 8c-5 .. 8c+10
         left, x, right = (part.sample(row, 4+k) for k in range(3))
         detail = part.sat16(part.sub(x, around(part, left, right)))
@@ -302,19 +302,37 @@ def limits(part, x):
     return part.add(part.xor(x, lower), none)
 
 
-def window(part, base):
-    """A row with all neighbours of eight pixels, and where they are in it. TINT starts at sample -7."""
-    row = min(base) + 7 >> 3
-    at = [b + 7 - 8*row for b in base]
-    x = part.load(3, TINT + 64*row)
+def window(part, rows, zero, base):
+    """A row with all neighbours of eight pixels, and where they are in it. zero: sample of the first halfword."""
+    row = min(base) - zero >> 3
+    at = [b - zero - 8*row for b in base]
+    x = part.load(3, rows + 64*row)
     if max(at) + 2 > 15:        # join two rows, the first one moved down
         n = min(at)
         rest = [h if h < 16 - n else None for h in range(16)]
         x = part.choose(part.perm(x, [15 if h is None else h + n for h in rest]),
-                        part.perm(part.load(3, TINT + 64*(row + 2)), [h - 16 + n if h >= 16 - n else 0 for h in range(16)]),
+                        part.perm(part.load(3, rows + 64*(row + 2)), [h - 16 + n if h >= 16 - n else 0 for h in range(16)]),
                         tuple(sum(0xffff << 16*b for b in (0, 1) if rest[2*k + b] is None) for k in range(8))*2)
         at = [a - n for a in at]
     return x, at
+
+
+def both_colours(part, near, factors):
+    """Eight pairs of Cb and Cr from their neighbours."""
+    cb = blend(part, [Ready(part.band(x, LOW)) for x in near], factors)
+    cr = blend(part, [Ready(part.band(part.shift(x, -8), LOW)) for x in near], factors)
+    return part.add(part.shift(cb, -8), part.band(cr, HIGH))
+
+
+def finish_colour(part, pairs, state, to):
+    new = part.perm(part.add(pairs[0], part.shift(pairs[1], 16)),
+                    [*range(0, 16, 2), *range(1, 16, 2)])
+    # Mean with the line before, rounded down; without `comb`, the new one alone.
+    other = part.band(part.xor(new, part.load(6, state)), part.load(5, PARAM["comb"]))
+    mean = part.add(part.xor(new, part.band(new, other)),
+                    part.band(part.shift(other, -1), same(0x7f7f7f7f)))
+    part.store_row(4, state, part.band(new, new))
+    part.store_row(2, to, limits(part, mean))
 
 
 def color(part):
@@ -322,18 +340,9 @@ def color(part):
         base, *groups = zip(*(places((g + h)*16, [(2*k*STEP + 128) >> 8 for k in range(8)]) for h in (0, 1)))
         pairs = []
         for at, factors in zip(base, weights(part, list(zip(*groups)))):
-            near = [x.value for x in neighbours(part, *window(part, at))]
-            cb = blend(part, [Ready(part.band(x, LOW)) for x in near], factors)
-            cr = blend(part, [Ready(part.band(part.shift(x, -8), LOW)) for x in near], factors)
-            pairs.append(part.add(part.shift(cb, -8), part.band(cr, HIGH)))
-        new = part.perm(part.add(pairs[0], part.shift(pairs[1], 16)),
-                        [*range(0, 16, 2), *range(1, 16, 2)])
-        # Mean with the line before, rounded down; without `comb`, the new one alone.
-        other = part.band(part.xor(new, part.load(6, STATE + 32*g)), part.load(5, PARAM["comb"]))
-        mean = part.add(part.xor(new, part.band(new, other)),
-                        part.band(part.shift(other, -1), same(0x7f7f7f7f)))
-        part.store_row(4, STATE + 32*g, part.band(new, new))
-        part.store_row(2, COLOR + 32*g, limits(part, mean))
+            near = [x.value for x in neighbours(part, *window(part, TINT, -7, at))]
+            pairs.append(both_colours(part, near, factors))
+        finish_colour(part, pairs, STATE + 32*g, COLOR + 32*g)
 
 
 def _parts():

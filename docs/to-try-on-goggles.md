@@ -226,8 +226,8 @@ This comes after the first version. First step, no DVR needed: record the video 
 
 ## 10. Make the picture bigger
 
-**Written, [C, host] only: `big-picture`, `docs/big-picture.md` in its branch.** 50 to 100 % of 1080x720 in one shape, 3:2, for NTSC and PAL, as the person
-decided on 2026-12-30, so without the choice between 4:3 and 16:9 below. What to try on the goggles is there. The rest of this point is how we got there.
+**Written, [C, host] only: [big-picture.md](big-picture.md).** 50 to 100 % of 1080x720 in one shape, 3:2, for NTSC and PAL, as the person decided on
+2026-12-30, so without the choice between 4:3 and 16:9 below. What to try on the goggles is there. The rest of this point is how we got there.
 
 [C, code] The panel is 1440x810 and the picture is put on it dot for dot: 720x480 for NTSC, centred, so 30 % of the area.
 

@@ -56,6 +56,7 @@
 #include "icc_wait.h"
 #include "frame_cycle.h"
 #include "video_ring.h"
+#include "big_view.h"
 
 /* ---- minimal libduml_hal declarations ---- */
 
@@ -149,6 +150,9 @@ typedef duss_result_t (*register_cycle_fn)(duss_disp_instance_t *, duss_disp_pla
 #define TUNE_BIN "/blackbox/analog_tune"
 #define DSP_BIN "/blackbox/analog_dsp"
 #define DSP_IMAGE "/blackbox/analog_dsp.img"
+/* The bigger picture (docs/big-picture.md): a size in %, 50 to 100. Without this file the picture is as always. */
+#define SCALE_PATH "/blackbox/analog_view.scale"
+#define DSP_BIG_IMAGE "/blackbox/analog_dsp_big.img"
 #define LOG_PATH "/blackbox/analog_view.log"
 
 enum { MODE_RGBA, MODE_NV12 };
@@ -182,6 +186,12 @@ typedef struct {
     char osd_text[48];
     time_t ch_mtime;
     int beside;          /* tune beside the VTX (7.68 Msps records only) */
+    blending_fn set_blending;
+    struct duss_plane_blending_s pb;
+    int scale;           /* % of the bigger picture, or 0 */
+    int big;             /* the second XC4500 has the code for it */
+    struct duss_frame_buffer_s big_fb;
+    duss_hal_mem_handle_t big_mem; /* never shown: the display gets the shared memory in its place */
 } disp_ctx_t;
 
 static void logf_(const char *fmt, ...)
@@ -361,14 +371,34 @@ static void log_cycles(void)
           (unsigned long long)(s.max_ns / 1000));
 }
 
-static duss_result_t push_timed(disp_ctx_t *dc, int i)
+static duss_result_t push_frame_timed(disp_ctx_t *dc, struct duss_frame_buffer_s *fb)
 {
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
-    duss_result_t rc = dc->push(dc->disp, dc->plane, &dc->fb[i]);
+    duss_result_t rc = dc->push(dc->disp, dc->plane, fb);
     clock_gettime(CLOCK_MONOTONIC, &b);
     push_time(&dc->pushes, rc, (uint32_t)((b.tv_sec - a.tv_sec) * 1000000L + (b.tv_nsec - a.tv_nsec) / 1000));
     return rc;
+}
+static duss_result_t push_timed(disp_ctx_t *dc, int i) { return push_frame_timed(dc, &dc->fb[i]); }
+
+/* What the display is told of a picture of ours. */
+static void describe_nv12(struct duss_frame_buffer_s *fb, duss_hal_mem_handle_t mem, int id, int width, int rows, int stride)
+{
+    memset(fb, 0, sizeof(*fb));
+    fb->buffer = mem;
+    fb->frame_id = (uint32_t)id;
+    fb->pixel_format = PIXFMT_YUV8_SP420;
+    fb->width = width;
+    fb->height = rows;
+    fb->planes[0].bytes_per_line = stride;
+    fb->planes[0].plane_height = rows;
+    fb->planes[0].bytes_written = stride * rows;
+    fb->planes[1].bytes_per_line = stride;
+    fb->planes[1].offset = stride * rows;
+    fb->planes[1].plane_height = rows / 2;
+    fb->planes[1].bytes_written = stride * rows / 2;
+    fb->plane_count = 2;
 }
 
 static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, const uint8_t *uv, int w, int h)
@@ -859,6 +889,10 @@ _Static_assert(XC_DRAW_WORDS_PHYS + 64u <= XC_FEED_PHYS + XC_FEED_MAP_BYTES, "ou
 
 static struct {
     int on;
+    int big;                   /* the bigger picture, in a frame of its own size */
+    int pal, signal;           /* for the text above it, */
+    uint32_t without;          /* and the decoder's count of lines without sync, at the last look */
+    char strip[64];
     xc_draw_writer_t w;
     volatile uint32_t *words;
     const volatile uint32_t *times;
@@ -898,6 +932,10 @@ static void on_draw_line(int row, const uint8_t *luma, int width, void *user)
 {
     int y = row + (int)g_draw.w.top;
     (void)user;
+    if (g_draw.big) {
+        g_draw.own_rows++; /* left out: what was there stays */
+        return;
+    }
     if (y >= YUV_H || width != CVBS_OUT_WIDTH || (g_draw.text && row < DRAW_TEXT_ROWS))
         return;
     draw_copy(g_draw.frame + (size_t)y * YUV_STRIDE, luma, CVBS_OUT_WIDTH);
@@ -906,9 +944,79 @@ static void on_draw_line(int row, const uint8_t *luma, int width, void *user)
     g_draw.own_rows++;
 }
 
+/* Place of the plane on the panel, for the picture as always or for the bigger one. */
+static void place_plane(disp_ctx_t *dc, int big)
+{
+    dc->pb.hoffset = big ? (FB_W - (int)XC_BIG_STRIDE) / 2 : (FB_W - YUV_W) / 2;
+    dc->pb.voffset = VOFFSET + (big ? (FB_H - (int)XC_BIG_ROWS) / 2 : (FB_H - YUV_H) / 2);
+    if (dc->set_blending)
+        dc->set_blending(dc->disp, dc->plane, &dc->pb);
+}
+
+static void big_fill(uint32_t from, uint32_t rows, uint8_t value)
+{
+    uint8x16_t v = vdupq_n_u8(value);
+    volatile uint8_t *to = g_draw.frame + (size_t)from * XC_BIG_STRIDE;
+    for (size_t i = 0; i < (size_t)rows * XC_BIG_STRIDE; i += 16)
+        vst1q_u8((uint8_t *)(uintptr_t)(to + i), v);
+}
+
+/* Black in the rows from..end of the picture. Even. */
+static void big_black(uint32_t from, uint32_t end)
+{
+    big_fill(from, end - from, 0);
+    big_fill(XC_BIG_ROWS + from / 2u, (end - from) / 2u, 128);
+}
+
+/* The text above the bigger picture, if it is not there yet. */
+static void big_strip(disp_ctx_t *dc)
+{
+    static uint8_t image[XC_BIG_STRIP * XC_BIG_STRIDE] __attribute__((aligned(16)));
+    char text[sizeof(g_draw.strip)];
+    big_text(text, sizeof(text), dc->osd_text, g_draw.pal, g_draw.signal, dc->scale);
+    if (!strcmp(text, g_draw.strip))
+        return;
+    strcpy(g_draw.strip, text);
+    memset(image, 0, sizeof(image));
+    mini_osd_draw(image, XC_BIG_STRIDE, XC_BIG_STRIDE, XC_BIG_STRIP, 48, 25, 3, text);
+    draw_copy(g_draw.frame, image, sizeof(image));
+    __sync_synchronize();
+}
+
+/* Give the DSP the size and the kind of video, once it has drawn all it has. */
+static void big_set(disp_ctx_t *dc, int pal)
+{
+    int size = big_size(dc->scale);
+    for (int i = 0; i < 20 && g_draw.words[XC_DRAW_DONE] != g_draw.w.written; i++)
+        usleep(1000);
+    g_draw.pal = pal;
+    xc_draw_set_big(&g_draw.w, size, pal ? 576 : 480);
+    big_black(XC_BIG_STRIP, XC_BIG_TOP(size));
+    big_black(XC_BIG_TOP(size) + CVBS_BIG_HEIGHT(size), XC_BIG_ROWS);
+}
+
+/* Five times a second: a new size, from the buttons or from somebody else, and the text. */
+static void big_look(disp_ctx_t *dc)
+{
+    int percent = big_read(SCALE_PATH, dc->scale);
+    if (percent != dc->scale) {
+        dc->scale = percent;
+        big_set(dc, g_draw.pal);
+        logf_("analog_view: picture of %d %%", percent);
+    }
+    big_strip(dc);
+}
+
 /* Black, with the text above the picture, where no line is drawn. With PAL, only for a while. */
 static int draw_blank(disp_ctx_t *dc)
 {
+    if (g_draw.big) {
+        big_fill(0, XC_BIG_ROWS, 0);
+        big_fill(XC_BIG_ROWS, XC_BIG_ROWS / 2u, 128);
+        g_draw.strip[0] = 0;
+        big_strip(dc);
+        return 0;
+    }
     uint8_t *image = malloc(NV12_BYTES);
     if (!image)
         return -1;
@@ -939,6 +1047,10 @@ static void draw_stop(const char *why)
           g_draw.w.refused, g_draw.own_rows, g_draw.fields);
     g_draw.words[XC_DRAW_STOP] = 1;
     g_draw.on = 0;
+    if (g_draw.big) {
+        g_draw.big = 0;
+        place_plane(g_ho.dc, 0);
+    }
     draw_hook_up();
 }
 
@@ -947,6 +1059,10 @@ static void draw_standard(cvbs_standard_t std)
 {
     if (!g_draw.on)
         return;
+    if (g_draw.big) {
+        big_set(g_ho.dc, std == CVBS_PAL);
+        return;
+    }
     for (int i = 0; i < 20 && g_draw.words[XC_DRAW_DONE] != g_draw.w.written; i++)
         usleep(1000); /* lines of the picture before: 4 ms at most */
     g_draw.w.top = std == CVBS_PAL ? 0 : DRAW_TOP;
@@ -972,19 +1088,25 @@ static void draw_start(disp_ctx_t *dc, void *map)
         return;
     }
     g_draw.words[XC_DRAW_IDLE] = 0;
+    g_draw.big = dc->big;
     if (draw_blank(dc) != 0) {
         g_draw.words[XC_DRAW_STOP] = 1;
         return;
     }
+    if (g_draw.big)
+        place_plane(dc, 1);
     g_panel_used = 0;
-    g_panel_mem = dc->mem[0];
-    duss_result_t rc = push_timed(dc, 0);
+    g_panel_mem = g_draw.big ? dc->big_mem : dc->mem[0];
+    duss_result_t rc = push_frame_timed(dc, g_draw.big ? &dc->big_fb : &dc->fb[0]);
     g_panel_mem = NULL;
     push_record(&dc->pushes, rc);
     dc->front = 0;
     logf_("analog_view: dsp drawing: push rc=%d shared=%d", (int)rc, g_panel_used);
     if (rc != 0 || !g_panel_used) {
         g_draw.words[XC_DRAW_STOP] = 1;
+        if (g_draw.big)
+            place_plane(dc, 0);
+        g_draw.big = 0;
         return;
     }
     xc_draw_open(&g_draw.w, g_draw.words, shared + (XC_DRAW_SLOTS_PHYS - XC_FEED_PHYS), XC_DRAW_FRAMES_PHYS, DRAW_TOP);
@@ -1386,6 +1508,8 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 fields_win0 = 0;
                 publish_black(&g_ho);
             }
+            if (g_draw.big)
+                big_look(dc);
         }
         if (g_draw.on && (now.tv_sec - t_draw.tv_sec) * 1000 + (now.tv_nsec - t_draw.tv_nsec) / 1000000 >= DRAW_CHECK_MS) {
             t_draw = now;
@@ -1414,12 +1538,20 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 df = 0;
             }
             g_fm_votes_pal = g_fm_votes_ntsc = 0;
+            if (g_draw.big) {
+                uint32_t n = g_fm_cvbs.coasted_lines;
+                /* The count starts again with the decoder. */
+                g_draw.signal = big_signal(n >= g_draw.without ? n - g_draw.without : n, (uint32_t)(secs * 15700), g_fm_cvbs.locked);
+                g_draw.without = n;
+            }
             sf = fopen(FM_STATS_PATH, "w");
             if (sf) {
                 cycle_stats_t cs = dc->track_returns ? cycle_stats(&cycles) : (cycle_stats_t){0};
                 if (g_draw.on) {
                     uint32_t mean, longest;
                     draw_times(&mean, &longest);
+                    if (g_draw.big)
+                        fprintf(sf, "scale=%d signal=%d ", dc->scale, g_draw.signal);
                     fprintf(sf, "draw=dsp slots=%u waiting=%u bad=%u left_out=%u own_rows=%u line_us=%u.%u longest_us=%u.%u ",
                             g_draw.w.written, g_draw.w.written - g_draw.words[XC_DRAW_DONE],
                             g_draw.words[XC_DRAW_BAD], g_draw.w.dropped, g_draw.own_rows, mean / 10, mean % 10,
@@ -1469,6 +1601,18 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
     return stopped;
 }
 
+/* A buffer as large as the bigger picture, in case the display looks at its size. Kept once made. */
+static int big_buffer(disp_ctx_t *dc)
+{
+    if (!dc->big_mem && duss_hal_mem_alloc(g_ion, &dc->big_mem, XC_BIG_FRAME_BYTES, 0x400, 0, 0x17) != 0) {
+        dc->big_mem = NULL;
+        logf_("analog_view: no memory for the bigger picture");
+        return 0;
+    }
+    describe_nv12(&dc->big_fb, dc->big_mem, NBUF, XC_BIG_STRIDE, XC_BIG_ROWS, XC_BIG_STRIDE);
+    return 1;
+}
+
 /* Source "auto". Returns 0 if the user left, 1 if the DSPs could not be used: then nothing of them is left running. */
 static int dsp_auto(disp_ctx_t *dc)
 {
@@ -1476,7 +1620,11 @@ static int dsp_auto(disp_ctx_t *dc)
     void *map;
     int failed = 1;
 
-    if (!dsp_helper_start(&helper, DSP_BIN, DSP_IMAGE, LOG_PATH)) {
+    dc->scale = big_read(SCALE_PATH, 0);
+    dc->big = dc->scale && big_buffer(dc) && dsp_helper_start(&helper, DSP_BIN, DSP_BIG_IMAGE, LOG_PATH);
+    if (dc->scale && !dc->big)
+        logf_("analog_view: the bigger picture is not possible: as always");
+    if (!dc->big && !dsp_helper_start(&helper, DSP_BIN, DSP_IMAGE, LOG_PATH)) {
         logf_("analog_view: the DSPs cannot be used now");
         return 1;
     }
@@ -1491,6 +1639,7 @@ static int dsp_auto(disp_ctx_t *dc)
     }
     if (!dsp_helper_stop(&helper))
         logf_("analog_view: analog_dsp does not end");
+    dc->big = 0;
     if (failed)
         logf_("analog_view: no records from the DSP");
     return failed;
@@ -1594,13 +1743,15 @@ static void snap_loop(disp_ctx_t *dc)
  *   0xC9 = func_key   (Record)
  *   0xCD = key_a      (5D Down)  -> short: ch+1, long (>=600ms): band+1
  *   0xCE = key_b      (5D Up)    -> short: ch-1, long (>=600ms): band-1
- *   0xCF = key_c      (5D Left)  -> untouched (keeps DJI brightness control)
- *   0xD0 = key_d      (5D Right) -> untouched (keeps DJI brightness control)
+ *   0xCF = key_c      (5D Left)  -> picture 10 % smaller, if /blackbox/analog_view.scale is there
+ *   0xD0 = key_d      (5D Right) -> 10 % bigger
  *   0xD1 = key_cen    (5D Center)-> long (>=800ms) while in standby: enter analog mode
  */
 #define V2_KEY_BACK   0xC8
 #define V2_KEY_DOWN   0xCD
 #define V2_KEY_UP     0xCE
+#define V2_KEY_LEFT   0xCF
+#define V2_KEY_RIGHT  0xD0
 #define V2_KEY_CENTER 0xD1
 
 static volatile int g_joy_stop = 0;
@@ -1693,6 +1844,8 @@ static void *joystick_thread(void *arg)
                 logf_("analog_view: Back (0x%02X) -> analog OFF", (unsigned)ev.code);
                 continue;
             }
+            if (ev.value == 1 && (ev.code == V2_KEY_LEFT || ev.code == V2_KEY_RIGHT))
+                big_step(SCALE_PATH, ev.code == V2_KEY_LEFT ? -10 : 10);
             if (ev.code == V2_KEY_DOWN) {
                 if (ev.value == 1) {
                     down_ms = t;
@@ -1754,7 +1907,6 @@ static int acquire_analog_plane(disp_ctx_t *dc, int v2)
 static void *view_thread(void *arg)
 {
     static disp_ctx_t dc;
-    struct duss_plane_blending_s pb;
     char dev[PROP_VALUE_MAX] = {0};
     int v2, i, w = 0, h = 0, waited = 0, mode, src;
     uint32_t alloc_bytes;
@@ -1777,6 +1929,7 @@ static void *view_thread(void *arg)
     __system_property_get("ro.product.device", dev);
     v2 = strcmp(dev, "pigeon_wm170_gls") == 0;
     logf_("analog_view: start v2=%d cycle_requested=%d", v2, want_cycles);
+    dc.set_blending = set_blending;
     if (!set_blending || !mem_map || !dc.mem_sync || !dc.push) {
         logf_("analog_view: missing HAL symbols");
         return NULL;
@@ -1795,12 +1948,12 @@ static void *view_thread(void *arg)
     mode = (src != SRC_STATIC) ? MODE_NV12 : read_mode();
     alloc_bytes = (mode == MODE_NV12) ? NV12_BYTES : FB_BYTES;
 
-    memset(&pb, 0, sizeof(pb));
-    pb.is_enable = 1;
-    pb.blending_alg = 1;
-    pb.order = 5; /* render cleanly above DJI top menu when Analog is open */
-    pb.hoffset = (mode == MODE_NV12) ? (FB_W - YUV_W) / 2 : 0;
-    pb.voffset = (mode == MODE_NV12) ? VOFFSET + (FB_H - YUV_H) / 2 : VOFFSET;
+    memset(&dc.pb, 0, sizeof(dc.pb));
+    dc.pb.is_enable = 1;
+    dc.pb.blending_alg = 1;
+    dc.pb.order = 5; /* render cleanly above DJI top menu when Analog is open */
+    dc.pb.hoffset = (mode == MODE_NV12) ? (FB_W - YUV_W) / 2 : 0;
+    dc.pb.voffset = (mode == MODE_NV12) ? VOFFSET + (FB_H - YUV_H) / 2 : VOFFSET;
 
     for (i = 0; i < NBUF; i++) {
         void *p = NULL;
@@ -1816,17 +1969,7 @@ static void *view_thread(void *arg)
         if (mode == MODE_NV12) {
             memset(dc.va[i], 0, (size_t)YUV_STRIDE * YUV_H);
             memset(dc.va[i] + (size_t)YUV_STRIDE * YUV_H, 128, (size_t)YUV_STRIDE * YUV_H / 2);
-            dc.fb[i].pixel_format = PIXFMT_YUV8_SP420;
-            dc.fb[i].width = YUV_W;
-            dc.fb[i].height = YUV_H;
-            dc.fb[i].planes[0].bytes_per_line = YUV_STRIDE;
-            dc.fb[i].planes[0].plane_height = YUV_H;
-            dc.fb[i].planes[0].bytes_written = YUV_STRIDE * YUV_H;
-            dc.fb[i].planes[1].bytes_per_line = YUV_STRIDE;
-            dc.fb[i].planes[1].offset = YUV_STRIDE * YUV_H;
-            dc.fb[i].planes[1].plane_height = YUV_H / 2;
-            dc.fb[i].planes[1].bytes_written = YUV_STRIDE * YUV_H / 2;
-            dc.fb[i].plane_count = 2;
+            describe_nv12(&dc.fb[i], dc.mem[i], i, YUV_W, YUV_H, YUV_STRIDE);
         } else {
             dc.fb[i].pixel_format = v2 ? PIXFMT_RGBA8888_GOGGLES_V2 : PIXFMT_RGBA8888;
             dc.fb[i].width = FB_W;
@@ -1885,8 +2028,8 @@ static void *view_thread(void *arg)
                     continue;
                 }
             }
-            pb.is_enable = 1;
-            set_blending(dc.disp, dc.plane, &pb);
+            dc.pb.is_enable = 1;
+            set_blending(dc.disp, dc.plane, &dc.pb);
             dc.pushes = (push_stats_t){0};
             dc.ch_mtime = 0;
             dc.beside = src == SRC_DSP;
@@ -1913,8 +2056,8 @@ static void *view_thread(void *arg)
                   good ? dc.pushes.ok_us / good : 0, dc.pushes.ok_max_us, bad ? dc.pushes.failed_us / bad : 0,
                   dc.pushes.failed_max_us, PUSH_SLOW_US, dc.pushes.failed_slow);
             icc_log();
-            pb.is_enable = 0;
-            set_blending(dc.disp, dc.plane, &pb);
+            dc.pb.is_enable = 0;
+            set_blending(dc.disp, dc.plane, &dc.pb);
             if (release_plane)
                 release_plane(dc.disp, dc.plane);
             /* Restore normal DJI digital mode (SILENT_IND=0, clears Audience eye icon) */
@@ -1936,14 +2079,14 @@ static void *view_thread(void *arg)
         if (!img)
             img = make_pattern(&w, &h);
         if (img && mode == MODE_NV12) {
-            pb.is_enable = 1;
-            set_blending(dc.disp, dc.plane, &pb);
+            dc.pb.is_enable = 1;
+            set_blending(dc.disp, dc.plane, &dc.pb);
             present_nv12(&dc, img, NULL, w, h);
         }
         free(img);
         sleep(ANALOG_VIEW_SECONDS);
-        pb.is_enable = 0;
-        set_blending(dc.disp, dc.plane, &pb);
+        dc.pb.is_enable = 0;
+        set_blending(dc.disp, dc.plane, &dc.pb);
         if (release_plane)
             release_plane(dc.disp, dc.plane);
     }

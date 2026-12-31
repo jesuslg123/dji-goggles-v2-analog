@@ -20,7 +20,7 @@ ADB="${ADB:-adb}"
 [ -n "$ADB_SERIAL" ] && ADB="$ADB -s $ADB_SERIAL"
 MODULE="$DIR/../build/analog_dma.ko"
 
-for f in libanalog_view.so analog_tune stream_consumer analog_dsp analog_dsp.img; do
+for f in libanalog_view.so analog_tune stream_consumer analog_dsp analog_dsp.img analog_dsp_big.img; do
     [ -f "$DIST/$f" ] || { echo "$f is missing: run analog/view/build.sh first"; exit 1; }
 done
 
@@ -42,6 +42,7 @@ put "$DIST/analog_tune" /blackbox/analog_tune 755
 put "$DIST/stream_consumer" /blackbox/stream_consumer 755
 put "$DIST/analog_dsp" /blackbox/analog_dsp 755
 put "$DIST/analog_dsp.img" /blackbox/analog_dsp.img 644
+put "$DIST/analog_dsp_big.img" /blackbox/analog_dsp_big.img 644
 if [ -f "$MODULE" ]; then
     put "$MODULE" /blackbox/analog_dma.ko 644
     put "$DIR/wtfos/S99analog_dma" /opt/etc/init.d/S99analog_dma 755

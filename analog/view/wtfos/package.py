@@ -25,6 +25,7 @@ FILES = [(f"{PRELOAD}/libanalog_view.so", 0o755, DIST / "libanalog_view.so"),
          ("blackbox/stream_consumer", 0o755, DIST / "stream_consumer"),
          ("blackbox/analog_dsp", 0o755, DIST / "analog_dsp"),
          ("blackbox/analog_dsp.img", 0o644, DIST / "analog_dsp.img"),
+         ("blackbox/analog_dsp_big.img", 0o644, DIST / "analog_dsp_big.img"),
          ("blackbox/analog_dma.ko", 0o644, BUILD / "analog_dma.ko")]
 LINKS = [(f"{PRELOAD}/dji_gls_wm150/libanalog_view.so", f"/{PRELOAD}/libanalog_view.so")]
 

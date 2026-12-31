@@ -9,13 +9,15 @@
 #include <ctype.h>
 #include <stdint.h>
 
-/* 5x7 glyphs (5 columns, bit 0 = top row .. bit 6 = bottom row) for digits, A-Z, '.', ':', '-', ' ' */
+/* 5x7 glyphs (5 columns, bit 0 = top row .. bit 6 = bottom row) for digits, A-Z, '.', ':', '-', '/', '%', ' ' */
 static inline const uint8_t *mini_osd_glyph(char ch)
 {
     static const uint8_t g_space[5] = {0x00, 0x00, 0x00, 0x00, 0x00};
     static const uint8_t g_dash[5]  = {0x08, 0x08, 0x08, 0x08, 0x08};
     static const uint8_t g_dot[5]   = {0x00, 0x60, 0x60, 0x00, 0x00};
     static const uint8_t g_colon[5] = {0x00, 0x36, 0x36, 0x00, 0x00};
+    static const uint8_t g_slash[5] = {0x20, 0x10, 0x08, 0x04, 0x02};
+    static const uint8_t g_percent[5] = {0x23, 0x13, 0x08, 0x64, 0x62};
     static const uint8_t g_digits[10][5] = {
         {0x3E, 0x51, 0x49, 0x45, 0x3E}, /* 0 */
         {0x00, 0x42, 0x7F, 0x40, 0x00}, /* 1 */
@@ -67,6 +69,10 @@ static inline const uint8_t *mini_osd_glyph(char ch)
         return g_dot;
     if (u == ':')
         return g_colon;
+    if (u == '/')
+        return g_slash;
+    if (u == '%')
+        return g_percent;
     return g_space;
 }
 
