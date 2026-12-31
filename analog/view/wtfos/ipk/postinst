@@ -1,0 +1,16 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# The menu entry comes from wtfos-modloader's own library. Other mods may use the link, so it does not belong to this package.
+if [ -f /opt/lib/libmenu_hook.so ]; then
+    ln -sf /opt/lib/libmenu_hook.so /opt/etc/preload.d/dji_gls_wm150/libmenu_hook.so
+else
+    echo "analog-vrx: /opt/lib/libmenu_hook.so is missing, so the top menu will have no 'Analog'."
+fi
+
+# Settings that are there already stay.
+[ -s /blackbox/analog_view.mailbox ] || echo auto > /blackbox/analog_view.mailbox
+[ -s /blackbox/analog_view.ch ] || echo R1 > /blackbox/analog_view.ch
+sync
+echo "analog-vrx: installed. Source $(cat /blackbox/analog_view.mailbox), channel $(cat /blackbox/analog_view.ch)."
+echo "            Turn the goggles off and on, then open 'Analog' in the top menu."
+exit 0

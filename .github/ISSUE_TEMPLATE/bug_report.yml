@@ -1,0 +1,35 @@
+name: Bug report
+description: Something does not build, crashes, or behaves wrongly
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you saw.
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Goggles firmware and wtfos version
+      placeholder: "10.05.20.64, wtfos 1.x"
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or release you built
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: VTX / camera / channel
+      placeholder: "Brand VTX 25 mW on R1, NTSC camera"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: /blackbox/analog_view.log, /blackbox/analog_view.stats, build output. Attach captures as files.
+      render: text

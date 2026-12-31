@@ -1,0 +1,6 @@
+{
+  "name": "analog-vrx",
+  "target": "dji_gls_wm150_original",
+  "library": "/opt/lib/libanalog_view.so",
+  "enabled": true
+}

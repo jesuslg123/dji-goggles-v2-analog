@@ -1,0 +1,197 @@
+# The wtfos package (.ipk), made here and never committed.
+#   Pull request: one per push, with its link in a comment of the pull request.
+#   Tag vX.Y.Z on main: a release with the package.
+name: Package
+
+on:
+  pull_request:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build the package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      file: ${{ steps.pack.outputs.file }}
+      url: ${{ steps.upload.outputs.artifact-url }}
+      sums: ${{ steps.pack.outputs.sums }}
+      how: ${{ steps.pack.outputs.how }}
+    steps:
+      # A pull request is built as it would be once merged.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Version
+        id: version
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN: ${{ github.run_number }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "$GITHUB_REF_NAME" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::The tag must be like v1.2.3"; exit 1; }
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::The tag is not on main"; exit 1; }
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            # Below any release, and higher with every run, so that opkg takes the next one as an update.
+            echo "version=0.0.0-$RUN" >> "$GITHUB_OUTPUT"
+          fi
+          echo "commit=$(echo "$HEAD" | cut -c1-10)" >> "$GITHUB_OUTPUT"
+      - name: Install ARM bare-metal toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi
+      - name: Test the packing
+        run: python3 -B analog/view/wtfos/test_package.py
+      - name: Kernel module
+        run: FM_DECIM=4 sh analog/kmod/build.sh
+      # The version that built the viewer tried on the goggles.
+      - name: Viewer, tools and DSP code
+        env:
+          NDK_VERSION: 27.1.12297006
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION" sh analog/view/build.sh
+      - name: Pack
+        id: pack
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+        run: |
+          mkdir out
+          python3 -B analog/view/wtfos/package.py "$VERSION" out --commit "$COMMIT"
+          file=$(ls out)
+          {
+            echo "file=$file"
+            echo "sums<<END"
+            (cd out && md5sum "$file")
+            (cd analog/view/dist && md5sum libanalog_view.so analog_dsp.img)
+            (cd analog/build && md5sum analog_dma.ko)
+            echo "END"
+            echo "how<<END"
+            echo "Install it by hand, from the folder with the download:"
+            echo
+            echo '```bash'
+            echo "adb push $file /tmp/"
+            echo "adb shell /opt/bin/opkg install /tmp/$file"
+            echo '```'
+            echo
+            echo "Then turn the goggles off and on. If \`opkg\` stops because the files of \`install.sh\` are there, add \`--force-overwrite\` once;"
+            echo "if a higher version is installed, \`--force-downgrade\`. Remove it with \`adb shell /opt/bin/opkg remove analog-vrx\`."
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          path: out/${{ steps.pack.outputs.file }}
+          archive: false          # the .ipk itself, not a zip around it
+          if-no-files-found: error
+          retention-days: 30
+      - name: Summary
+        env:
+          FILE: ${{ steps.pack.outputs.file }}
+          URL: ${{ steps.upload.outputs.artifact-url }}
+          SUMS: ${{ steps.pack.outputs.sums }}
+          HOW: ${{ steps.pack.outputs.how }}
+        run: printf '[%s](%s)\n\n%s\n\n```\n%s\n```\n' "$FILE" "$URL" "$HOW" "$SUMS" >> "$GITHUB_STEP_SUMMARY"
+
+  comment:
+    name: Link in the pull request
+    needs: build
+    # The token of a pull request from a fork cannot write: there the link is in the summary of the run.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Write or renew the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          FILE: ${{ needs.build.outputs.file }}
+          URL: ${{ needs.build.outputs.url }}
+          SUMS: ${{ needs.build.outputs.sums }}
+          HOW: ${{ needs.build.outputs.how }}
+        run: |
+          {
+            echo "<!-- package -->"
+            echo "**Package for the goggles: [$FILE]($URL)**"
+            echo
+            echo "Commit $HEAD, joined with \`$BASE\`. Kept for 30 days; the link needs a GitHub login."
+            echo "Built, not tried on goggles."
+            echo
+            echo "$HOW"
+            echo
+            echo '```'
+            echo "$SUMS"
+            echo '```'
+          } > body.md
+          old=$(gh api "repos/$GH_REPO/issues/$NUMBER/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- package -->"))) | .id' | head -n 1)
+          if [ -n "$old" ]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$old" -F body=@body.md --silent
+          else
+            gh api "repos/$GH_REPO/issues/$NUMBER/comments" -F body=@body.md --silent
+          fi
+
+  test:
+    name: Tests before a release
+    if: github.ref_type == 'tag'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-24.04, suite: test}
+          - {os: ubuntu-24.04-arm, suite: dsp-auto-test draw-view-test}  # they need NEON
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make ${{ matrix.suite }}
+        working-directory: analog
+
+  release:
+    name: Release
+    needs: [build, test]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.file }}
+          path: out
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FILE: ${{ needs.build.outputs.file }}
+          SUMS: ${{ needs.build.outputs.sums }}
+          HOW: ${{ needs.build.outputs.how }}
+        run: |
+          {
+            echo "For DJI Goggles V2 with firmware 10.05.20.64 (V01.07.0000) and wtfos-modloader only. Experimental, receive only."
+            echo
+            echo "$HOW"
+            echo
+            echo '```'
+            echo "$SUMS"
+            echo '```'
+          } > notes.md
+          test -f "out/$FILE"
+          gh release create "$GITHUB_REF_NAME" "out/$FILE" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes

@@ -1,0 +1,17 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Refuse any goggles that this was not tested on: the addresses of the radio and the DSPs belong to one firmware.
+device=$(getprop ro.product.device)
+version=$(getprop dji.build.version)
+if [ "$device" != pigeon_wm170_gls ] || [ "$version" != 10.05.20.64 ]; then
+    echo "analog-vrx: only for DJI Goggles V2 with firmware 10.05.20.64 (V01.07.0000)."
+    echo "            This is '$device' with '$version'. Nothing was installed."
+    exit 1
+fi
+
+# DJI's running interface has the old library open. Give the name to a copy, so that the new one is never written into it.
+lib=/opt/etc/preload.d/libanalog_view.so
+if [ -f $lib ]; then
+    cp $lib $lib.old && mv $lib.old $lib || exit 1
+fi
+exit 0

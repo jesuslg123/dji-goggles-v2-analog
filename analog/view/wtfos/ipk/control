@@ -1,0 +1,9 @@
+Package: analog-vrx
+Version: @VERSION@
+Architecture: pigeon-glasses-v2
+Maintainer: jesuslg123
+Section: video
+Depends: wtfos-modloader
+Homepage: https://github.com/jesuslg123/dji-goggles-v2-analog
+License: GPL-2.0-only
+Description: Analog 5.8 GHz video on the DJI Goggles V2 themselves, receive only. Experimental: firmware 10.05.20.64 (V01.07.0000) only.
