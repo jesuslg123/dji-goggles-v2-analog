@@ -176,6 +176,9 @@ typedef struct {
     uint32_t last_jump_t;  /* time of the last implausible sample-to-sample jump */
     int16_t prev_raw;      /* previous input sample, before gap/noise substitution */
     uint32_t noise_samples; /* out-of-range (below sync tip) samples seen */
+    int no_vsync;          /* low_latency: lines since the last vertical sync or the lock */
+    int field_guessed;     /* the field runs without one: take the next as it comes */
+    int low_halves;        /* halves of the last line at the level of the sync, see find_weak_vsync(): 1 first, 2 second */
     int len_k[2];          /* measured field length (lines) per parity, flywheel close point */
     uint32_t relocks;      /* re-locks to a shifted line phase (capture glitches) */
     uint32_t bad_fields;

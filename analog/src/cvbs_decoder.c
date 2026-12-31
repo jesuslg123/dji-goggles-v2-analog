@@ -1222,6 +1222,7 @@ static void render_line(cvbs_decoder_t *d, uint32_t start_q8, int k, int is_hsyn
 }
 
 static void unlock(cvbs_decoder_t *d);
+static void on_vsync(cvbs_decoder_t *d, uint32_t fall_q8);
 
 static void level_watchdog(cvbs_decoder_t *d)
 {
@@ -1256,11 +1257,54 @@ static void unlock(cvbs_decoder_t *d)
     d->lock_losses++;
 }
 
+/*
+ * Noise cuts the long pulses of the vertical sync into short ones, and then none is long enough for on_rise(). Then look at the
+ * mean of each half line: only in the vertical sync is it near the sync tip. Called at the end of each line, and only does
+ * something from a few lines before the next vertical sync is due, until one is found.
+ */
+static void find_weak_vsync(cvbs_decoder_t *d)
+{
+    /* on_rise() has seen this one, even if on_vsync() did not take it: twice would spoil the period that tells PAL from NTSC. */
+    const int seen = d->have_broad && iabs32((int32_t)(d->line_q8 - d->last_broad_q8)) <= 4 * d->line_nom_q8;
+    const int32_t line = d->line_nom_q8 >> 8;
+    const uint32_t start = d->line_q8 >> 8;
+    int halves = 0, before = d->low_halves;
+
+    if (d->no_vsync < d->field_k_lo - 3) {
+        d->no_vsync++;
+        d->low_halves = 0;
+        return;
+    }
+    if (d->levels_valid && !line_in_gap(d, d->line_q8)) {
+        halves = (ring_avg(d, start, line / 10, line * 4 / 10) < d->thr ? 1 : 0) |
+                 (ring_avg(d, start, line * 6 / 10, line * 9 / 10) < d->thr ? 2 : 0);
+        if (halves == 3 && before != 3 && !seen) {
+            /* It began with this line, or in the middle of the last one. */
+            on_vsync(d, before == 2 ? d->line_q8 - (uint32_t)(d->line_nom_q8 / 2) : d->line_q8);
+            d->have_broad = 1;
+            d->last_broad_q8 = d->line_q8;
+            if (before == 2 && d->pending_k0) {
+                d->pending_k0 = 0;
+                d->cur_k = 0;
+            }
+        }
+    }
+    d->low_halves = halves;
+    if (d->field == 0 && ++d->no_vsync > 2 * d->field_k_hi) { /* locked for two fields without one: better a picture at the wrong height than none */
+        d->field = 1;
+        d->prev_field = 0;
+        d->cur_k = 0;
+        d->field_guessed = 1;
+    }
+}
+
 static void line_start(cvbs_decoder_t *d, uint32_t s_q8, int measured)
 {
     render_line(d, d->line_q8, d->cur_k, d->cur_is_hsync);
-    if (d->low_latency)
+    if (d->low_latency) {
         level_watchdog(d);
+        find_weak_vsync(d);
+    }
 
     if (measured) {
         int32_t period = (int32_t)(s_q8 - d->line_q8);
@@ -1318,7 +1362,7 @@ static void on_vsync(cvbs_decoder_t *d, uint32_t fall_q8)
 
     if (d->low_latency) {
         int valid_len = (d->cur_k >= d->field_k_lo - 4 && d->cur_k <= d->field_k_hi + 4);
-        if (d->field != 0 && d->cur_k >= 0 && !valid_len && d->cur_k > 6) {
+        if (d->field != 0 && d->cur_k >= 0 && !valid_len && d->cur_k > 6 && !d->field_guessed) {
             int32_t dt = (int32_t)(fall_q8 - d->vs_cand_q8) - d->field_q8;
             int cand_match = d->vs_cand_ok &&
                              (iabs32(dt) <= 3 * d->line_nom_q8 ||
@@ -1331,6 +1375,8 @@ static void on_vsync(cvbs_decoder_t *d, uint32_t fall_q8)
             }
         }
         d->vs_cand_ok = 0;
+        d->field_guessed = 0;
+        d->no_vsync = 0;
         if (d->field != 0 && valid_len && d->cur_k >= d->field_k_lo + 1 && d->cur_k <= d->field_k_hi - 1)
             d->len_k[d->field - 1] = d->cur_k;
         if (d->prev_field != 0)
@@ -1435,6 +1481,8 @@ static void on_rise(cvbs_decoder_t *d, uint32_t fall_q8, int32_t width)
             d->cur_is_hsync = 1;
             d->cur_k = -1;
             d->field = 0;
+            d->no_vsync = 0;
+            d->field_guessed = 0;
         }
     } else if (width >= d->broad_min && d->locked) {
         if (!d->have_broad || (int32_t)(fall_q8 - d->last_broad_q8) > 4 * d->line_nom_q8)
