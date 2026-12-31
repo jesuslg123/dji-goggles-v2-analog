@@ -34,6 +34,7 @@ from xc_bench_stub import cells, jump, mov
 from xc_dma_stub import IQ_RING, LOAD_HALF, START, WAIT, branch_if
 from xc_idle_stub import (DONE, INTERRUPTS_OFF, INTERRUPTS_ON, LOOPS, STOP, WAIT_LOOP,
                           check_cache, hook)
+import xc_native_fast
 from xc_native_short import build
 from xc_packets import NOP
 
@@ -126,15 +127,82 @@ def effect(raw):
     return "other", set(), set()
 
 
-class Code:
-    """Instructions, each at the end of 8 bytes, with labels on 16-byte lines."""
+def follows(a, b):
+    """Packets from instruction a to a later b that must stay behind it, 0 if they are independent."""
+    (kind, out, used), (kind_2, out_2, used_2) = a, b
+    need = 0
+    if out & used_2:
+        need = READY[kind]
+    if out & out_2:
+        need = max(need, READY[kind])
+    if used & out_2:
+        need = max(need, 4 if kind == "store" else 1)   # a store may read its value late
+    if kind in ("load", "store") and kind_2 in ("load", "store"):
+        need = max(need, 4 if kind == "store" and kind_2 == "load" else 1)     # as they were written
+    return need
 
-    def __init__(self, address, labels):
-        self.address, self.known = address, labels
+
+class Code:
+    """Instructions, each at the end of 8 bytes, with labels on 16-byte lines.
+
+    packed: between two labels, branches or calls the instructions may change places, and several go into
+    8 bytes. None crosses 8 bytes."""
+
+    def __init__(self, address, labels, packed=False):
+        self.address, self.known, self.packed, self.waiting = address, labels, packed, []
         self.raw, self.labels = b"", {}
         self.now, self.ready = 0, {}
 
     def add(self, *packets):
+        if not self.packed:
+            return self.emit(*packets)
+        for raw in packets:
+            if effect(raw)[0] in ("branch", "other"):
+                self.flush()
+                self.emit(raw)
+            else:
+                self.waiting.append(raw)
+
+    def flush(self):
+        """Issue what waits: always the instruction that can go first, and of those the one with most behind it."""
+        todo, self.waiting = self.waiting, []
+        facts = [effect(raw) for raw in todo]
+        after = [[(k, n) for k in range(j + 1, len(todo)) if (n := follows(facts[j], facts[k]))]
+                 for j in range(len(todo))]
+        height = [0]*len(todo)
+        for j in reversed(range(len(todo))):
+            height[j] = max((n + height[k] for k, n in after[j]), default=1)
+        first = [max([self.ready.get(x, 0) for x in used | out], default=0) for _, out, used in facts]
+        left, blocked = set(range(len(todo))), [0]*len(todo)
+        for j in left:
+            for k, _ in after[j]:
+                blocked[k] += 1
+
+        def place(j):
+            """NOPs before it: until its inputs are ready, and until it fits in 8 bytes."""
+            size, nops = len(todo[j]), max(0, first[j] - self.now - 1)
+            while (len(self.raw) + 2*nops) % 8 + size > 8:
+                nops += 1
+            return nops
+
+        while left:
+            j = min((j for j in left if not blocked[j]), key=lambda j: (place(j), -height[j], j))
+            nops = place(j)
+            self.raw += NOP*nops + todo[j]
+            self.now += nops + 1
+            self.ready.update((name, self.now + READY[facts[j][0]]) for name in facts[j][1])
+            left.remove(j)
+            for k, n in after[j]:
+                first[k] = max(first[k], self.now + n)
+                blocked[k] -= 1
+
+    def fill(self, size):
+        while len(self.raw) % size:
+            self.raw += NOP
+            self.now += 1
+
+    def emit(self, *packets):
+        self.fill(8)
         for raw in packets:
             kind, out, used = effect(raw)
             if kind == "branch":
@@ -148,6 +216,8 @@ class Code:
             self.ready.update((name, self.now + READY[kind]) for name in out)
 
     def label(self, name):
+        self.flush()
+        self.fill(8)
         if len(self.raw) % 16:
             self.raw += NOP*4
         self.labels[name] = self.address + len(self.raw)
@@ -354,13 +424,17 @@ def loop(address, kernel, limit, record="q14", park=False):
             raise ValueError("use video records for a stream")
     elif not 1 <= limit <= OUT_SIZE // size:
         raise ValueError(f"use 1 to {OUT_SIZE // size} chunks")
-    code, _, first = build(True)
+    # Only video: the short kernel, and instructions packed in 8 bytes.
+    video = record == "video"
+    code, _, first = xc_native_fast.build() if video else build(True)
     pointers = stub.short_pointers(DATA, WORK, first)
     labels = {}
     for _ in range(2):
-        c = Code(address, labels)
+        c = Code(address, labels, video)
         write(c, kernel, pointers, limit, record, park)
         labels = c.labels
+    c.flush()
+    c.fill(8)
     if len(c.raw) % 16:
         c.raw += NOP*4
     stub.check_code(address + len(c.raw))

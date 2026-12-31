@@ -7,10 +7,11 @@ import unittest
 
 import xc_bench_stub as stub
 import xc_live_stub as live
+from xc_budget import count
 from xc_dma_stub import LOAD_HALF, branch_if
 from xc_idle_stub import DONE, INTERRUPTS_OFF, INTERRUPTS_ON, LOOPS, STOP
 
-AT, KERNEL = 0x11EDD000, 0x11E60000
+AT, KERNEL = 0x11EF2000, 0x11E60000
 RING, RING_END = live.IQ_RING
 CHUNK_US = 1000 / 120
 SLOTS, SLOT = 3, 120
@@ -18,7 +19,10 @@ SLOTS, SLOT = 3, 120
 PACKET, EXTERNAL, KERNEL_US = 0.00232, 0.2, 5.7
 
 
-POINTERS = stub.short_pointers(live.DATA, live.WORK, live.build(True)[2])
+FAST = live.xc_native_fast.build()
+KERNELS = {live.RECORDS[name][0]: (stub.short_pointers(live.DATA, live.WORK, k[2]),
+                                   KERNEL_US*count(k[0])["packets"]/count(live.build(True)[0])["packets"])
+           for name, k in (("q14", live.build(True)), ("full", live.build(True)), ("video", FAST))}
 
 
 class Radio:
@@ -169,8 +173,9 @@ class Core:
         else:
             assert target == KERNEL and self.masked and self.dma is None
             assert self.modes == 8, "modes not set before the kernel"
-            assert self.r == POINTERS
-            self.now += KERNEL_US
+            pointers, time = KERNELS[self.source]
+            assert self.r == pointers
+            self.now += time
             self.kernels += 1
             self.modes = 0
         # Calls may change every scalar register and a0 to a7.
@@ -182,50 +187,67 @@ class Core:
         off, on = (stub.NOP*2 + x[-4:] for x in (off, on))
         decoded, pc, flag = {}, AT, False
         for raw in set(self.code.values()):
-            padding = (8 - len(raw.lstrip(stub.NOP))) // 2 if raw != nop else 4
-            decoded[raw] = (min(padding + 1, 4), decode(raw, nop, modes, off, on))
+            decoded[raw] = [(packets, decode(one, nop, modes, off, on)) for packets, one in split(raw)]
         for _ in range(steps):
             if not self.masked and self.now >= self.burst_at:
                 self.now += 828
                 self.burst_at = self.next_burst(self.now)
             if not self.masked and self.now >= self.message_at:
                 self.message()
-            packets, (kind, *x) = decoded[self.code[pc]]
-            self.now += packets*PACKET
+            cell = decoded[self.code[pc]]
             pc += 8
-            if kind == "mov":
-                self.r[x[0]] = x[1]
-            elif kind == "add":
-                self.r[x[2]] = (self.r[x[0]] + self.r[x[1]]) & 0xFFFFFFFF
-            elif kind == "get":
-                self.r[x[1]] = self.a[x[0]]
-            elif kind == "put":
-                self.a[x[1]] = self.r[x[0]]
-            elif kind == "load":
-                self.r[x[1]] = self.read(self.r[x[0]])
-            elif kind == "half":
-                assert self.r[7] == live.SEARCH + 2
-                # The upper half of the register keeps what it had.
-                self.r[2] = self.r[2] & 0xFFFF0000 | self.memory[live.SEARCH] >> 16
-            elif kind == "store":
-                self.write(self.r[x[1]], self.r[x[0]])
-            elif kind == "compare":
-                flag = (self.r[x[0]] == self.r[x[1]]) == x[2]
-            elif kind == "mode":
-                self.modes += 1
-            elif kind == "off":
-                self.masked, self.mask_from = True, self.now
-            elif kind == "on":
-                self.masked = False
-                self.longest_mask = max(self.longest_mask, self.now - self.mask_from)
-            elif kind == "call":
-                self.call(x[0])
-            elif kind == "branch" and flag or kind == "jump":
-                if not AT <= x[0] < AT + 8*len(self.code):
-                    assert not self.masked and self.dma is None
-                    return x[0]
-                pc = x[0]
+            for packets, (kind, *x) in cell:
+                self.now += packets*PACKET
+                if kind == "mov":
+                    self.r[x[0]] = x[1]
+                elif kind == "add":
+                    self.r[x[2]] = (self.r[x[0]] + self.r[x[1]]) & 0xFFFFFFFF
+                elif kind == "get":
+                    self.r[x[1]] = self.a[x[0]]
+                elif kind == "put":
+                    self.a[x[1]] = self.r[x[0]]
+                elif kind == "load":
+                    self.r[x[1]] = self.read(self.r[x[0]])
+                elif kind == "half":
+                    assert self.r[7] == live.SEARCH + 2
+                    # The upper half of the register keeps what it had.
+                    self.r[2] = self.r[2] & 0xFFFF0000 | self.memory[live.SEARCH] >> 16
+                elif kind == "store":
+                    self.write(self.r[x[1]], self.r[x[0]])
+                elif kind == "compare":
+                    flag = (self.r[x[0]] == self.r[x[1]]) == x[2]
+                elif kind == "mode":
+                    self.modes += 1
+                elif kind == "off":
+                    self.masked, self.mask_from = True, self.now
+                elif kind == "on":
+                    self.masked = False
+                    self.longest_mask = max(self.longest_mask, self.now - self.mask_from)
+                elif kind == "call":
+                    self.call(x[0])
+                elif kind == "branch" and flag or kind == "jump":
+                    if not AT <= x[0] < AT + 8*len(self.code):
+                        assert not self.masked and self.dma is None
+                        return x[0]
+                    pc = x[0]
         raise AssertionError("the loop did not end")
+
+
+def split(cell):
+    """[(packets, instruction at the end of 8 bytes)]: several short ones may share 8 bytes."""
+    out, at, nops = [], 0, 0
+    while at < 8:
+        head = cell[at:at+2]
+        if head == stub.NOP:
+            at, nops = at + 2, nops + 1
+            continue
+        size = 8 if head[:1] == b"\xf8" else 2 if head[0] in (0x0F, *range(0x40, 0x60)) else 4
+        assert at + size <= 8, "an instruction crosses 8 bytes"
+        out.append((nops + 1, (stub.NOP*4 + cell[at:at+size])[-8:]))
+        at, nops = at + size, 0
+    if nops:
+        out.append((nops, stub.NOP*4))
+    return out
 
 
 def decode(raw, nop, modes, off, on):
@@ -394,6 +416,9 @@ class Follow(unittest.TestCase):
         """Nothing is lost, also when the stock code starts the search again."""
         core, skipped = self.parked(resets=(50000, 90000))
         self.assertEqual(skipped, [])
+        # A chunk lasts 8.33.
+        self.assertLess(core.busy/len(core.records), 5.5)
+        self.assertLess(core.longest_mask, 5.2)
         rest, collect = live.REST << 16, live.COLLECT << 16
         self.assertEqual([w[:2] for w in core.written], [(4, rest)]*3 + [(2, collect)])
         for when, (_, _, wrote) in zip((50000, 90000), core.written[1:]):
@@ -478,6 +503,31 @@ class Follow(unittest.TestCase):
             # When behind, it asks only in the next pause of the radio.
             self.assertLess(core.now, when + 25000)
 
+    def test_packed_order(self):
+        """Packed instructions move, but never before what they need, and memory stays in order."""
+        c = live.Code(AT, {}, True)
+        c.add(live.load(3, 2), live.store(2, 1), stub.mov(7, 2), live.add(5, 6, 5), stub.mov(9, 5), live.load(4, 6))
+        c.flush()
+        c.fill(8)
+        order, now, at = [], 0, {}
+        for k in range(0, len(c.raw), 8):
+            for packets, one in split(c.raw[k:k+8]):
+                now += packets
+                order.append(one.replace(stub.NOP, b""))
+                at[order[-1]] = now
+        first, then = live.load(3, 2), live.store(2, 1)
+        self.assertGreaterEqual(at[then] - at[first], live.READY["load"])
+        self.assertGreaterEqual(at[stub.mov(7, 2)] - at[then], 4)
+        self.assertGreaterEqual(at[live.load(4, 6)] - at[then], 4)
+        self.assertGreater(at[stub.mov(9, 5)], at[live.add(5, 6, 5)])
+
+    def test_the_table_leaves_the_buffers_alone(self):
+        """It is loaded once, and the radio's samples, the state and the video come after it."""
+        table = FAST[1].ljust(stub.SHORT_SIZE, b"\0")
+        iq, video = stub.SHORT[0], stub.SHORT[4]
+        self.assertFalse(any(table[iq:video + 96]))
+        self.assertLessEqual(len(FAST[1]), live.HEADER - live.DATA)
+
     def test_ends_without_a_radio(self):
         polls, live.MAX_POLLS = live.MAX_POLLS, 500
         try:
@@ -506,34 +556,32 @@ class Timing(unittest.TestCase):
                    for x in (INTERRUPTS_OFF, INTERRUPTS_ON))
         now, made, checked = 0, {}, 0
         for at in range(0, len(code), 8):
-            cell = code[at:at+8]
-            kind, *x = decode(cell, stub.NOP*4, modes, off, on)
-            while cell[:2] == stub.NOP:
-                now, cell = now + 1, cell[2:]
-            if kind == "nop":
-                continue
-            now += 1
-            reads, writes = {
-                "mov": lambda: ([], [("r", x[0])]),
-                "add": lambda: ([("r", x[0]), ("r", x[1])], [("r", x[2])]),
-                "get": lambda: ([("a", x[0])], [("r", x[1])]),
-                "put": lambda: ([("r", x[0])], [("a", x[1])]),
-                "load": lambda: ([("r", x[0])], [("r", x[1])]),
-                "half": lambda: ([("r", 7)], [("r", 2)]),
-                "store": lambda: ([("r", x[0]), ("r", x[1])], []),
-                "compare": lambda: ([("r", x[0]), ("r", x[1])], ["flag"]),
-                # Across a branch or a call, everything must be ready.
-                "branch": lambda: (list(made), []),
-                "jump": lambda: (list(made), []),
-                "call": lambda: (list(made), []),
-            }.get(kind, lambda: ([], []))()
-            for name in reads:
-                if name in made:
-                    when, producer = made[name]
-                    self.assertGreaterEqual(now - when, self.STOCK[producer],
-                                            f"{name} at 0x{AT + at:X}")
-                    checked += 1
-            made.update((name, (now, kind)) for name in writes)
+            for packets, one in split(code[at:at+8]):
+                kind, *x = decode(one, stub.NOP*4, modes, off, on)
+                now += packets
+                if kind == "nop":
+                    continue
+                reads, writes = {
+                    "mov": lambda: ([], [("r", x[0])]),
+                    "add": lambda: ([("r", x[0]), ("r", x[1])], [("r", x[2])]),
+                    "get": lambda: ([("a", x[0])], [("r", x[1])]),
+                    "put": lambda: ([("r", x[0])], [("a", x[1])]),
+                    "load": lambda: ([("r", x[0])], [("r", x[1])]),
+                    "half": lambda: ([("r", 7)], [("r", 2)]),
+                    "store": lambda: ([("r", x[0]), ("r", x[1])], []),
+                    "compare": lambda: ([("r", x[0]), ("r", x[1])], ["flag"]),
+                    # Across a branch or a call, everything must be ready.
+                    "branch": lambda: (list(made), []),
+                    "jump": lambda: (list(made), []),
+                    "call": lambda: (list(made), []),
+                }.get(kind, lambda: ([], []))()
+                for name in reads:
+                    if name in made:
+                        when, producer = made[name]
+                        self.assertGreaterEqual(now - when, self.STOCK[producer],
+                                                f"{name} at 0x{AT + at:X}")
+                        checked += 1
+                made.update((name, (now, kind)) for name in writes)
         self.assertGreater(checked, 500)
 
 
