@@ -29,6 +29,8 @@ void gen_iq(gen_t *g, int16_t *iq, int n);
 
 /* Reference picture used by the generator; x, y in [0, 1). Returns luma in [0, 1]. */
 double gen_picture(double x, double y);
+/* The same as the decoder shows it, in a frame of so many rows: PAL (576) has a little black on both sides. */
+double gen_shown(double x, double y, int rows);
 /* Rows of the full frame (576 PAL, 480 NTSC); set by gen_iq(). */
 void gen_set_rows(int rows);
 

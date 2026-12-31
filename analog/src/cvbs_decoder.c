@@ -284,8 +284,13 @@ struct std_timing {
  * NTSC (SMPTE 170M): field 1 broad at line 4 -> k=0 line 5, line 21 is k=16;
  *   field 2 broad mid-line 266 -> k=0 line 267, line 284 is k=17.
  */
+/*
+ * PAL shows as much of the line as NTSC, 52.66 us, around the middle of its 52 us of picture. So a pixel has the same
+ * width in both, and the DSP that draws the lines (xc_draw.h) needs one set of constants. The 0.33 us more on
+ * each side are black, 4.5 pixels, if the camera sends no picture there.
+ */
 static const struct std_timing std_tab[2] = {
-    /* PAL */  {64000, 10500, 52000, 5600, 9800, {21, 22}, 288, 576, 625, 7, 3, 4433619U},
+    /* PAL */  {64000, 10170, 52660, 5600, 9800, {21, 22}, 288, 576, 625, 7, 3, 4433619U},
     /* NTSC */ {63556,  9400, 52660, 5400, 8900, {16, 17}, 240, 480, 525, 5, 2, 3579545U},
 };
 
@@ -351,8 +356,14 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
     }
     d->reacquire_win = (uint32_t)(fs_hz / 40); /* ~25 ms unlock watchdog window */
 
-    /* Subcarrier colour parameters: enabled whenever Nyquist (fs/2) exceeds f_sc + 0.25 MHz */
-    if ((uint32_t)fs_hz > s->fsc_hz * 2U + 500000U) {
+    /*
+     * Colour needs a subcarrier below fs/2 - 0.25 MHz. PAL at 7.68 Msps has it above fs/2, but it is not lost: the
+     * samples show it at fs - f_sc = 3.25 MHz, and the arithmetic below is the same, since phases count modulo one
+     * turn. The demodulator lets 0.30 of it through (NTSC: 0.48), so the limits for a burst are lower and the gain higher.
+     */
+    d->fsc_folded = (uint32_t)fs_hz < s->fsc_hz * 2U && (uint32_t)fs_hz > s->fsc_hz + 2700000U &&
+                    (uint32_t)fs_hz + 500000U < s->fsc_hz * 2U;
+    if ((uint32_t)fs_hz > s->fsc_hz * 2U + 500000U || d->fsc_folded) {
         int m, c_q14 = 16384;
         d->chroma_capable = 1;
         d->fsc_dphi_q32 = ratio_q32(s->fsc_hz, (uint32_t)fs_hz);
@@ -513,7 +524,7 @@ static void update_color_burst(cvbs_decoder_t *d, uint32_t start_q8)
         int32_t amp16 = (int32_t)isqrt64((uint64_t)((int64_t)b_re * b_re + (int64_t)b_im * b_im));
         int32_t white16 = ((sync_depth * d->white_num) / d->white_den) << 4;
         /* Plausible burst: 2.5% .. 65% of 100-IRE white span (nominal 20% = 40 IRE p-p) */
-        int32_t min_amp16 = white16 / 40;
+        int32_t min_amp16 = white16 / (d->fsc_folded ? 65 : 40);
         int32_t max_amp16 = (white16 * 13) / 20;
 
         if (amp16 >= min_amp16 && amp16 <= max_amp16) {
@@ -617,10 +628,10 @@ static void update_color_burst(cvbs_decoder_t *d, uint32_t start_q8)
             int32_t coh_q8 = (pll_amp << 8) / inst; /* |E[B]| / E[|B|] in Q8 (256 = 1.0) */
 
             if (!d->color_locked) {
-                if (pll_amp > white16 / 28 && coh_q8 > 120) /* >3.5% span & >0.47 coherence */
+                if (pll_amp > white16 / (d->fsc_folded ? 45 : 28) && coh_q8 > 120) /* >3.5% span & >0.47 coherence */
                     d->color_locked = 1;
             } else {
-                if (pll_amp < white16 / 50 || coh_q8 < 84)  /* <2.0% span or <0.33 coherence */
+                if (pll_amp < white16 / (d->fsc_folded ? 80 : 50) || coh_q8 < 84)  /* <2.0% span or <0.33 coherence */
                     d->color_locked = 0;
             }
         }
@@ -877,8 +888,8 @@ static void demod_line_chroma_nv12(cvbs_decoder_t *d, const int16_t *c_pad, uint
     }
     if (acc_q8 < 180)
         acc_q8 = 180;  /* 0.70x floor */
-    else if (acc_q8 > 640)
-        acc_q8 = 640;  /* 2.50x ceiling */
+    else if (acc_q8 > (d->fsc_folded ? 1280 : 640))
+        acc_q8 = d->fsc_folded ? 1280 : 640;  /* 2.50x ceiling, 5x if folded */
 
     /* P = |P|(cos(phi0) - j sin(phi0)) at t_burst => phi0(t_burst) = atan2(-P_im, P_re) */
     ph0 = (uint32_t)atan2_q32(-d->pll_s, d->pll_c);

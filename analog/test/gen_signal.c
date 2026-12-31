@@ -47,6 +47,13 @@ double gen_picture(double x, double y)
     return (x > 0.3 && x < 0.7 && y > 0.8 && y < 0.95) ? 1.0 : 0.0;
 }
 
+double gen_shown(double x, double y, int rows)
+{
+    if (rows == 576)
+        x = (10.17 + x * 52.66 - 10.5) / 52; /* us in the line: what is shown, and what the camera sends */
+    return x < 0 || x >= 1 ? 0 : gen_picture(x, y);
+}
+
 void gen_init(gen_t *g, double fs)
 {
     g->fs = fs;

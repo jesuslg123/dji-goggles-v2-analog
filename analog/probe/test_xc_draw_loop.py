@@ -230,6 +230,12 @@ class Loop(unittest.TestCase):
         self.assertEqual({s[4] for s in slots}, {1, 2})
         self.assertGreater(changed, 3)
 
+    def test_pal(self):
+        """The same code and tables: only the slots differ. All 576 rows, so the first one is row 0."""
+        for args in ((700, 24, 0, 1), (*COPIES, 1, 1) if len(COPIES) == 2 else (*COPIES, 1)):
+            slots, changed, _ = self.picture(*args)
+            self.assertGreater(changed, 3)
+
     def test_keeps_up_with_the_video(self):
         """Lines at the rate of the video: each is done before the next one but one starts."""
         _, _, slots, _ = dump(700, 24)

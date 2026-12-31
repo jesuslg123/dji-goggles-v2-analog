@@ -304,7 +304,7 @@ static double psnr_vs_reference(const struct capture *c, int stripes)
         rows = (int)(c->h * 0.96) - 1;
     for (y = 0; y < rows; y++)
         for (x = 0; x < c->w; x++) {
-            double e = c->frame[y * c->w + x] - 255.0 * gen_picture((double)x / c->w, (double)y / c->h);
+            double e = c->frame[y * c->w + x] - 255.0 * gen_shown((double)x / c->w, (double)y / c->h, c->h);
             se += e * e;
             n++;
         }

@@ -144,6 +144,7 @@ typedef duss_result_t (*register_cycle_fn)(duss_disp_instance_t *, duss_disp_pla
 #define CYCLE_PATH "/blackbox/analog_view.cycle"
 #define START_PATH "/blackbox/analog_view.start"
 #define STOP_PATH "/blackbox/analog_view.stop"
+#define PAL_GREY_PATH "/blackbox/analog_view.palgrey" /* PAL without colour, to compare: see docs/pal.md */
 #define OFF_PATH "/blackbox/analog_view.off" /* same as Back: leave analog mode, keep the standby */
 #define TUNE_BIN "/blackbox/analog_tune"
 #define DSP_BIN "/blackbox/analog_dsp"
@@ -843,7 +844,12 @@ static void fm_update_backlog(const struct timespec *t0, const struct timespec *
  * as soon as the DSP has drawn it: no copy, no push per field. The fields of the video fill every other row
  * of the same frame, as the decoder's own frame does. A fault hands the drawing back to this library until
  * the viewer is started again. */
-#define DRAW_TOP ((YUV_H - 480) / 2) /* NTSC */
+#define DRAW_TOP ((YUV_H - 480) / 2) /* NTSC. PAL fills the frame: 0 */
+/* PAL leaves no room for the text. It stands on black in place of the first rows, this long. Even. */
+#define DRAW_TEXT_ROWS 36
+#ifndef DRAW_TEXT_MS
+#define DRAW_TEXT_MS 5000
+#endif
 /* Two looks without progress end it: 100 ms, while the records hold 273 ms. */
 #define DRAW_CHECK_MS 50
 #define DRAW_REST_US 500u /* 8 lines: the most this adds to the delay, apart from late wake-ups */
@@ -858,6 +864,9 @@ static struct {
     const volatile uint32_t *times;
     volatile uint8_t *frame;
     uint32_t fields, own_rows;
+    int text;                  /* 1: PAL, and the text is on the first rows */
+    int after_text;            /* the next line has no line before it to take the mean with */
+    struct timespec t_text;
 } g_draw;
 
 /* The shared memory is not cached: write whole vectors. bytes: a multiple of 16. */
@@ -870,15 +879,26 @@ static void draw_copy(volatile uint8_t *to, const uint8_t *from, size_t bytes)
 static void on_draw_job(const cvbs_line_job_t *job, const int16_t *sample, void *user)
 {
     (void)user;
+    if (g_draw.text && job->row < DRAW_TEXT_ROWS) {
+        g_draw.after_text = 1;
+        return;
+    }
+    if (g_draw.after_text && !(job->flags & CVBS_JOB_COPY)) {
+        cvbs_line_job_t first = *job;
+        first.flags &= (uint16_t)~CVBS_JOB_COMB;
+        g_draw.after_text = 0;
+        xc_draw_put(&g_draw.w, &first, sample, cvbs_sine_q14());
+        return;
+    }
     xc_draw_put(&g_draw.w, job, sample, cvbs_sine_q14());
 }
 
 /* A line too weak for the DSP's code: the decoder drew it. */
 static void on_draw_line(int row, const uint8_t *luma, int width, void *user)
 {
-    int y = row + DRAW_TOP;
+    int y = row + (int)g_draw.w.top;
     (void)user;
-    if (y >= YUV_H || width != CVBS_OUT_WIDTH)
+    if (y >= YUV_H || width != CVBS_OUT_WIDTH || (g_draw.text && row < DRAW_TEXT_ROWS))
         return;
     draw_copy(g_draw.frame + (size_t)y * YUV_STRIDE, luma, CVBS_OUT_WIDTH);
     draw_copy(g_draw.frame + (size_t)(YUV_H + y / 2) * YUV_STRIDE,
@@ -886,7 +906,7 @@ static void on_draw_line(int row, const uint8_t *luma, int width, void *user)
     g_draw.own_rows++;
 }
 
-/* Black, with the text above the picture, where no line is drawn. */
+/* Black, with the text above the picture, where no line is drawn. With PAL, only for a while. */
 static int draw_blank(disp_ctx_t *dc)
 {
     uint8_t *image = malloc(NV12_BYTES);
@@ -896,6 +916,8 @@ static int draw_blank(disp_ctx_t *dc)
     memset(image + (size_t)YUV_STRIDE * YUV_H, 128, (size_t)YUV_STRIDE * YUV_H / 2);
     if (dc->osd_text[0])
         mini_osd_draw(image, YUV_STRIDE, YUV_W, DRAW_TOP, 16, 16, 2, dc->osd_text);
+    g_draw.text = g_draw.on && g_draw.w.top < DRAW_TOP && dc->osd_text[0];
+    clock_gettime(CLOCK_MONOTONIC, &g_draw.t_text);
     draw_copy(g_draw.frame, image, NV12_BYTES);
     __sync_synchronize();
     free(image);
@@ -918,6 +940,16 @@ static void draw_stop(const char *why)
     g_draw.words[XC_DRAW_STOP] = 1;
     g_draw.on = 0;
     draw_hook_up();
+}
+
+/* The same DSP code draws both: only the place of the first row differs. Call before the decoder starts with std. */
+static void draw_standard(cvbs_standard_t std)
+{
+    if (!g_draw.on)
+        return;
+    for (int i = 0; i < 20 && g_draw.words[XC_DRAW_DONE] != g_draw.w.written; i++)
+        usleep(1000); /* lines of the picture before: 4 ms at most */
+    g_draw.w.top = std == CVBS_PAL ? 0 : DRAW_TOP;
 }
 
 /* Before anything is published: a later push of the other thread would cover the shared frame. */
@@ -1090,7 +1122,10 @@ static void fm_decoder_start(cvbs_standard_t std)
     int32_t tip = g_fm_cvbs.tip, blank = g_fm_cvbs.blank;
     int32_t thr = g_fm_cvbs.thr, hyst = g_fm_cvbs.hyst;
 
+    draw_standard(std);
     cvbs_decoder_init(&g_fm_cvbs, (int32_t)g_fm_fs_hz, std, on_fm_field, &g_ho);
+    if (std == CVBS_PAL && access(PAL_GREY_PATH, F_OK) == 0)
+        g_fm_cvbs.chroma_capable = 0;
     draw_hook_up();
     if (had_lv) {
         g_fm_cvbs.tip = tip;
@@ -1273,7 +1308,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
         if (!attached) {
             if (dsp || (vring_consumer_attach(&cons, ring_map) == 0 &&
                         cons.hdr->fs_hz >= 3000000u && cons.hdr->fs_hz <= FM_MAX_FS_HZ)) {
-                if (dsp && std == CVBS_NTSC)
+                if (dsp)
                     draw_start(dc, ring_map); /* may wait: before the records are attached */
                 if (dsp)
                     xc_feed_attach(&feed, ring_map,
@@ -1358,6 +1393,9 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 draw_stop("no progress");
             else if (g_draw.w.refused > 0)
                 draw_stop("lines of another kind");
+            else if (g_draw.text && (now.tv_sec - g_draw.t_text.tv_sec) * 1000 +
+                                    (now.tv_nsec - g_draw.t_text.tv_nsec) / 1000000 >= DRAW_TEXT_MS)
+                g_draw.text = 0; /* the picture takes its rows back */
         }
         if (now.tv_sec - t_win.tv_sec >= 1) {
             uint32_t df = g_fm_cvbs.fields - fields_win0;
@@ -1371,8 +1409,6 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 std = (std == CVBS_PAL) ? CVBS_NTSC : CVBS_PAL;
                 logf_("analog_view: vring field votes PAL=%u NTSC=%u -> switching to %s", vp, vn,
                       std == CVBS_PAL ? "PAL" : "NTSC");
-                if (std == CVBS_PAL)
-                    draw_stop("PAL");
                 fm_decoder_start(std);
                 publish_black(&g_ho);
                 df = 0;

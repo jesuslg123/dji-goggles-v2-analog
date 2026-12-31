@@ -68,7 +68,7 @@ ways to run it, chosen by one file on the goggles
 | IQ capture from the radio's SRAM ring (30.72 Msps) by `analog_dma.ko` | ✅ ~390 MB/s in kernel |
 | FM demodulation in the kernel module, continuous stream on `/dev/analog_fm` | [C] Scalar 5.12 Msps works with live monochrome video. Watch /4 NEON sustained 14.53–14.77 MB/s in live reads. [?] Sustained colour presentation. |
 | Composite decoder: sync, PAL/NTSC auto-detect, colour (NV12) | ✅ host-tested; NTSC colour on hardware with `auto`, black and white with the 5.12 Msps module |
-| FM demodulation and line drawing on both XC4500 DSPs (`auto`) | [C] NTSC, on one pair of goggles. PAL lines are still drawn by Linux [?] not tried live |
+| FM demodulation and line drawing on both XC4500 DSPs (`auto`) | [C] NTSC, on one pair of goggles. PAL the same way, with colour: [C, host] only, [?] not tried live ([docs/pal.md](docs/pal.md)) |
 | On-screen viewer `analog_view` (wtfos mod), **Analog** in the top menu, channel/band switching with the 5D joystick | ✅ |
 
 ## Current limitations

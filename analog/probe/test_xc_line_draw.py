@@ -8,6 +8,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import xc_line_draw as draw
 import xc_native_dual as dual
@@ -21,6 +22,8 @@ COLOR, COMB = 2, 4
 # As the decoder sets NTSC at 7.68 Msps.
 NOTCH, IMAGE = 16574, 16488
 TURN = round(3579545.4545/7680000*2**32)
+# PAL there: no notch after the mixer, so image_side is 0.
+PAL = dict(NOTCH=17375, IMAGE=0, TURN=round(4433618.75/7680000*2**32))
 
 
 class Job(ctypes.Structure):
@@ -150,6 +153,13 @@ class Line(unittest.TestCase):
         luma, colour = self.compare(5, 16)
         self.assertGreater(len(luma), 250)      # not a test of black against black
         self.assertEqual((min(colour), max(colour), len(colour)), (16, 240, 225))
+
+    def test_pal_too(self):
+        with mock.patch.multiple(__name__, **PAL):
+            luma, colour = self.compare(8, 12)
+            self.test_sums_fit()
+        self.assertGreater(len(luma), 250)
+        self.assertEqual((min(colour), max(colour)), (16, 240))
 
     def test_every_place_of_the_first_pixel(self):
         for sub in (0, 1, 255, 256, 65280, 65535, 31000):

@@ -122,7 +122,8 @@ typedef struct {
     int32_t up_xstep[CVBS_OUT_WIDTH];               /* x * step_q16 */
 
     /* Subcarrier colourburst PLL, Y/C comb-notch & NV12 CbCr demodulator */
-    int chroma_capable;        /* 1 when fs_hz is above 2 * f_sc (unaliased subcarrier) */
+    int chroma_capable;        /* 1 when the samples show the subcarrier where it can be used */
+    int fsc_folded;            /* 1: above fs/2, seen at fs - f_sc (PAL at 7.68 Msps) */
     int notch_stride;          /* integer tap spacing m (1..4) with cos(m * w_sc) <= 0 */
     int32_t notch_a_q15;       /* center tap of exact zero-at-f_sc 3-tap luma notch */
     int32_t notch_b_q15;       /* side taps of exact zero-at-f_sc 3-tap luma notch */

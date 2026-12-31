@@ -121,7 +121,7 @@ static double psnr_vs_reference(const struct capture *c, int swap)
     for (y = 0; y < rows; y++)
         for (x = 0; x < c->w; x++) {
             int ys = swap ? (y ^ 1) : y;
-            double ref = 255.0 * gen_picture((double)x / c->w, (double)y / c->h);
+            double ref = 255.0 * gen_shown((double)x / c->w, (double)y / c->h, c->h);
             double e = c->frame[ys * c->w + x] - ref;
             se += e * e;
             n++;
@@ -312,7 +312,7 @@ static void test_phase3_fpv_modes(void)
         int x, y;
         for (y = 0; y < cap.h; y += 2) {
             for (x = 0; x < cap.w; x++) {
-                double ref = 255.0 * gen_picture((double)x / cap.w, (double)y / cap.h);
+                double ref = 255.0 * gen_shown((double)x / cap.w, (double)y / cap.h, cap.h);
                 double e = cap.frame[y * cap.w + x] - ref;
                 se += e * e;
                 n++;

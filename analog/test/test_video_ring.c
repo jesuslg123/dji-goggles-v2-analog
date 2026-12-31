@@ -294,7 +294,7 @@ int main(void)
 
     for (y = 0; y < g_cap.h; y += 2) {
         for (x = 0; x < g_cap.w; x++) {
-            double ref = 255.0 * gen_picture((double)x / g_cap.w, (double)y / g_cap.h);
+            double ref = 255.0 * gen_shown((double)x / g_cap.w, (double)y / g_cap.h, g_cap.h);
             double e = g_cap.frame[y * g_cap.w + x] - ref;
             se += e * e;
             n_pix++;
@@ -364,7 +364,7 @@ int main(void)
         n_pix = 0;
         for (y = 0; y < g_cap.h; y += 2) {
             for (x = 0; x < g_cap.w; x++) {
-                double ref = 255.0 * gen_picture((double)x / g_cap.w, (double)y / g_cap.h);
+                double ref = 255.0 * gen_shown((double)x / g_cap.w, (double)y / g_cap.h, g_cap.h);
                 double e = g_cap.frame[y * g_cap.w + x] - ref;
                 se += e * e;
                 n_pix++;
@@ -427,7 +427,7 @@ int main(void)
         n_pix = 0;
         for (y = 0; y < g_cap.h; y += 2) {
             for (x = 0; x < g_cap.w; x++) {
-                double ref = 255.0 * gen_picture((double)x / g_cap.w, (double)y / g_cap.h);
+                double ref = 255.0 * gen_shown((double)x / g_cap.w, (double)y / g_cap.h, g_cap.h);
                 double e = g_cap.frame[y * g_cap.w + x] - ref;
                 se += e * e;
                 n_pix++;

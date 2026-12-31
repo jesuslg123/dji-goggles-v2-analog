@@ -19,6 +19,8 @@ static void *fake_dlsym(void *from, const char *name);
 #define pread64 pread
 #endif
 #define dlsym fake_dlsym
+static int text_ms = 60000; /* longer than any run, but for the last */
+#define DRAW_TEXT_MS text_ms
 #include "analog_view_host.c"
 
 #define FAIL(...) do { printf("FAIL %s: ", scene); printf(__VA_ARGS__); puts(""); failed = 1; } while (0)
@@ -29,7 +31,8 @@ int __system_property_get(const char *name, char *value) { (void)name; *value = 
 
 static uint8_t *memory; /* XC_FEED_MAP_BYTES */
 static uint8_t buffers[NBUF][NV12_BYTES];
-static int8_t *video[2];
+static int8_t *video[3];
+static uint32_t run_ms = 1700, records = SECONDS * 120000u;
 static const char *scene;
 static int failed, push_result;
 static volatile int stop_all;
@@ -87,7 +90,7 @@ static void *first_dsp(void *arg)
     uint32_t n = 0;
     while (!stop_all) {
         uint32_t due = (uint32_t)((now_s() - t0) * 120000);
-        for (; n < due && n < SECONDS * 120000u; n++) {
+        for (; n < due && n < records; n++) {
             xc_feed_record_t *r = &rec[n % XC_FEED_RECORDS];
             memcpy(r->video, v + (size_t)n * 64, 64);
             r->header.ring = XC_FEED_RING_PHYS + n % XC_FEED_CHUNKS * XC_FEED_CHUNK_BYTES;
@@ -134,7 +137,7 @@ static void *second_dsp(void *arg)
                                   done % XC_DRAW_SLOTS;
         uint32_t row = (s->luma - XC_DRAW_FRAMES_PHYS) / XC_DRAW_STRIDE;
         if (s->number != done + 1 || s->sum != s->number + s->kind + s->luma + s->other + s->uv + XC_DRAW_MAGIC ||
-            row < 48 || row >= 528 || s->uv != XC_DRAW_FRAMES_PHYS + (576 + row / 2) * XC_DRAW_STRIDE) {
+            row >= YUV_H || s->uv != XC_DRAW_FRAMES_PHYS + (576 + row / 2) * XC_DRAW_STRIDE) {
             slots_bad++;
         } else {
             rows_hit[row]++;
@@ -189,7 +192,7 @@ static void run(const char *name, const int8_t *v)
     pthread_create(&b, NULL, second_dsp, NULL);
     pthread_create(&c, NULL, viewer, NULL);
     pthread_create(&a, NULL, first_dsp, (void *)(uintptr_t)v);
-    usleep(1700000);
+    usleep((useconds_t)run_ms * 1000);
     g_analog_active = 0;
     pthread_join(c, NULL);
     pthread_join(b, NULL);
@@ -274,10 +277,46 @@ int main(void)
     push_result = 0;
 
     run("PAL", video[1]);
-    if (pushes_own < 5)
-        FAIL("PAL is not shown");
+    missing = 0;
+    for (y = DRAW_TEXT_ROWS; y < YUV_H; y++)
+        missing += rows_hit[y] < 10;
+    if (pushes_shared != 1 || pushes_own || missing || g_draw.own_rows)
+        FAIL("PAL: %d rows were not drawn", missing);
+    if (g_draw.text != 1 || rows_hit[20] > 5)
+        FAIL("PAL: the text is not kept free"); /* it has been there for less than its time */
+    if (!g_fm_cvbs.color_locked)
+        FAIL("PAL without colour");
+    fclose(fopen(PAL_GREY_PATH, "w"));
+    run("PAL in grey", video[1]);
+    if (g_fm_cvbs.color_lines || pushes_own || *w2(XC_DRAW_WRITTEN) < 15000)
+        FAIL("the switch for grey does not work");
+    unlink(PAL_GREY_PATH);
     if (overruns_seen())
         FAIL("video was lost while the viewer took over");
+
+    /* 0.4 s NTSC, 1.8 s PAL, then NTSC. The DSP goes on all the time. */
+    enum { PART = 768000, PARTS = 42 };
+    video[2] = malloc((size_t)PART * PARTS);
+    for (i = 0; i < PARTS; i++) /* whole parts of 0.1 s, from the two videos of 2 s */
+        memcpy(video[2] + (size_t)i * PART, video[i >= 4 && i < 22] + (size_t)(i % 20) * PART, PART);
+    records = PARTS * 12000u;
+    run_ms = 4000;
+    run("NTSC, PAL, NTSC", video[2]);
+    if (pushes_shared != 1 || pushes_own || rows_hit[570] < 5 || g_draw.w.top != DRAW_TOP || *w2(XC_DRAW_WRITTEN) < 40000)
+        FAIL("the DSP does not draw all of it");
+    for (y = 0, i = 0; y < 48 * YUV_STRIDE; y++)
+        i += shared[y] != 0;
+    if (i < 100 || i > 6000)
+        FAIL("rows of PAL are left above the NTSC picture: %d", i);
+
+    /* The PAL text gives its rows back. */
+    for (i = 0; i < 2; i++)
+        memcpy(video[2] + (size_t)i * 20 * PART, video[1], (size_t)20 * PART);
+    run_ms = 3000;
+    text_ms = 600;
+    run("PAL, for longer", video[2]);
+    if (g_draw.text || rows_hit[0] < 5 || rows_hit[20] < 5)
+        FAIL("the first rows stay empty");
     puts(failed ? "FAILED" : "draw view passed");
     return failed;
 }
