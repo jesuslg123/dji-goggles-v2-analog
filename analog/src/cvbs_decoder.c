@@ -349,7 +349,9 @@ int cvbs_decoder_init(cvbs_decoder_t *d, int32_t fs_hz, cvbs_standard_t std,
         d->sync_lpf_shift = 1;
         d->sync_delay_q8 = 128;
     }
-    d->reacquire_win = (uint32_t)(fs_hz / 40); /* ~25 ms unlock watchdog window */
+    /* Unlocked this long, the levels are learned again. After a jump up the sync stays above the old threshold, and
+     * nothing else ends that. These are 80 lines: with the right levels it locks in a few. */
+    d->reacquire_win = (uint32_t)(fs_hz / 200);
 
     /* Subcarrier colour parameters: enabled whenever Nyquist (fs/2) exceeds f_sc + 0.25 MHz */
     if ((uint32_t)fs_hz > s->fsc_hz * 2U + 500000U) {
@@ -1841,7 +1843,7 @@ void cvbs_decoder_process(cvbs_decoder_t *d, const int16_t *v, int n)
                 s = d->sync_lpf + ((x - d->sync_lpf) >> sh);
                 d->sync_lpf = s;
 
-                /* Unlock trap recovery: if unlocked for >25 ms, re-seed coarse mn/mx on clean s_lpf */
+                /* Unlock trap recovery: if unlocked for >5 ms, re-seed coarse mn/mx on clean s_lpf */
                 if (!d->locked && d->reacquire_win > 0U && ++d->unlock_samps > d->reacquire_win) {
                     d->unlock_samps = 0;
                     d->levels_valid = 0;

@@ -35,6 +35,13 @@ build/test_sync_runs: test/test_sync_runs.c src/cvbs_decoder.c src/cvbs_fast_neo
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(PLAIN) -c -o build/cvbs_plain.o src/cvbs_decoder.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_sync_runs.c src/cvbs_decoder.c build/cvbs_plain.o -lm
 
+test: level-jump-test
+.PHONY: level-jump-test
+level-jump-test: test/test_level_jump.c test/test_fast_render.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o build/test_level_jump $< -lm
+	./build/test_level_jump
+
 build/test_line_jobs: test/test_line_jobs.c test/test_fast_render.c src/cvbs_line_draw.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h include/cvbs_line_job.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Isrc -Itest $(CFLAGS) -o $@ test/test_line_jobs.c src/cvbs_line_draw.c -lm

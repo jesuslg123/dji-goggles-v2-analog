@@ -423,10 +423,19 @@ before, and some flashes. Otherwise the picture is as good as before. **On hold*
    (`LEVEL_ALT_LINES`): 6.4 ms, over a third of a field, enough to be seen as a flash. Until then lines may be drawn with the wrong brightness, or the sync lost. [C, code] for the rule.
 3. [S] The +3 MHz offset: a very bright or dark picture moves the FM signal, perhaps to the edge of what we receive.
 
-**To check first: is the 6.4 ms wait the cause of the flash?** [C, code] 100 lines of 63.6 us. In that time the old tip and blank set the
-threshold of the sync, the black level and the gain. It can be tried on the PC, without goggles: make a recording or made-up video jump by
-more than a quarter of the sync depth, and count the lines drawn with the wrong brightness and the lock losses, with 100 lines and
-with fewer. [?] The price of fewer: a short burst of noise could be taken for a new level. It is there for that reason.
+**The 6.4 ms wait checked on the PC, 2026-12-28: it is not the longest one.** A recording of 2 s, +3 MHz, with a jump of the whole signal added.
+[C, host] After a jump up of 0.6 or 1.0 of the sync depth, no sync goes under the old threshold. The lock is lost, and only the watchdog
+for that (`reacquire_win`) learns the levels again. It waited 25 ms; with 100, 24 or 8 lines instead of 6.4 ms nothing changed there.
+
+| Jump up of 1.0, at once | Watchdog 25 ms | 5 ms |
+|---|---:|---:|
+| Time without lock | 25.2 ms | 5.3 ms |
+| Lines drawn with the wrong level | 371 | 82 |
+| Lines drawn in the 300 ms after it | 4,203 | 4,154 |
+
+The watchdog is now 5 ms. `make level-jump-test` checks it. Recordings without jumps give the same jobs as before, also with pauses of the radio added. Jumps
+down do not lose the lock: for one of 0.6, 24 lines instead of 100 cut the wrong lines from 353 to 115; not changed. **[?] Not tried on the
+goggles, and nobody has measured yet whether a sudden light makes such a jump.**
 
 To tell them apart: record 20 s with `feed_record` while the camera is covered and uncovered several times, at +3 MHz and at 0. In the
 recording, see whether the flash is already in the video or comes with a change of `tip` and `blank`, a relock or a lock loss.
