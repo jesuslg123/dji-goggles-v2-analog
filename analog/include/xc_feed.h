@@ -42,6 +42,11 @@
 #define XC_FEED_TICK 12
 #define XC_FEED_PERIOD 325
 #define XC_FEED_MAX_GAP 24000u      /* chunks, 200 ms: longer silences are cut */
+#define XC_FEED_MS 120u             /* records in a millisecond */
+#define XC_FEED_LATE_STEP 5u        /* ms: delays are counted from 5, 10, 15 and 20 on */
+#define XC_FEED_LATE_STEPS 4u
+#define XC_FEED_NEAR XC_FEED_MS     /* after a jump: this far behind the DSP */
+#define XC_FEED_SURE 16             /* chunks, see xc_feed_missing_after_jump() */
 
 typedef struct {
     uint32_t ring;  /* address of the chunk in the radio's ring */
@@ -107,6 +112,26 @@ static inline uint32_t xc_feed_missing(xc_feed_clock_t *c, const xc_feed_header_
     return steps - 1 < XC_FEED_MAX_GAP ? steps - 1 : XC_FEED_MAX_GAP;
 }
 
+/*
+ * The same when the reader left records out. There may have been a pause among them, which its mark
+ * does not tell now. Without one, the place in the ring is exact and little time is left over. Else the timer
+ * says it, as after a pause: right within a few chunks, and the next syncs put it right.
+ */
+static inline uint32_t xc_feed_missing_after_jump(xc_feed_clock_t *c, const xc_feed_header_t *h)
+{
+    xc_feed_clock_t by_place = *c;
+    xc_feed_header_t plain = *h, marked = *h;
+    uint32_t steps;
+
+    plain.mark = 0;
+    marked.mark = 1;
+    steps = xc_feed_missing(&by_place, &plain);
+    if (by_place.late > XC_FEED_SURE * XC_FEED_PERIOD)
+        return xc_feed_missing(c, &marked);
+    *c = by_place;
+    return steps;
+}
+
 /* One reader of the DSP's record ring. */
 typedef struct {
     const volatile xc_feed_record_t *records;
@@ -115,6 +140,15 @@ typedef struct {
     uint32_t gap;                     /* gap chunks still to hand out */
     int gap_known;                    /* the gap before `next` was already counted */
     uint32_t overruns, skipped;
+    /* The picture must be of now: with more than this many records waiting, go on with the newest. 0: never.
+     * The time left out is handed out as a gap, so the decoder keeps its timing. Set it after the attach. */
+    uint32_t most;
+    int jumped;                       /* `next` comes after records left out, */
+    uint32_t owed;                    /* and these chunks before them were not handed out */
+    int hole;                         /* the last pull gave only time left out by a jump: nothing to draw */
+    uint32_t jumps;
+    uint32_t delay, worst;            /* records: this delay's highest so far, and the highest of all */
+    uint32_t late[XC_FEED_LATE_STEPS]; /* delays that reached 5, 10, 15 and 20 ms */
     xc_feed_clock_t clock;
     uint32_t copy[XC_FEED_LOAD / 4u] __attribute__((aligned(16))); /* record `next`, once gap_known */
 } xc_feed_reader_t;
@@ -142,7 +176,28 @@ static inline void xc_feed_attach(xc_feed_reader_t *r, const volatile void *reco
     r->gap = 0;
     r->gap_known = 0;
     r->overruns = r->skipped = 0;
+    r->most = r->owed = r->jumps = r->delay = r->worst = 0;
+    r->jumped = r->hole = 0;
+    memset(r->late, 0, sizeof(r->late));
     r->clock = (xc_feed_clock_t){0};
+}
+
+/* A delay lasts until the reader is less than 5 ms behind again. It counts once in each step that it reaches. */
+static inline void xc_feed_note_delay(xc_feed_reader_t *r, uint32_t behind)
+{
+    const uint32_t step = XC_FEED_LATE_STEP * XC_FEED_MS;
+    uint32_t i;
+
+    if (behind < step) {
+        r->delay = 0;
+        return;
+    }
+    for (i = 0; i < XC_FEED_LATE_STEPS; i++)
+        r->late[i] += behind >= (i + 1u) * step && r->delay < (i + 1u) * step;
+    if (behind > r->delay)
+        r->delay = behind;
+    if (behind > r->worst)
+        r->worst = behind;
 }
 
 /* Pull whole chunks, at most max_samples. Returns samples written, 0 if nothing is ready. */
@@ -161,6 +216,22 @@ static inline uint32_t xc_feed_pull(xc_feed_reader_t *r, int16_t *out, uint32_t 
         r->gap = 0;
         r->gap_known = 0;
         r->clock.started = 0;
+        r->owed = 0;
+        r->jumped = r->hole = 0;
+    }
+    if (!r->gap)
+        r->hole = 0;
+    xc_feed_note_delay(r, ready - r->next);
+    if (r->most && ready - r->next > r->most) {
+        uint32_t jump = ready - XC_FEED_NEAR;
+        if (r->gap_known) /* the clock stands at `next` already */
+            r->owed += r->gap + 1u;
+        r->jumps++;
+        r->skipped += jump - r->next;
+        r->next = jump;
+        r->gap = 0;
+        r->gap_known = 0;
+        r->jumped = 1;
     }
     if (ready - r->next > XC_FEED_RECORDS - 256u) {
         uint32_t jump = ready - XC_FEED_RECORDS / 16u;
@@ -176,13 +247,25 @@ static inline uint32_t xc_feed_pull(xc_feed_reader_t *r, int16_t *out, uint32_t 
                 out[done + i] = XC_FEED_GAP;
             r->gap--;
         } else {
+            if (r->hole && done)
+                break; /* video goes in a pull of its own */
+            r->hole = 0;
             if (r->next == ready)
                 break;
             if (!r->gap_known) {
                 xc_feed_load(r->copy, &r->records[r->next % XC_FEED_RECORDS]);
                 xc_feed_header_t h;
                 memcpy(&h, r->copy + XC_FEED_VIDEO / 4u, sizeof(h));
-                r->gap = h.count == r->next ? xc_feed_missing(&r->clock, &h) : 0;
+                r->gap = 0;
+                if (h.count == r->next) {
+                    r->gap = r->jumped ? xc_feed_missing_after_jump(&r->clock, &h) : xc_feed_missing(&r->clock, &h);
+                    r->gap += r->owed;
+                    if (r->gap > XC_FEED_MAX_GAP)
+                        r->gap = XC_FEED_MAX_GAP;
+                    r->owed = 0;
+                    r->hole = r->jumped && r->gap && !done;
+                    r->jumped = 0;
+                }
                 r->gap_known = 1;
                 if (h.count != r->next) { /* overwritten, or not from this run */
                     r->skipped++;

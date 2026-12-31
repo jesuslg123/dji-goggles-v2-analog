@@ -19,7 +19,11 @@ static void *fake_dlsym(void *from, const char *name);
 #define pread64 pread
 #endif
 #define dlsym fake_dlsym
+/* The viewer's thread sleeps once, as when Linux gives the core to somebody else. */
+static void late_process(cvbs_decoder_t *d, const int16_t *samples, int n);
+#define cvbs_decoder_process late_process
 #include "analog_view_host.c"
+#undef cvbs_decoder_process
 
 #define FAIL(...) do { printf("FAIL %s: ", scene); printf(__VA_ARGS__); puts(""); failed = 1; } while (0)
 #define SECONDS 2
@@ -34,7 +38,7 @@ static const char *scene;
 static int failed, push_result;
 static volatile int stop_all;
 static volatile uint32_t pushes_shared, pushes_own, frozen_own;
-static struct { int arm, start_ms, die_after, end_after, slow; } dsp2;
+static struct { int arm, start_ms, die_after, end_after, slow, line_us; } dsp2;
 static uint32_t rows_hit[YUV_H], slots_bad, max_waiting;
 
 static volatile uint32_t *word(uint32_t phys) { return (volatile uint32_t *)(void *)(memory + (phys - XC_FEED_PHYS)); }
@@ -77,6 +81,34 @@ static double now_s(void)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+static struct {
+    int ms;             /* how long. 0: no sleep */
+    uint64_t samples;   /* given to the decoder, holes too */
+    double slept;       /* when it woke up. 0: not yet */
+    double first, most, level; /* ms behind: at the first new line after it, the most, and longest above 5 ms */
+} late;
+static void late_process(cvbs_decoder_t *d, const int16_t *samples, int n)
+{
+    double behind;
+    int hole = 1;
+    late.samples += (uint64_t)n;
+    behind = (double)*word(XC_FEED_PHYS + XC_FEED_COUNT_OFF) / 120.0 - (double)late.samples / 7680.0;
+    for (int i = 0; i < n && hole; i += 64)
+        hole = samples[i] == XC_FEED_GAP;
+    if (late.slept > 0 && !hole) {
+        if (late.first < 0)
+            late.first = behind;
+        late.most = behind > late.most ? behind : late.most;
+        if (behind > 5)
+            late.level = (now_s() - late.slept) * 1e3;
+    }
+    cvbs_decoder_process(d, samples, n);
+    if (late.ms && late.slept == 0 && late.samples > 5000000u) {
+        usleep((useconds_t)late.ms * 1000);
+        late.slept = now_s();
+    }
 }
 
 static void *first_dsp(void *arg)
@@ -141,8 +173,9 @@ static void *second_dsp(void *arg)
             if (s->kind == XC_DRAW_LINE && s->other)
                 rows_hit[row ^ 1]++;
         }
-        /* 50 us per line: wait by the clock. */
-        t0 = now_s() > t0 + 50e-6 ? now_s() : t0 + 50e-6;
+        /* 50 us per line, or line_us: wait by the clock. */
+        double line = dsp2.line_us ? dsp2.line_us * 1e-6 : 50e-6;
+        t0 = now_s() > t0 + line ? now_s() : t0 + line;
         while (now_s() < t0 + (dsp2.slow ? 60e-6 : 0))
             ;
         *w2(XC_DRAW_DONE) = ++done;
@@ -184,6 +217,9 @@ static void run(const char *name, const int8_t *v)
         dc.fb[i].frame_id = (uint32_t)i;
     }
     stop_all = 0;
+    late.samples = 0;
+    late.slept = late.most = late.level = 0;
+    late.first = -1;
     g_analog_active = 1;
     *w2(XC_DRAW_ARM) = (uint32_t)dsp2.arm;
     pthread_create(&b, NULL, second_dsp, NULL);
@@ -278,6 +314,30 @@ int main(void)
         FAIL("PAL is not shown");
     if (overruns_seen())
         FAIL("video was lost while the viewer took over");
+
+    /* Linux sleeps once. Without the limit the viewer shows all of it, late; with it, it goes on with the newest. */
+    static const struct { int ms, limit; } naps[] = {{10, 20}, {50, 0}, {50, 20}, {100, 0}, {100, 20}, {200, 0}, {200, 20}, {10, 5}};
+    dsp2.line_us = 40; /* as measured on the goggles */
+    for (i = 0; i < (int)(sizeof(naps) / sizeof(naps[0])); i++) {
+        char name[32], path_text[8];
+        FILE *f = fopen(LATE_PATH, "w");
+        snprintf(path_text, sizeof(path_text), "%d", naps[i].limit);
+        fputs(path_text, f);
+        fclose(f);
+        snprintf(name, sizeof(name), "%d ms late, most %d", naps[i].ms, naps[i].limit);
+        late.ms = naps[i].ms;
+        run(name, video[0]);
+        printf("    behind at the first new line %.1f ms, level again after %.0f ms, fields left out %u\n", late.first,
+               late.level, g_fm_skipped);
+        if (!g_fm_cvbs.locked || pushes_own || pushes_shared != 1)
+            FAIL("the picture is gone");
+        if (naps[i].limit && naps[i].ms > naps[i].limit && (late.most > naps[i].limit + 3 || g_fm_skipped)) /* less than 5 as a rule, but a PC is late too */
+            FAIL("still late");
+        if (!naps[i].limit && (late.first < naps[i].ms * 0.8 || (naps[i].ms > 60 && late.level < naps[i].ms)) /* under 55 it leaves fields out */)
+            FAIL("it was not late: this shows nothing");
+    }
+    unlink(LATE_PATH);
+    late.ms = 0;
     puts(failed ? "FAILED" : "draw view passed");
     return failed;
 }
