@@ -10,8 +10,36 @@ The picture as always is 720x480 dots (NTSC) or 720x576 (PAL) in the middle of a
 - One shape, 3:2, as 720x480 has on the panel now. NTSC and PAL the same, and no question about 4:3 or 16:9. PAL changes with
   this: dot for dot it is 720x576, a fifth taller.
 - Left makes it 10 % smaller, right 10 % bigger. Up and down still change the channel. The size stays in the file, so the goggles remember it.
-- The strip: `R1 5658MHZ  NTSC  SIGNAL 5/5  SCALE 100%`. SIGNAL is the share of lines that had a sync pulse of their own in the last
-  second. The steps (80, 65, 50 and 30 %) are chosen, not measured [S].
+- The strip, always there: band, channel, size, five bars of signal, NTSC or PAL, and the recording.
+  The bars are the share of lines that had a sync pulse
+  of their own in the last second. The steps (80, 65, 50 and 30 %) are chosen, not measured [S].
+
+## The menu
+
+It is in the strip, so it never covers the picture. Chosen by the person on 2026-12-31 among four drawings.
+
+Everything has one place: opening the menu only puts boxes around band, channel and size, and nothing moves.
+
+| Button | In flight | Menu open | "EXIT ANALOG?" |
+|---|---|---|---|
+| OK (centre) | opens the menu | closes it | leaves |
+| Back | asks before leaving | closes it | goes on |
+| Left, right | size | which of band, channel and size | - |
+| Up, down | channel; held: band | the value. Down is the next channel or band, up is a bigger size | - |
+
+- Without a button for 10 s the menu closes, and the question counts as "go on".
+- The video never stops for it, and a new channel is tuned at once.
+- No entry for recording or leaving: the goggles' record button and Back do that.
+- **Recording:** a red dot and the time, in flight, with the menu open and in the question. The recorder's other words take that place without a dot:
+  `SAVED` in green, warnings such as `NO SD CARD` in amber. This branch only draws them. The recorder (branch `dvr`) has to set `rec_on` and `rec_text` of
+  `disp_ctx_t`, from its `g_dvr.counting` and `g_dvr.text`. Without the strip its own text above the small picture stays.
+- **Which code is Back?** [C, device tree] `0xC8` is `cancel_key` and `0xC9` is `func_key`, but [C, simulator] DJI's menus take `0xC9` as Back and
+  ignore `0xC8`. Both have arrived on the goggles [C, log]. So both are Back here for now, and the record button asks to leave too. Press each
+  once and read `key 0x..` in the log to settle it.
+- Without the strip (the picture as always, or the DSP stopped) there is no menu and no question: Back leaves at once, as before.
+- Leaving waits until OK is let go, so that DJI's menu does not get that button.
+
+Code: `view/strip_menu.h`, with the buttons' rules and the drawing apart from the viewer.
 
 | Size | Dots | Compared with 720x480 now |
 |---|---|---|
@@ -62,7 +90,7 @@ interpreter gives 42.5 to 43.4 us for the picture as always, and the goggles mea
 
 - A new size costs one line of up to 81 us. The ring of slots takes that.
 - Latency: a line is finished about 7 us later than now. A row between two lines waits for the second one, 64 us.
-- Linux: one list of up to eight rows more per line, and the text five times a second when it changes [I: small. Not measured].
+- Linux: one list of up to eight rows more per line, and the strip when it changes, 124 KB [I: small. Not measured].
 
 ## Memory
 
@@ -80,6 +108,9 @@ need another place for one of them, and a decision: record the small picture or 
 - `test_xc_big_draw.py`: the DSP code gives the same bytes as `cvbs_big_draw()` in all six sizes, NTSC and PAL, with noise and clipped lines.
 - `test_xc_big_loop.py`: the loops with lines of the real decoder: pauses, new sizes, damaged slots, time.
 - `test_big.c`: each row is written once per field, at most an eighth of two lines' distance from its place.
+- `test_strip_menu.c`: every button in every state, and that nothing is drawn outside the strip.
+- [C, simulator] With DJI's real interface, and the bigger picture added to a copy of the simulator: menu, three quick presses of a channel, size,
+  band, the question, leaving, and DJI's menu afterwards.
 - `draw-view-test`, `dsp-auto-test`: viewer and loader with made-up DSPs: sizes, buttons, a DSP that hangs, a display that refuses.
 
 ## To try on the goggles, in this order
@@ -88,7 +119,8 @@ need another place for one of them, and a decision: record the small picture or 
    viewer goes back to the picture as always.
 2. `line_us` and `longest_us` in `/blackbox/analog_view.stats`: below 63, and `waiting` near 0.
 3. Is the picture where it should be, is the strip readable, and are its edges visible through the lenses?
-4. The button codes for left (`0xCF`) and right (`0xD0`): each press is in the log as `key 0x..`.
+4. The button codes: left (`0xCF`), right (`0xD0`), Back and record (`0xC8` and `0xC9`, which is which?). Each press is in the log as `key 0x..`.
+   Then the menu: open it, change each value, close it, Back and go on, Back and OK.
 5. All six sizes, back to 100 %, another channel, and out and in again.
 6. By eye against the picture as always: edges in a still picture, and movement.
 

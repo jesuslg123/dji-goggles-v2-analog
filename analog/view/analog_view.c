@@ -57,6 +57,7 @@
 #include "frame_cycle.h"
 #include "video_ring.h"
 #include "big_view.h"
+#include "strip_menu.h"
 
 /* ---- minimal libduml_hal declarations ---- */
 
@@ -166,6 +167,8 @@ static duss_disp_instance_t *g_disp;
 
 /* Activation flag: 1 while built-in analog mode is active (Center long-press >=1s; Back exits) */
 static volatile int g_analog_active = 0;
+static volatile uint32_t g_menu;           /* menu_pack(): the buttons' thread writes it, the drawing one reads it */
+static volatile uint32_t g_channel_writes; /* the file's time has whole seconds only: two buttons in one would be one */
 
 typedef struct {
     duss_disp_instance_t *disp;
@@ -185,6 +188,9 @@ typedef struct {
     push_frame_fn push;
     char osd_text[48];
     time_t ch_mtime;
+    uint32_t ch_writes;
+    int rec_on;                /* for the recorder: 1 while it records, */
+    char rec_text[24];         /* and its words: "REC 2:14", or "SAVED", "NO SD CARD". Empty: nothing in the strip */
     int beside;          /* tune beside the VTX (7.68 Msps records only) */
     blending_fn set_blending;
     struct duss_plane_blending_s pb;
@@ -305,9 +311,11 @@ static int poll_channel_file(disp_ctx_t *dc)
     char off[16] = {0}; /* optional 2nd token: LO offset in MHz for analog_tune */
     uint16_t mhz;
 
-    if (stat(CHANNEL_PATH, &st) != 0 || st.st_mtime == dc->ch_mtime)
+    uint32_t writes = g_channel_writes;
+    if (stat(CHANNEL_PATH, &st) != 0 || (st.st_mtime == dc->ch_mtime && writes == dc->ch_writes))
         return 0;
     dc->ch_mtime = st.st_mtime;
+    dc->ch_writes = writes;
 
     f = fopen(CHANNEL_PATH, "r");
     if (!f)
@@ -892,7 +900,7 @@ static struct {
     int big;                   /* the bigger picture, in a frame of its own size */
     int pal, signal;           /* for the text above it, */
     uint32_t without;          /* and the decoder's count of lines without sync, at the last look */
-    char strip[64];
+    strip_view_t strip;        /* what the strip shows */
     xc_draw_writer_t w;
     volatile uint32_t *words;
     const volatile uint32_t *times;
@@ -968,18 +976,30 @@ static void big_black(uint32_t from, uint32_t end)
     big_fill(XC_BIG_ROWS + from / 2u, (end - from) / 2u, 128);
 }
 
-/* The text above the bigger picture, if it is not there yet. */
+/* The strip above the bigger picture, if it does not show this yet. */
 static void big_strip(disp_ctx_t *dc)
 {
-    static uint8_t image[XC_BIG_STRIP * XC_BIG_STRIDE] __attribute__((aligned(16)));
-    char text[sizeof(g_draw.strip)];
-    big_text(text, sizeof(text), dc->osd_text, g_draw.pal, g_draw.signal, dc->scale);
-    if (!strcmp(text, g_draw.strip))
+    static uint8_t luma[XC_BIG_STRIP * XC_BIG_STRIDE] __attribute__((aligned(16)));
+    static uint8_t uv[sizeof(luma) / 2] __attribute__((aligned(16)));
+    const strip_image_t image = {luma, uv, XC_BIG_STRIDE, XC_BIG_STRIP};
+    const char *channel = dc->osd_text;
+    strip_view_t v;
+    memset(&v, 0, sizeof(v)); /* compared as bytes */
+    if (strncmp(channel, "ANALOG ", 7) == 0)
+        channel += 7;
+    snprintf(v.channel, sizeof(v.channel), "%s", channel);
+    v.pal = g_draw.pal;
+    v.signal = g_draw.signal;
+    v.percent = dc->scale;
+    v.menu = g_menu;
+    v.rec_on = dc->rec_on;
+    snprintf(v.rec, sizeof(v.rec), "%s", dc->rec_text);
+    if (!memcmp(&v, &g_draw.strip, sizeof(v)))
         return;
-    strcpy(g_draw.strip, text);
-    memset(image, 0, sizeof(image));
-    mini_osd_draw(image, XC_BIG_STRIDE, XC_BIG_STRIDE, XC_BIG_STRIP, 48, 25, 3, text);
-    draw_copy(g_draw.frame, image, sizeof(image));
+    g_draw.strip = v;
+    strip_draw(&image, &v, (int)XC_BIG_LEFT(CVBS_BIG_SIZES - 1));
+    draw_copy(g_draw.frame, luma, sizeof(luma));
+    draw_copy(g_draw.frame + (size_t)XC_BIG_ROWS * XC_BIG_STRIDE, uv, sizeof(uv));
     __sync_synchronize();
 }
 
@@ -1013,7 +1033,7 @@ static int draw_blank(disp_ctx_t *dc)
     if (g_draw.big) {
         big_fill(0, XC_BIG_ROWS, 0);
         big_fill(XC_BIG_ROWS, XC_BIG_ROWS / 2u, 128);
-        g_draw.strip[0] = 0;
+        memset(&g_draw.strip, 0, sizeof(g_draw.strip));
         big_strip(dc);
         return 0;
     }
@@ -1511,6 +1531,8 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
             if (g_draw.big)
                 big_look(dc);
         }
+        if (g_draw.on && g_draw.big && g_menu != g_draw.strip.menu)
+            big_look(dc); /* a button: at once */
         if (g_draw.on && (now.tv_sec - t_draw.tv_sec) * 1000 + (now.tv_nsec - t_draw.tv_nsec) / 1000000 >= DRAW_CHECK_MS) {
             t_draw = now;
             if (!xc_draw_alive(&g_draw.w))
@@ -1528,6 +1550,12 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                           (double)(now.tv_nsec - t_win.tv_nsec) * 1e-9;
             FILE *sf;
 
+            if (g_draw.big) { /* before the decoder may start again below, without lock */
+                uint32_t n = g_fm_cvbs.coasted_lines;
+                /* The count starts again with the decoder. */
+                g_draw.signal = big_signal(n >= g_draw.without ? n - g_draw.without : n, (uint32_t)(secs * 15700), g_fm_cvbs.locked);
+                g_draw.without = n;
+            }
             if ((std == CVBS_PAL && vn > 10 && 2 * vn > 3 * vp) ||
                 (std == CVBS_NTSC && vp > 10 && 2 * vp > 3 * vn)) {
                 std = (std == CVBS_PAL) ? CVBS_NTSC : CVBS_PAL;
@@ -1538,12 +1566,6 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 df = 0;
             }
             g_fm_votes_pal = g_fm_votes_ntsc = 0;
-            if (g_draw.big) {
-                uint32_t n = g_fm_cvbs.coasted_lines;
-                /* The count starts again with the decoder. */
-                g_draw.signal = big_signal(n >= g_draw.without ? n - g_draw.without : n, (uint32_t)(secs * 15700), g_fm_cvbs.locked);
-                g_draw.without = n;
-            }
             sf = fopen(FM_STATS_PATH, "w");
             if (sf) {
                 cycle_stats_t cs = dc->track_returns ? cycle_stats(&cycles) : (cycle_stats_t){0};
@@ -1739,13 +1761,14 @@ static void snap_loop(disp_ctx_t *dc)
 
 /*
  * DJI Goggles V2 gpio_keys codes (verified from /proc/device-tree/gpio_keys):
- *   0xC8 = cancel_key (Back)
- *   0xC9 = func_key   (Record)
+ *   0xC8 = cancel_key \ one is Back and the other Record. DJI's menus take 0xC9 as Back [C, simulator]
+ *   0xC9 = func_key   /
  *   0xCD = key_a      (5D Down)  -> short: ch+1, long (>=600ms): band+1
  *   0xCE = key_b      (5D Up)    -> short: ch-1, long (>=600ms): band-1
  *   0xCF = key_c      (5D Left)  -> picture 10 % smaller, if /blackbox/analog_view.scale is there
  *   0xD0 = key_d      (5D Right) -> 10 % bigger
  *   0xD1 = key_cen    (5D Center)-> long (>=800ms) while in standby: enter analog mode
+ * With the strip of the bigger picture on the panel, Center opens its menu and Back asks before it leaves: strip_menu.h
  */
 #define V2_KEY_BACK   0xC8
 #define V2_KEY_DOWN   0xCD
@@ -1767,40 +1790,52 @@ static void write_channel_file(int band_idx, int ch_idx)
     if (f) {
         fprintf(f, "%c%d\n", FPV_BANDS[band_idx].band, ch_idx + 1);
         fclose(f);
+        g_channel_writes++;
+    }
+}
+
+/* The channel of the file, as places in FPV_BANDS. No file, or another text: nothing changes. */
+static void read_channel_file(menu_t *m)
+{
+    FILE *f = fopen(CHANNEL_PATH, "r");
+    char ch[16] = {0};
+    if (!f)
+        return;
+    if (fscanf(f, "%15s", ch) == 1 && ch[0] && ch[1] >= '1' && ch[1] <= '8')
+        for (size_t b = 0; b < FPV_NUM_BANDS; b++)
+            if (FPV_BANDS[b].band == (char)toupper((unsigned char)ch[0])) {
+                m->band = (int)b;
+                m->channel = ch[1] - '1';
+            }
+    fclose(f);
+}
+
+static int menu_key(unsigned code)
+{
+    switch (code) {
+    case V2_KEY_UP: return MENU_UP;
+    case V2_KEY_DOWN: return MENU_DOWN;
+    case V2_KEY_LEFT: return MENU_LEFT;
+    case V2_KEY_RIGHT: return MENU_RIGHT;
+    case V2_KEY_CENTER: return MENU_OK;
+    /* 0xC8 is cancel_key in the device tree, but DJI's menus take 0xC9 as Back. Both arrive on the goggles. Until each
+     * was pressed and seen in the log, both are Back: nobody must be locked in. */
+    case V2_KEY_BACK: case 0xC9: case 0xCB: case 0xCC: return MENU_BACK;
+    default: return -1;
     }
 }
 
 static void *joystick_thread(void *arg)
 {
     int fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
-    int band_idx = 4; /* default Raceband 'R' */
-    int ch_idx = 0;   /* default channel 1 (R1) */
+    menu_t menu = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0}; /* R1 */
     int64_t down_ms = 0, up_ms = 0;
     int grabbed = 0;
     (void)arg;
 
     if (fd < 0)
         return NULL;
-
-    /* Initialize band/ch from /blackbox/analog_view.ch if present */
-    {
-        FILE *f = fopen(CHANNEL_PATH, "r");
-        char ch[16] = {0};
-        if (f) {
-            if (fscanf(f, "%15s", ch) == 1 && ch[0] && ch[1] >= '1' && ch[1] <= '8') {
-                size_t b;
-                char up = (char)toupper((unsigned char)ch[0]);
-                for (b = 0; b < FPV_NUM_BANDS; b++) {
-                    if (FPV_BANDS[b].band == up) {
-                        band_idx = (int)b;
-                        ch_idx = ch[1] - '1';
-                        break;
-                    }
-                }
-            }
-            fclose(f);
-        }
-    }
+    read_channel_file(&menu);
 
     while (!g_joy_stop && access(STOP_PATH, F_OK) != 0) {
         struct input_event ev;
@@ -1817,6 +1852,18 @@ static void *joystick_thread(void *arg)
             grabbed = 0;
         }
 
+        /* Without the strip nobody would see the menu or the question. */
+        int strip = g_analog_active && g_draw.on && g_draw.big;
+        if (strip) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            menu_time(&menu, now.tv_sec * 1000LL + now.tv_nsec / 1000000);
+        } else {
+            menu.state = MENU_CLOSED;
+            menu.ok_down = 0;
+        }
+        g_menu = menu_pack(&menu);
+
         if (!g_analog_active) {
             usleep(30000);
             continue;
@@ -1831,42 +1878,49 @@ static void *joystick_thread(void *arg)
         r = read(fd, &ev, sizeof(ev));
         if (r == (ssize_t)sizeof(ev) && ev.type == EV_KEY) {
             int64_t t = ev_ms(&ev);
+            int key = menu_key(ev.code), what = MENU_NOTHING;
             if (ev.value == 1)
                 logf_("analog_view: key 0x%02X", (unsigned)ev.code);
-            /* Exit on Back (V2 hardware may map Back to 0xC8, 0xC9, 0xCB, or 0xCC) */
-            if ((ev.code == 0xC8 || ev.code == 0xC9 || ev.code == 0xCB || ev.code == 0xCC) &&
-                ev.value == 1) {
+            if (strip && key >= 0 && (ev.value == 0 || ev.value == 1)) {
+                struct timespec now;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                if (menu.state == MENU_CLOSED)
+                    read_channel_file(&menu); /* somebody else may have changed it */
+                what = menu_button(&menu, key, ev.value, now.tv_sec * 1000LL + now.tv_nsec / 1000000);
+                if (what == MENU_TUNE)
+                    write_channel_file(menu.band, menu.channel);
+                else if (what == MENU_SMALLER || what == MENU_BIGGER)
+                    big_step(SCALE_PATH, what == MENU_SMALLER ? -10 : 10);
+                g_menu = menu_pack(&menu);
+                if (what != MENU_NOTHING)
+                    down_ms = up_ms = 0;
+                if (what != MENU_NOTHING && what != MENU_LEAVE)
+                    continue;
+            }
+            /* Without the strip, Back leaves at once. */
+            if (what == MENU_LEAVE || (!strip && ev.value == 1 && key == MENU_BACK)) {
                 g_analog_active = 0;
                 if (grabbed) {
                     ioctl(fd, EVIOCGRAB, (void *)0);
                     grabbed = 0;
                 }
-                logf_("analog_view: Back (0x%02X) -> analog OFF", (unsigned)ev.code);
+                logf_("analog_view: %s (0x%02X) -> analog OFF", what == MENU_LEAVE ? "Back and OK" : "Back", (unsigned)ev.code);
                 continue;
             }
             if (ev.value == 1 && (ev.code == V2_KEY_LEFT || ev.code == V2_KEY_RIGHT))
                 big_step(SCALE_PATH, ev.code == V2_KEY_LEFT ? -10 : 10);
-            if (ev.code == V2_KEY_DOWN) {
+            if (ev.code == V2_KEY_DOWN || ev.code == V2_KEY_UP) {
+                int step = ev.code == V2_KEY_DOWN ? 1 : -1;
+                int64_t *since = step > 0 ? &down_ms : &up_ms;
                 if (ev.value == 1) {
-                    down_ms = t;
-                } else if (ev.value == 0 && down_ms > 0) {
-                    if (t - down_ms >= 600)
-                        band_idx = (band_idx + 1) % (int)FPV_NUM_BANDS;
+                    *since = t;
+                } else if (ev.value == 0 && *since > 0) {
+                    if (t - *since >= 600)
+                        menu.band = (menu.band + (int)FPV_NUM_BANDS + step) % (int)FPV_NUM_BANDS;
                     else
-                        ch_idx = (ch_idx + 1) & 7;
-                    write_channel_file(band_idx, ch_idx);
-                    down_ms = 0;
-                }
-            } else if (ev.code == V2_KEY_UP) {
-                if (ev.value == 1) {
-                    up_ms = t;
-                } else if (ev.value == 0 && up_ms > 0) {
-                    if (t - up_ms >= 600)
-                        band_idx = (band_idx + (int)FPV_NUM_BANDS - 1) % (int)FPV_NUM_BANDS;
-                    else
-                        ch_idx = (ch_idx + 7) & 7;
-                    write_channel_file(band_idx, ch_idx);
-                    up_ms = 0;
+                        menu.channel = (menu.channel + 8 + step) & 7;
+                    write_channel_file(menu.band, menu.channel);
+                    *since = 0;
                 }
             }
         } else {
