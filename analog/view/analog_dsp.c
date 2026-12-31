@@ -49,7 +49,7 @@
 #define WORDS 9u                /* from TICKS on */
 #define DRAW(word) (XC_DRAW_WORDS_PHYS + 4u * (word))
 enum { CODE = 1, ZEROED, KEPT };
-enum { MOST_PIECES = 12, MOST_BYTES = 1 << 20, GO_MS = 6000, END_MS = 5000 };
+enum { MOST_PIECES = 16, MOST_BYTES = 1 << 20, GO_MS = 6000, END_MS = 5000 };
 
 typedef struct { uint32_t kind, address, size, given, entry; } piece_t;
 static uint32_t image[MOST_BYTES / 4];
@@ -79,7 +79,7 @@ static uint32_t clock_ms(void)
 /* Pages are mapped when first used, and stay. */
 static volatile uint32_t *at(uint32_t phys)
 {
-    static struct { uint32_t base; uint8_t *p; } map[128];
+    static struct { uint32_t base; uint8_t *p; } map[256];
     static int used, fd = -1;
     uint32_t page = (uint32_t)sysconf(_SC_PAGESIZE), base = phys & ~(page - 1u);
     int i;
@@ -88,7 +88,7 @@ static volatile uint32_t *at(uint32_t phys)
             return (volatile uint32_t *)(void *)(map[i].p + (phys - base));
     if (fd < 0)
         fd = open(MEMORY, O_RDWR | O_SYNC);
-    void *p = fd < 0 || used == 128 ? MAP_FAILED : mmap64(NULL, page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off64_t)base);
+    void *p = fd < 0 || used == 256 ? MAP_FAILED : mmap64(NULL, page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off64_t)base);
     if (p == MAP_FAILED) {
         static uint32_t none[16384]; /* reads as zero: every check refuses */
         say("cannot map %08X", phys);

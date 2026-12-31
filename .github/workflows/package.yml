@@ -72,7 +72,7 @@ jobs:
             echo "file=$file"
             echo "sums<<END"
             (cd out && md5sum "$file")
-            (cd analog/view/dist && md5sum libanalog_view.so analog_dsp.img)
+            (cd analog/view/dist && md5sum libanalog_view.so analog_dsp.img analog_dsp_big.img)
             (cd analog/build && md5sum analog_dma.ko)
             echo "END"
             echo "how<<END"

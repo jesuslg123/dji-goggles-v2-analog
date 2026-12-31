@@ -65,8 +65,9 @@ static void *core_1(void *arg)
         *phys(0xF900CE2Cu) += 1;
         if (access(DIR "tuned", F_OK) == 0) {
             unlink(DIR "tuned");
-            if (*phys(E2) == 0x11E98000u && *w2(XC_DRAW_ARM) == 1 && !fault.no_start_2) {
-                *phys(0xF907C3CCu) = 0x11E9C000u;
+            int big = *phys(E2) == 0x11EE0000u;
+            if ((big || *phys(E2) == 0x11E98000u) && *w2(XC_DRAW_ARM) == 1 && !fault.no_start_2) {
+                *phys(0xF907C3CCu) = big ? 0x11ED4000u : 0x11E9C000u;
                 *phys(0xF9033000u) = 77;
                 stop_all = 0;
                 dsp2.arm = 1;
@@ -222,6 +223,25 @@ int main(void)
     *phys(0x11E60000u) ^= 0x100u; /* a bit that fell over during a warm start */
     if (open_menu("a worn bit", 1000000) != 0 || pushes_shared != 1)
         FAIL("not repaired");
+    restored(1);
+
+    /* With a size: the other code, in other places, so no need to switch the goggles off between them. */
+    set_scale("90");
+    for (i = 0; i < 2; i++) {
+        memset(big_kinds, 0, sizeof(big_kinds));
+        if (open_menu("bigger picture", 1500000) != 0 || pushes_shared != 1 || pushes_own || big_kinds[4] < 9000 || g_draw.own_rows)
+            FAIL("not drawn by the DSP");
+        restored(1);
+    }
+    rename(DSP_BIG_IMAGE, DIR "away.img");
+    memset(big_kinds, 0, sizeof(big_kinds));
+    if (open_menu("without its file", 1200000) != 0 || pushes_shared != 1 || pushes_own || big_kinds[4] || *w2(XC_DRAW_WRITTEN) < 5000)
+        FAIL("not the picture as always");
+    restored(1);
+    rename(DIR "away.img", DSP_BIG_IMAGE);
+    unlink(SCALE_PATH);
+    if (open_menu("as always again", 1200000) != 0 || pushes_shared != 1 || big_kinds[4])
+        FAIL("not as always");
     restored(1);
 
     fault.no_start_2 = 1;

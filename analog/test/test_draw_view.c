@@ -39,6 +39,8 @@ static volatile int stop_all;
 static volatile uint32_t pushes_shared, pushes_own, frozen_own;
 static struct { int arm, start_ms, die_after, end_after, slow; } dsp2;
 static uint32_t rows_hit[YUV_H], slots_bad, max_waiting;
+static uint32_t big_hit[XC_BIG_ROWS * 3 / 2], big_kinds[CVBS_BIG_SIZES];
+static int big_mode, plane_x;
 
 static volatile uint32_t *word(uint32_t phys) { return (volatile uint32_t *)(void *)(memory + (phys - XC_FEED_PHYS)); }
 static volatile uint32_t *w2(int i) { return word(XC_DRAW_WORDS_PHYS) + i; }
@@ -49,6 +51,42 @@ static duss_result_t fake_phys(duss_hal_mem_handle_t m, void **phys)
     return 0;
 }
 static duss_result_t fake_sync(duss_hal_mem_handle_t m, uint32_t how) { (void)m; (void)how; return 0; }
+static duss_result_t fake_alloc(duss_hal_obj_handle_t h, duss_hal_mem_handle_t *m, uint32_t n, uint32_t a, uint32_t b, uint32_t c)
+{
+    (void)h; (void)n; (void)a; (void)b; (void)c;
+    *m = (duss_hal_mem_handle_t)(uintptr_t)0x900000u;
+    return 0;
+}
+static duss_result_t fake_blending(duss_disp_instance_t *d, duss_disp_plane_id_t p, struct duss_plane_blending_s *b)
+{
+    (void)d; (void)p;
+    plane_x = b->hoffset;
+    return 0;
+}
+
+/* A slot of the bigger picture: whole rows inside the picture, and the sum of all that the DSP uses. */
+static int big_slot(const xc_draw_slot_t *s, uint32_t number)
+{
+    static const uint8_t to[8] = {2, 3, 4, 6, 7, 8, 9, 10}, mix[8] = {11, 12, 13, 14, 15, 34, 35, 36};
+    const uint32_t *w = (const uint32_t *)(const void *)s;
+    uint32_t sum = s->number + s->kind + XC_DRAW_MAGIC, size = s->kind - XC_DRAW_BIG, k, row;
+    if (size >= CVBS_BIG_SIZES || s->number != number)
+        return 0;
+    for (k = 0; k < 8; k++) {
+        sum += w[to[k]] + w[mix[k]];
+        if (!w[to[k]])
+            continue;
+        row = (w[to[k]] - XC_DRAW_FRAMES_PHYS) / XC_BIG_STRIDE;
+        if ((w[to[k]] - XC_DRAW_FRAMES_PHYS) % XC_BIG_STRIDE || w[mix[k]] % 16u || w[mix[k]] / 80u != (k >= 5) ||
+            row < (k < 5 ? XC_BIG_TOP(size) : XC_BIG_ROWS + XC_BIG_TOP(size) / 2) ||
+            row >= (k < 5 ? XC_BIG_TOP(size) + CVBS_BIG_HEIGHT(size) : XC_BIG_ROWS + (XC_BIG_TOP(size) + CVBS_BIG_HEIGHT(size)) / 2))
+            return 0;
+        big_hit[row]++;
+    }
+    big_kinds[size]++;
+    return sum == s->sum;
+}
+
 static duss_result_t fake_push(duss_disp_instance_t *d, duss_disp_plane_id_t p, struct duss_frame_buffer_s *f)
 {
     static uint32_t last;
@@ -72,6 +110,8 @@ static duss_result_t fake_push(duss_disp_instance_t *d, duss_disp_plane_id_t p, 
 static void *fake_dlsym(void *from, const char *name)
 {
     (void)from;
+    if (strcmp(name, "duss_hal_mem_alloc") == 0)
+        return (void *)fake_alloc;
     return strcmp(name, "duss_hal_mem_get_phys_addr") == 0 ? (void *)fake_phys : NULL;
 }
 
@@ -136,7 +176,9 @@ static void *second_dsp(void *arg)
         const xc_draw_slot_t *s = (const xc_draw_slot_t *)(const void *)(memory + (XC_DRAW_SLOTS_PHYS - XC_FEED_PHYS)) +
                                   done % XC_DRAW_SLOTS;
         uint32_t row = (s->luma - XC_DRAW_FRAMES_PHYS) / XC_DRAW_STRIDE;
-        if (s->number != done + 1 || s->sum != s->number + s->kind + s->luma + s->other + s->uv + XC_DRAW_MAGIC ||
+        if (s->kind >= XC_DRAW_BIG) {
+            slots_bad += !big_slot(s, done + 1);
+        } else if (s->number != done + 1 || s->sum != s->number + s->kind + s->luma + s->other + s->uv + XC_DRAW_MAGIC ||
             row >= YUV_H || s->uv != XC_DRAW_FRAMES_PHYS + (576 + row / 2) * XC_DRAW_STRIDE) {
             slots_bad++;
         } else {
@@ -179,7 +221,15 @@ static void run(const char *name, const int8_t *v)
     slots_bad = max_waiting = pushes_shared = pushes_own = frozen_own = 0;
     dc.push = fake_push;
     dc.mem_sync = fake_sync;
-    strcpy(dc.osd_text, "ANALOG VRX");
+    dc.set_blending = fake_blending;
+    strcpy(dc.osd_text, "ANALOG R1 5658MHZ");
+    memset(big_hit, 0, sizeof(big_hit));
+    memset(big_kinds, 0, sizeof(big_kinds));
+    plane_x = (FB_W - YUV_W) / 2;
+    if (big_mode) {
+        dc.scale = big_read(SCALE_PATH, 0);
+        dc.big = big_buffer(&dc);
+    }
     for (int i = 0; i < NBUF; i++) {
         dc.mem[i] = (duss_hal_mem_handle_t)(uintptr_t)((unsigned)(i + 1) * 0x100000u);
         dc.va[i] = buffers[i];
@@ -219,6 +269,87 @@ static void make_video(int kinds)
         for (i = 0; i < N; i++)
             video[k][i] = (int8_t)(signal_at((double)i / 7680000, k == 0, 1.0) >> 8);
     }
+}
+
+static void set_scale(const char *text)
+{
+    FILE *f = fopen(SCALE_PATH, "w");
+    fputs(text, f);
+    fclose(f);
+}
+
+static void *later(void *arg)
+{
+    (void)arg;
+    usleep(700000);
+    big_step(SCALE_PATH, -10);
+    big_step(SCALE_PATH, -10);
+    return NULL;
+}
+
+/* The bigger picture: rows that were never drawn, in a picture of this size. */
+static int big_missing(int size)
+{
+    int y, missing = 0;
+    for (y = 0; y < CVBS_BIG_HEIGHT(size); y++)
+        missing += big_hit[(int)XC_BIG_TOP(size) + y] < 5 || big_hit[XC_BIG_ROWS + (XC_BIG_TOP(size) + (uint32_t)y) / 2] < 5;
+    return missing;
+}
+
+static uint32_t lit(uint32_t from, uint32_t rows)
+{
+    const uint8_t *shared = memory + (XC_DRAW_FRAMES_PHYS - XC_FEED_PHYS) + from * XC_BIG_STRIDE;
+    uint32_t n = 0, i;
+    for (i = 0; i < rows * XC_BIG_STRIDE; i++)
+        n += shared[i] > 128;
+    return n;
+}
+
+static __attribute__((unused)) void big_scenes(void)
+{
+    pthread_t t;
+    int k;
+    big_mode = 1;
+    for (k = 0; k < 2; k++) {
+        set_scale("100\n");
+        run(k ? "bigger, PAL" : "bigger, it draws", video[k]);
+        if (pushes_shared != 1 || pushes_own || big_missing(5) || *w2(XC_DRAW_WRITTEN) < 15000 || g_draw.own_rows)
+            FAIL("%d rows were not drawn", big_missing(5));
+        if (lit(0, XC_BIG_STRIP) < 800 || lit(XC_BIG_STRIP, 100))
+            FAIL("the text is not above the picture");
+        printf("  text: %s\n", g_draw.strip);
+        if (strcmp(g_draw.strip, k ? "R1 5658MHZ  PAL  SIGNAL 5/5  SCALE 100%" : "R1 5658MHZ  NTSC  SIGNAL 5/5  SCALE 100%"))
+            FAIL("other text");
+    }
+    pthread_create(&t, NULL, later, NULL);
+    run("bigger, two buttons", video[0]);
+    pthread_join(t, NULL);
+    if (!big_kinds[5] || big_kinds[3] < 5000 || big_missing(3) || !strstr(g_draw.strip, "SCALE 80%") || pushes_shared != 1)
+        FAIL("not another size");
+    if (big_read(SCALE_PATH, 0) != 80)
+        FAIL("the size is not kept");
+    dsp2.die_after = 4000;
+    run("bigger, it hangs", video[0]);
+    if (pushes_own < 10 || plane_x != (FB_W - YUV_W) / 2)
+        FAIL("the viewer did not take over in its own size");
+    dsp2.die_after = 0;
+    push_result = -1;
+    run("bigger, refused", video[0]);
+    if (*w2(XC_DRAW_WRITTEN) || plane_x != (FB_W - YUV_W) / 2)
+        FAIL("slots for a frame that is not shown");
+    push_result = 0;
+    unlink(SCALE_PATH);
+    big_step(SCALE_PATH, 10);
+    if (access(SCALE_PATH, F_OK) == 0)
+        FAIL("a button switched it on");
+    set_scale("50");
+    big_step(SCALE_PATH, -10);
+    k = big_read(SCALE_PATH, 0);
+    set_scale("45");
+    if (k != 50 || big_read(SCALE_PATH, 0) || big_signal(2300, 15734, 1) != 5 || big_signal(0, 15734, 0) || big_signal(15734, 15734, 1) != 1)
+        FAIL("wrong size or signal");
+    unlink(SCALE_PATH);
+    big_mode = 0;
 }
 
 #ifndef DRAW_VIEW_PART
@@ -293,6 +424,8 @@ int main(void)
     unlink(PAL_GREY_PATH);
     if (overruns_seen())
         FAIL("video was lost while the viewer took over");
+
+    big_scenes();
 
     /* 0.4 s NTSC, 1.8 s PAL, then NTSC. The DSP goes on all the time. */
     enum { PART = 768000, PARTS = 42 };
