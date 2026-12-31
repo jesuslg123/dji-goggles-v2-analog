@@ -7,9 +7,8 @@ draw the picture, and Linux only finds the lines.
 
 [![Goggles screen filmed with a phone: Betaflight OSD over analog video, R1 5658 MHz](docs/img/goggles_live_r1.jpg)](docs/img/goggles_live_r1.mp4)
 
-*An early version on the goggles' screen, filmed with a phone (click for the
-7 s video). It was black and white and kept breaking up. The current version
-shows colour at 60 fields/s; there is no newer video here yet.*
+*The goggles' screen filmed with a phone on 2026-12-27, an NTSC camera on R1 (click for the 5 s video, without sound).
+At the start, false colours show in the middle of the fan for a moment.*
 
 > **Status: experimental, not flyable yet.** It works end to end on real
 > hardware, now in colour, but it has been tested on one pair of goggles
