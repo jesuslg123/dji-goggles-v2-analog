@@ -15,7 +15,7 @@ build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_sync_runs probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
+test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_sync_runs probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-gain-test gain-live-test gain-flight xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
 	./build/test_push_stats
 	./build/test_icc_wait
 	./build/test_frame_cycle
@@ -63,7 +63,7 @@ dsp-auto-test: test/test_dsp_auto.c test/test_draw_view.c view/analog_view.c vie
 	sed 's#"/blackbox/#"build/draw-view/#g; s#"/dev/mem"#"build/draw-view/memory"#g' view/analog_view.c > build/draw-view/analog_view_host.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -Itest/host -Wno-conversion -fsanitize=address,undefined '-DMEMORY="build/draw-view/memory"' \
 	  -o build/draw-view/analog_dsp view/analog_dsp.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -Itest/host -Iview -Ibuild/draw-view -Wno-conversion -Wno-unused-function -fsanitize=address,undefined \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE '-DGAIN_MEMORY="build/draw-view/memory"' -Itest/host -Iview -Ibuild/draw-view -Wno-conversion -Wno-unused-function -fsanitize=address,undefined \
 	  -o build/draw-view/auto test/test_dsp_auto.c src/analog_rx.c src/fm_demod.c src/fir_decim.c -lm -lpthread
 	rm -f build/draw-view/analog_view.* build/draw-view/memory
 	./build/draw-view/auto
@@ -424,6 +424,33 @@ build/test_xc_park: test/test_xc_park.c include/xc_park.h include/xc_feed.h
 
 xc-park-test: build/test_xc_park
 	./build/test_xc_park
+
+# Our own gain rule
+build/test_xc_gain: test/test_xc_gain.c include/xc_gain.h include/xc_feed.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test/test_xc_gain.c -lm
+
+.PHONY: xc-gain-test
+xc-gain-test: build/test_xc_gain
+	./build/test_xc_gain
+
+# Our gain in the viewer, and the tool for the trials, on made-up goggles
+.PHONY: gain-live-test
+gain-live-test: test/test_gain_live.c view/gain_live.h view/gain_radio.h view/gain_set.c include/xc_gain.h include/xc_park.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -Iview -Wno-conversion -fsanitize=address,undefined '-DGAIN_MEMORY="build/gain_memory"' '-DGAIN_COMMANDS="build/gain_commands"' -DFOLLOW_MS=200 -o build/gain_set_host view/gain_set.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -Iview -Wno-conversion -fsanitize=address,undefined '-DGAIN_MEMORY="build/gain_memory"' '-DGAIN_COMMANDS="build/gain_commands"' '-DTOOL="build/gain_set_host"' \
+	  -o build/test_gain_live test/test_gain_live.c -lm -lpthread
+	./build/test_gain_live
+
+# Made-up flights: a fixed gain, DJI's rule and ours
+build/sim_gain_flight: test/sim_gain_flight.c include/xc_gain.h include/xc_feed.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-conversion -o $@ test/sim_gain_flight.c -lm
+
+.PHONY: gain-flight
+gain-flight: build/sim_gain_flight
+	./build/sim_gain_flight
 
 build/xc_feed_offline: probe/xc_feed_offline.c include/xc_feed.h
 	@mkdir -p build

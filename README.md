@@ -26,7 +26,9 @@ Read this before running anything on your goggles.
 - **Receive only.** Every radio path in this project tunes with DJI's own
   transmit-silence flag (`SILENT_IND = 1` with the official broadcast/VT
   config). Nobody has measured the RF output yet. Never use
-  the AMT factory commands (`0x602` / `0x605` / `0x607`); pull requests that
+  the AMT factory commands `0x602` / `0x607`. `0x605` is only for the receive
+  gain, through `gain_set` ([docs/gain-control.md](docs/gain-control.md)), and
+  has not run on the goggles yet; pull requests that
   add transmit features will not be accepted.
 - **Some memory reads reboot the goggles.** Reading physical `0x10420000`
   trips the TrustZone controller (`f0480000.tzasc`), and reading the radio
@@ -155,6 +157,7 @@ The details and measurements are in
 |---|---|
 | [priorities.md](docs/priorities.md) | What to do next, in order: open pull requests, tests and features |
 | [to-try-on-goggles.md](docs/to-try-on-goggles.md) | Each test and feature in detail: steps, limits, measurements |
+| [gain-control.md](docs/gain-control.md) | Our own gain control: what the firmware does, the algorithm and the plan |
 | [xc4500-hook-surface.md](docs/xc4500-hook-surface.md) | Our code on both XC4500 DSPs: how it runs beside DJI's, and every measurement |
 | [ceva-offload.md](docs/ceva-offload.md) | Offline XC4500 experiments and Cortex-A7 synthetic benchmarks |
 | [analog-status.md](docs/analog-status.md) | Overall status: what is known, what was measured on the bench, open bottlenecks |

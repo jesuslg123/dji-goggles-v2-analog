@@ -21,7 +21,7 @@ Every run on the goggles needs the human's go-ahead in that session. Tags: **[C]
 | 6 | **Record a weak signal and movement** | test | real cases to work on offline | goggles | 5 |
 | 7 | **Distances, at 0 and +3 MHz** | test | is the signal still clipped, and is +3 right far away too | goggles | 1, 2 |
 | 8 | **`relearn-5ms`, with the flashes at light changes** | PR, test | one test for both: cover and uncover the camera | goggles | 12 |
-| 9 | **Set the gain ourselves (`0x605`)** | test | may help much, but has the most risk: radio stuck until switched off | goggles | 2 |
+| 9 | **Set the gain ourselves** ([plan](gain-control.md)); code ready on a PC, branch `gain-control` | test | may help much, but has the most risk: radio stuck until switched off | goggles | 2 |
 | 10 | **A session of over 30 minutes** | test | memory, CPU and heat, before relying on it in flight | goggles | 6 |
 | 11 | **Comb lines in movement** | feature, on hold | the most visible fault left when moving | PC first | 7 |
 | 12 | **`big-picture`: bigger picture**, 50 to 100 % with left and right, never deformed, **and `strip-menu`: its menu** | PR | very visible, and it takes the comb lines away too; first question: does the display take a plane of 1152x810 [?] | goggles | 10, and `docs/big-picture.md` in its branch |
