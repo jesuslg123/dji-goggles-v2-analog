@@ -1426,7 +1426,7 @@ computed afresh at sample 192 (`CVBS_JOB_RESEED`), so that both units can work a
 
 Limits:
 
-- NTSC at 7.68 Msps, and lines with colour only. PAL at that rate and lines without colour need the plain luma
+- *(Since then PAL is drawn by this same code, with colour: [pal.md](pal.md).)* NTSC at 7.68 Msps, and lines with colour only. PAL at that rate and lines without colour need the plain luma
   (`luma_plain()`), not written. Another rate or standard is another image.
 - A sample of -128 must be sent as -127, as `xc_feed.h` does today on Linux.
 - It needs 15,040 bytes of buffers and 25,984 of tables in DTCM. Core #1 has a range of
@@ -1592,7 +1592,7 @@ Linux decides about a line, fills a slot of 768 bytes and raises a counter. Core
 
 - **[C, host]** Slots from the real decoder, on made-up NTSC video: two stretches of 24 slots, one with radio pauses and copied
   rows, give the same frame as `cvbs_job_draw()` in every row. Nothing is written outside the buffer, the frame and the words.
-- **[C, host]** The decoder made no job that `xc_draw_pack()` refused, over 1,308 jobs. It refuses PAL, other sample rates, and
+- **[C, host]** The decoder made no job that `xc_draw_pack()` refused, over 1,308 jobs. It refuses PAL *(not since [pal.md](pal.md))*, other sample rates, and
   rows outside the frames.
 - **[C, host]** `make test`, before and after, and `make xc-native-join-test` pass. TRACE32 decodes every instruction of the hook
   and of the loop, and all calls and branches go where they should.
@@ -1624,7 +1624,7 @@ Linux decides about a line, fills a slot of 768 bytes and raises a counter. Core
 
 - A line without colour goes the same way with nothing taken out. Its luma gets a little peaking that it does not have now.
 - A line too weak for a job is drawn by the decoder in its own frame. The viewer must copy such rows to the shared frame.
-- PAL needs constants of its own.
+- PAL needs constants of its own. *(No: [pal.md](pal.md) shows as much of the line as NTSC, so they are the same.)*
 
 ### Before it can run
 
@@ -2290,7 +2290,7 @@ by the decoder and copied.
   the push per field and its late answers, and each field only fills every other row, so frames in turn would need
   every line twice. [?] Tearing: a line may change while the display reads it.
 - **Back to drawing on Linux**, until the viewer is started again: no progress in two looks 50 ms apart,
-  the loop ended, a line that the DSP code is not made for, PAL, or a push that fails. If the loop is
+  the loop ended, a line that the DSP code is not made for, or a push that fails (PAL too, until [pal.md](pal.md)). If the loop is
   not ready within 0.5 s, the viewer disarms it.
 - **Flow control:** with more than 32 slots waiting the viewer leaves the records where they are, and it reads at
   most 2 ms at once. So the 64 slots never fill up.

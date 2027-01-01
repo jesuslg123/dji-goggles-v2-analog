@@ -15,13 +15,14 @@ build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_sync_runs probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
+test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_pal_colour build/test_sync_runs probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
 	./build/test_push_stats
 	./build/test_icc_wait
 	./build/test_frame_cycle
 	./build/test_analog_rx
 	./build/test_fast_render
 	./build/test_line_jobs
+	./build/test_pal_colour
 	./build/test_sync_runs
 
 build/test_fast_render: test/test_fast_render.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h include/cvbs_line_job.h
@@ -44,6 +45,10 @@ xc-draw-test: test/test_xc_draw.c src/cvbs_decoder.c include/xc_draw.h include/c
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=address,undefined -o build/test_xc_draw test/test_xc_draw.c src/cvbs_decoder.c -lm
 	./build/test_xc_draw
+
+build/test_pal_colour: test/test_pal_colour.c test/test_fast_render.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h kmod/analog_neon.c kmod/analog_neon.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Ikmod $(CFLAGS) -Wno-conversion -DIQ_RING_DECIM=1U -DFM_DECIM=4U -o $@ test/test_pal_colour.c kmod/analog_neon.c -lm
 
 # The viewer's loop with both XC4500 made up, in real time: an ARM host, not too busy.
 .PHONY: draw-view-test

@@ -200,7 +200,7 @@ static void test_picture(int ntsc, int skip, double least)
     gen_set_rows(ntsc ? 480 : 576);
     for (y = 20; y < d.height - 20; y++)
         for (x = 40; x < 680; x++) {
-            double e = d.frame[y * 720 + x] - 255.0 * gen_picture(x / 720.0, y / (double)d.height);
+            double e = d.frame[y * 720 + x] - 255.0 * gen_shown(x / 720.0, y / (double)d.height, d.height);
             sq += e * e;
             cnt++;
         }

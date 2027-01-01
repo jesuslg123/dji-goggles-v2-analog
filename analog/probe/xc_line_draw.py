@@ -2,7 +2,7 @@
 """One picture line for the XC4500: the drawing code for core #1.
 
 Gives the same bytes as cvbs_job_draw() in src/cvbs_line_draw.c, for lines
-with colour, NTSC at 7.68 Msps. Offline only: nothing here has run on the
+with colour at 7.68 Msps, NTSC or PAL: both show 52.66 us. Offline only: nothing here has run on the
 goggles. See xc_line_code.py for the instructions it uses.
 
 Six routines, called one after the other, because each has eight pointers:
@@ -29,7 +29,7 @@ from xc_line_code import Code, Part, Ready, Table, build, eights, finish, halfwo
 from xc_native_image import hw_image
 
 SPLIT = 368                 # first luma pixel of unit 1, a multiple of 16
-STEP, COUNT = 36812, 406    # samples per pixel, Q16, and per line: NTSC at 7.68 Msps
+STEP, COUNT = 36812, 406    # samples per pixel, Q16, and per line: 52.66 us at 7.68 Msps
 IMAGE = 7                   # distance of the notch in `tint`
 ORIGIN = SPLIT*STEP >> 16   # sample of the line where unit 1 counts from
 BEFORE = 24                 # samples that each unit gets in front of its first one

@@ -13,6 +13,7 @@
 static cvbs_decoder_t fast, slow;
 static int fails;
 static int interlaced;
+static double fine_size = 0.08, fine_hz = 1.7e6, fine_more = 1 / 300.0; /* the pattern on the luma, and how it rises down the picture */
 
 /* Bars with a fine pattern on the luma, full colour, noise, and clipping when size is large. */
 static int16_t signal_at(double t, int ntsc, double size)
@@ -42,7 +43,7 @@ static int16_t signal_at(double t, int ntsc, double size)
     } else if (us >= 10.5 && us < 62 && k >= 20) {
         const double *c = bars[(int)((us - 10.5) / 51.5 * 8) & 7];
         double y = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-        v = white * (0.85 * y + 0.05 + 0.08 * sin(2 * M_PI * 1.7e6 * t * (1 + k / 300.0)) +
+        v = white * (0.85 * y + 0.05 + fine_size * sin(2 * M_PI * fine_hz * t * (1 + k * fine_more)) +
                      0.45 * (c[2] - y) * sin(w) + 0.7 * (c[0] - y) * (ntsc ? 1 : alt) * cos(w));
     }
     v = size * (v + (double)(rand() % 801 - 400)) + 500;
@@ -99,8 +100,8 @@ int main(void)
                        fast.fast_ok);
                 compare("luma", fast.frame, slow.frame, (long)CVBS_OUT_WIDTH * fast.height, 1.5);
                 compare("colour", fast.frame_uv, slow.frame_uv, (long)CVBS_OUT_WIDTH * fast.height / 2, 1.5);
-                /* PAL at 7.68 Msps has no colour: its subcarrier does not fit. */
-                if (slow.color_locked != (ntsc || r) || fast.color_lines != slow.color_lines ||
+                /* PAL at 7.68 Msps too: its subcarrier is seen folded. */
+                if (slow.color_locked != 1 || fast.color_lines != slow.color_lines ||
                     (slow.color_lines < 500 && slow.color_locked) || fast.fast_ok != (rates[r] < 15000000)) {
                     printf(" FAIL: colour lines %u and %u", fast.color_lines, slow.color_lines);
                     fails++;

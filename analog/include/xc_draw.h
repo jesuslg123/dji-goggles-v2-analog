@@ -6,7 +6,8 @@
  * the slot into its own memory, draws, and copies the finished rows to a frame that the display reads.
  * A slot is laid out as the front of the DSP's buffer, so one copy puts everything in place.
  *
- * The DSP code is made for one kind of line: NTSC at 7.68 Msps. xc_draw_pack() refuses all others.
+ * The DSP code is made for one kind of line: 52.66 us of picture at 7.68 Msps. NTSC and PAL both are, and they
+ * differ only in the numbers of the slot. xc_draw_pack() refuses all others.
  */
 #ifndef XC_DRAW_H
 #define XC_DRAW_H

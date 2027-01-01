@@ -47,7 +47,7 @@ int test_wait_block(uint32_t *off, uint32_t *len)
         }
         for (y = 0; y < rows; y++)
             for (x = 0; x < FM_WIDTH; x++) {
-                double ref = 255.0 * gen_picture((double)x / FM_WIDTH, (double)y / rows), e = got[y * FM_WIDTH + x] - ref;
+                double ref = 255.0 * gen_shown((double)x / FM_WIDTH, (double)y / rows, (int)rows), e = got[y * FM_WIDTH + x] - ref;
                 se += e * e;
                 n++;
             }
