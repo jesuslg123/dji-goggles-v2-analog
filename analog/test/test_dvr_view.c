@@ -439,7 +439,10 @@ int main(void)
         memcpy(camera + (size_t)n * PART, video[1] + (size_t)(n % 20) * PART, PART);
     records = PARTS * 12000u;
     open_view("PAL", "", &made_up);
-    usleep(1500000);
+    /* PAL is known after one or two looks of a second each, and the text then stays for text_ms. */
+    for (n = 0; n < 250 && (rows_hit[20] < 5 || g_draw.text); n++)
+        usleep(10000);
+    printf("%s: the first rows are picture after %d ms\n", scene, 700 + 10 * n);
     if (rows_hit[20] < 5 || g_draw.text)
         FAIL("the first rows are not picture");
     press(0xC9, 100);
