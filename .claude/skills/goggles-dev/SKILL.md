@@ -92,6 +92,9 @@ Reference with `auto`, NTSC, 2026-12-28: CPU busy 45 to 49 %, viewer thread 27 %
 `analog/probe/draw_delay.c` measures the time from the DSP taking the signal to the line drawn, live. It is built by hand; its command line is
 that of `analog_dsp` in `view/build.sh`.
 
+`python3 -B .claude/skills/goggles-dev/mode_load.py menu|avin|viewer` compares the CPU of DJI's menu, DJI's AV IN and our viewer, to find what still
+runs behind the picture: [docs/mode-load.md](../../../docs/mode-load.md).
+
 Traps met here:
 
 - **Stale viewer.** A run once measured the old code because nobody had rebooted. Check `viewer:` in the health output first.
