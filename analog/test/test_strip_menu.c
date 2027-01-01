@@ -17,7 +17,7 @@ static int click(menu_t *m, int button, int64_t ms)
 
 static void buttons(void)
 {
-    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0};
+    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0, 0};
     /* Closed: channel and size stay with the viewer. */
     CHECK(click(&m, MENU_UP, 0) == MENU_NOTHING && click(&m, MENU_LEFT, 0) == MENU_NOTHING && m.state == MENU_CLOSED);
     CHECK(click(&m, MENU_OK, 0) == MENU_DONE && m.state == MENU_OPEN && m.item == MENU_CHANNEL);
@@ -53,12 +53,33 @@ static void buttons(void)
     CHECK(m.state == MENU_CLOSED);
 }
 
+/* "AUTO REC" is there only with a recorder. */
+static void auto_rec(void)
+{
+    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0, 0};
+    int k;
+    click(&m, MENU_OK, 0);
+    for (k = 0; k < 7; k++) {
+        click(&m, MENU_RIGHT, 0);
+        CHECK(m.item != MENU_AUTO);
+    }
+    m = (menu_t){MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 1, 0};
+    CHECK(click(&m, MENU_OK, 0) == MENU_DONE && click(&m, MENU_RIGHT, 0) == MENU_DONE && m.item == MENU_SIZE);
+    CHECK(click(&m, MENU_RIGHT, 0) == MENU_DONE && m.item == MENU_AUTO && !m.auto_on);
+    CHECK(click(&m, MENU_UP, 0) == MENU_RECORD && m.auto_on && m.band == 4 && m.channel == 0);
+    CHECK(menu_unpack(menu_pack(&m)).auto_on && menu_unpack(menu_pack(&m)).recorder && menu_unpack(menu_pack(&m)).band == 4);
+    CHECK(click(&m, MENU_UP, 0) == MENU_RECORD && !m.auto_on && click(&m, MENU_DOWN, 0) == MENU_RECORD && m.auto_on);
+    CHECK(click(&m, MENU_RIGHT, 0) == MENU_DONE && m.item == MENU_BAND && click(&m, MENU_LEFT, 0) == MENU_DONE && m.item == MENU_AUTO);
+    CHECK(click(&m, MENU_OK, 0) == MENU_DONE && m.state == MENU_CLOSED && m.auto_on);
+    CHECK(click(&m, MENU_UP, 0) == MENU_NOTHING && m.auto_on);
+}
+
 static void show(const menu_t *m, const char *channel, int pal, int signal, int percent, int rec_on, const char *rec, FILE *out)
 {
     /* Guards around the picture, to see a write outside it. */
     static uint8_t luma[(H + 2) * W], uv[(H + 2) * W];
     strip_image_t im = {luma + W, uv + W, W, H};
-    strip_view_t v = {{0}, pal, signal, percent, menu_pack(m), rec_on, {0}};
+    strip_view_t v = {{0}, pal, signal, percent, menu_pack(m), rec_on, {0}, m->recorder && !rec_on && !rec[0]};
     int x, y, lit = 0, outside = 0, red = 0;
     snprintf(v.channel, sizeof(v.channel), "%s", channel);
     snprintf(v.rec, sizeof(v.rec), "%s", rec);
@@ -87,8 +108,8 @@ static void places(void)
     int state, i, gone = 0, lit = 0;
     for (state = MENU_CLOSED; state <= MENU_OPEN; state++) {
         strip_image_t im = {luma[state], uv[state], W, H};
-        strip_view_t v = {"R1 5658MHZ", 0, 5, 100, 0, 1, "REC 2:14"};
-        menu_t m = {state, MENU_BAND, 4, 0, 0, 0};
+        strip_view_t v = {"R1 5658MHZ", 0, 5, 100, 0, 1, "REC 2:14", 0};
+        menu_t m = {state, MENU_BAND, 4, 0, 0, 0, 0, 0};
         v.menu = menu_pack(&m);
         strip_draw(&im, &v, LEFT);
     }
@@ -102,9 +123,10 @@ static void places(void)
 int main(int argc, char **argv)
 {
     FILE *out = argc > 1 ? fopen(argv[1], "wb") : NULL;
-    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0};
+    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0, 0};
     int item, band;
     buttons();
+    auto_rec();
     places();
     for (item = MENU_CLOSED; item <= MENU_ASK; item++) {
         m.state = item;
@@ -122,6 +144,16 @@ int main(int argc, char **argv)
         }
     m.state = MENU_CLOSED;
     show(&m, "VRX", 1, 0, 50, 0, "", NULL);
+    m = (menu_t){MENU_CLOSED, MENU_AUTO, 4, 0, 0, 0, 1, 1};
+    for (item = MENU_CLOSED; item <= MENU_ASK; item++) {
+        static const char *const words[] = {"SAVED", "NO ENCODER", "ENCODER ERROR"}; /* the longest */
+        m.state = item;
+        show(&m, "R1 5658MHZ", 0, 5, 100, 0, "", out);
+        show(&m, "R1 5658MHZ", 0, 5, 100, 1, "REC 2:14", out);
+        show(&m, "R1 5658MHZ", 0, 5, 100, 1, "REC 120:05", out);
+        for (band = 0; band < 3; band++)
+            show(&m, "R1 5658MHZ", 0, 5, 100, 0, words[band], out);
+    }
     if (out)
         fclose(out);
     puts(failed ? "strip menu FAILED" : "strip menu passed");

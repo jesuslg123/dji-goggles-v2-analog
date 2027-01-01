@@ -29,10 +29,15 @@ Everything has one place: opening the menu only puts boxes around band, channel 
 
 - Without a button for 10 s the menu closes, and the question counts as "go on".
 - The video never stops for it, and a new channel is tuned at once.
-- No entry for recording or leaving: the goggles' record button and Back do that.
+- No entry for starting a recording or leaving: the goggles' record button and Back do that.
 - **Recording:** a red dot and the time, in flight, with the menu open and in the question. The recorder's other words take that place without a dot:
   `SAVED` in green, warnings such as `NO SD CARD` in amber. This branch only draws them. The recorder (branch `dvr`) has to set `rec_on` and `rec_text` of
   `disp_ctx_t`, from its `g_dvr.counting` and `g_dvr.text`. Without the strip its own text above the small picture stays.
+- **AUTO REC**, whether a recording starts by itself when video comes, is a fourth box where the recorder's state stands. Chosen by the person on
+  2027-01-01 among five drawings. It is there only with a recorder (`recorder` of `menu_t`), so not in this branch alone. Up or down changes ON and OFF.
+  While it is ON, a small `AUTO REC` stands above the state in flight too, and the state is `READY` (it will start when video comes) or `STOPPED` (it will
+  not, until the video has been away or the button is pressed) when the recorder has nothing else to say. With the menu open the time stands beside ON or
+  OFF, and a message takes the place of the name.
 - **Which code is Back?** [C, device tree] `0xC8` is `cancel_key` and `0xC9` is `func_key`, but [C, simulator] DJI's menus take `0xC9` as Back and
   ignore `0xC8`. Both have arrived on the goggles [C, log]. So both are Back here for now, and the record button asks to leave too. Press each
   once and read `key 0x..` in the log to settle it.

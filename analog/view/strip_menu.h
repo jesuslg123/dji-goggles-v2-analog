@@ -14,9 +14,9 @@
 #include "mini_osd.h"
 
 enum { MENU_CLOSED, MENU_OPEN, MENU_ASK };          /* state */
-enum { MENU_BAND, MENU_CHANNEL, MENU_SIZE, MENU_ITEMS }; /* item */
+enum { MENU_BAND, MENU_CHANNEL, MENU_SIZE, MENU_AUTO, MENU_ITEMS }; /* item. The last one only with a recorder */
 enum { MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT, MENU_OK, MENU_BACK }; /* button */
-enum { MENU_NOTHING, MENU_TUNE, MENU_SMALLER, MENU_BIGGER, MENU_LEAVE, MENU_DONE }; /* what is to be done */
+enum { MENU_NOTHING, MENU_TUNE, MENU_SMALLER, MENU_BIGGER, MENU_RECORD, MENU_LEAVE, MENU_DONE }; /* what is to be done */
 #define MENU_MS 10000 /* without a button it closes, and the question means "stay" */
 
 typedef struct {
@@ -24,6 +24,8 @@ typedef struct {
     int band, channel; /* places in FPV_BANDS */
     int ok_down;       /* OK was pressed on the question. Leaving waits for the release: DJI's menu must not get it */
     int64_t last_ms;
+    int recorder;      /* there is one: the menu has "AUTO REC", */
+    int auto_on;       /* and so it is set. MENU_RECORD: it has changed */
 } menu_t;
 
 /* A button goes down or up, while the strip is on the panel. MENU_NOTHING: the button is not for the menu. */
@@ -55,11 +57,16 @@ static inline int menu_button(menu_t *m, int button, int down, int64_t ms)
     if (m->state == MENU_CLOSED)
         return MENU_NOTHING;
     if (button == MENU_LEFT || button == MENU_RIGHT) {
-        m->item = (m->item + (button == MENU_RIGHT ? 1 : MENU_ITEMS - 1)) % MENU_ITEMS;
+        int items = m->recorder ? MENU_ITEMS : MENU_AUTO;
+        m->item = (m->item + (button == MENU_RIGHT ? 1 : items - 1)) % items;
         return MENU_DONE;
     }
     if (m->item == MENU_SIZE)
         return button == MENU_UP ? MENU_BIGGER : MENU_SMALLER;
+    if (m->item == MENU_AUTO) {
+        m->auto_on = !m->auto_on;
+        return MENU_RECORD;
+    }
     /* Down is the next one, as without the menu. */
     if (m->item == MENU_BAND)
         m->band = (m->band + (int)FPV_NUM_BANDS + step) % (int)FPV_NUM_BANDS;
@@ -76,12 +83,13 @@ static inline void menu_time(menu_t *m, int64_t ms)
 
 static inline uint32_t menu_pack(const menu_t *m)
 {
-    return (uint32_t)(m->state | m->item << 4 | m->band << 8 | m->channel << 12);
+    return (uint32_t)(m->state | m->item << 4 | m->band << 8 | m->channel << 12 | (m->recorder != 0) << 16 | (m->auto_on != 0) << 17);
 }
 
 static inline menu_t menu_unpack(uint32_t w)
 {
-    menu_t m = {(int)(w & 15u), (int)(w >> 4 & 15u), (int)(w >> 8 & 15u), (int)(w >> 12 & 15u), 0, 0};
+    menu_t m = {(int)(w & 15u), (int)(w >> 4 & 15u), (int)(w >> 8 & 15u), (int)(w >> 12 & 15u), 0, 0,
+                (int)(w >> 16 & 1u), (int)(w >> 17 & 1u)};
     return m;
 }
 
@@ -142,12 +150,13 @@ typedef struct {
     uint32_t menu;    /* menu_pack() */
     int rec_on;       /* recording: a red dot, and the time out of rec */
     char rec[24];     /* what the recorder says: "REC 2:14", "SAVED". Empty: no recorder, or nothing to say */
+    int rec_ready;    /* it will start by itself when video comes */
 } strip_view_t;
 
 /* Every piece has one place, the same in flight, with the menu open and beside the question: only the boxes and their
- * names come and go. All text stands on one line. */
-enum { STRIP_TEXT = 36, STRIP_BARS = 650, STRIP_KIND = 722, STRIP_REC = 816 }; /* a row; dots from `left` */
-static const int16_t STRIP_ITEM[MENU_ITEMS][2] = {{0, 196}, {204, 236}, {448, 148}}; /* place and width */
+ * names come and go. Only the recorder's time makes room for ON or OFF. All text stands on one line. */
+enum { STRIP_TEXT = 36, STRIP_NAME = 13, STRIP_BARS = 650, STRIP_KIND = 722, STRIP_REC = 828 }; /* a row; dots from `left` */
+static const int16_t STRIP_ITEM[MENU_ITEMS][2] = {{0, 196}, {204, 236}, {448, 148}, {816, 272}}; /* place and width */
 
 /* A box around text of `letters`, and the text after it. Returns where the next thing may start. */
 static inline int strip_key(const strip_image_t *im, int x, const char *key, strip_colour_t c, const char *text)
@@ -158,6 +167,11 @@ static inline int strip_key(const strip_image_t *im, int x, const char *key, str
     return strip_text(im, x + w + 8, STRIP_TEXT, 3, STRIP_WHITE, text) + 14;
 }
 
+static inline strip_colour_t strip_rec_colour(const strip_view_t *v)
+{
+    return v->rec_on ? STRIP_WHITE : strcmp(v->rec, "SAVED") ? STRIP_AMBER : STRIP_GREEN;
+}
+
 /* What the recorder says: a red dot and the time, or a message. */
 static inline void strip_rec(const strip_image_t *im, const strip_view_t *v, int x)
 {
@@ -165,22 +179,28 @@ static inline void strip_rec(const strip_image_t *im, const strip_view_t *v, int
     const char *text = v->rec_on && strncmp(v->rec, "REC ", 4) == 0 ? v->rec + 4 : v->rec;
     for (int k = 0; k < 18 && v->rec_on; k++) /* round, 18 dots */
         strip_box(im, x + in[k < 9 ? k : 17 - k], STRIP_TEXT + 2 + k, 18 - 2 * in[k < 9 ? k : 17 - k], 1, STRIP_RED);
-    strip_text(im, x + (v->rec_on ? 28 : 0), STRIP_TEXT, 3,
-               v->rec_on ? STRIP_WHITE : strcmp(text, "SAVED") ? STRIP_AMBER : STRIP_GREEN, text);
+    strip_text(im, x + (v->rec_on ? 28 : 0), STRIP_TEXT, 3, strip_rec_colour(v), text);
 }
 
 /* The whole strip, from the left edge of the picture at 100 % on. */
 static inline void strip_draw(const strip_image_t *im, const strip_view_t *v, int left)
 {
-    static const char *const names[MENU_ITEMS] = {"BAND", "CHANNEL", "SIZE"};
+    static const char *const names[MENU_ITEMS] = {"BAND", "CHANNEL", "SIZE", "AUTO REC"};
     menu_t m = menu_unpack(v->menu);
-    char text[MENU_ITEMS][24] = {"", "", ""};
-    int k, x;
+    char text[MENU_ITEMS][24] = {"", "", "", ""};
+    int k, x, set = m.state == MENU_OPEN && m.recorder; /* the box for AUTO REC is there */
     memset(im->luma, 0, (size_t)im->stride * (size_t)im->rows);
     memset(im->uv, 128, (size_t)im->stride * (size_t)im->rows / 2u);
     strip_bars(im, left + STRIP_BARS, STRIP_TEXT + 21, v->signal);
     strip_text(im, left + STRIP_KIND, STRIP_TEXT, 3, STRIP_GREY, v->pal ? "PAL" : "NTSC");
-    strip_rec(im, v, left + STRIP_REC);
+    if (!set) {
+        if (m.recorder && m.auto_on) {
+            strip_text(im, left + STRIP_REC, STRIP_NAME, 2, STRIP_GREY, names[MENU_AUTO]);
+            if (!v->rec[0])
+                strip_text(im, left + STRIP_REC, STRIP_TEXT, 3, STRIP_GREY, v->rec_ready ? "READY" : "STOPPED");
+        }
+        strip_rec(im, v, left + STRIP_REC);
+    }
     if (m.state == MENU_ASK) {
         x = strip_text(im, left, STRIP_TEXT, 3, STRIP_WHITE, "EXIT ANALOG?") + 10;
         x = strip_key(im, x, "OK", STRIP_AMBER, "EXIT");
@@ -188,6 +208,7 @@ static inline void strip_draw(const strip_image_t *im, const strip_view_t *v, in
         return;
     }
     snprintf(text[MENU_SIZE], sizeof(text[0]), "%d%%", v->percent);
+    snprintf(text[MENU_AUTO], sizeof(text[0]), "%s", m.auto_on ? "ON" : "OFF");
     if (m.state == MENU_OPEN) { /* the buttons are ahead of the radio */
         const fpv_band_t *band = &FPV_BANDS[(size_t)m.band % FPV_NUM_BANDS];
         snprintf(text[MENU_BAND], sizeof(text[0]), "%s", band->name);
@@ -198,12 +219,15 @@ static inline void strip_draw(const strip_image_t *im, const strip_view_t *v, in
             if (v->channel[0] == FPV_BANDS[k].band && v->channel[1] >= '1' && v->channel[1] <= '8' && v->channel[2] == ' ')
                 snprintf(text[MENU_BAND], sizeof(text[0]), "%s", FPV_BANDS[k].name);
     }
-    for (k = 0; k < MENU_ITEMS; k++) {
+    for (k = 0; k < (set ? MENU_ITEMS : MENU_AUTO); k++) {
         int open = m.state == MENU_OPEN, on = open && k == m.item, w = STRIP_ITEM[k][1];
         x = left + STRIP_ITEM[k][0];
         if (open) {
             strip_frame(im, x, 4, w, 64, on ? 4 : 2, on ? STRIP_WHITE : STRIP_LINE, on ? STRIP_BACK : STRIP_BLACK);
-            strip_text(im, x + 12, 13, 2, STRIP_GREY, names[k]);
+            if (k == MENU_AUTO && !v->rec_on && v->rec[0]) /* a message is too long to stand beside ON */
+                strip_text(im, x + 12, STRIP_NAME, 2, strip_rec_colour(v), v->rec);
+            else
+                strip_text(im, x + 12, STRIP_NAME, 2, STRIP_GREY, names[k]);
         }
         if (on) {
             strip_arrow(im, x + w - 26, 16, 0, STRIP_AMBER);
@@ -211,5 +235,7 @@ static inline void strip_draw(const strip_image_t *im, const strip_view_t *v, in
         }
         strip_text(im, x + 12, STRIP_TEXT, 3, on ? STRIP_AMBER : open || k == MENU_CHANNEL ? STRIP_WHITE : STRIP_GREY, text[k]);
     }
+    if (set && v->rec_on)
+        strip_rec(im, v, left + STRIP_REC + 84);
 }
 #endif

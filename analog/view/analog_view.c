@@ -1828,7 +1828,7 @@ static int menu_key(unsigned code)
 static void *joystick_thread(void *arg)
 {
     int fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
-    menu_t menu = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0}; /* R1 */
+    menu_t menu = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0, 0}; /* R1 */
     int64_t down_ms = 0, up_ms = 0;
     int grabbed = 0;
     (void)arg;
