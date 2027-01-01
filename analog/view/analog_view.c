@@ -811,6 +811,7 @@ static void handoff_publish(field_handoff_t *ho, int h)
 #define FM_MAX_SKIP        2   /* never drop more fields in a row: the picture must keep moving */
 static int g_fm_skip_run;
 static int g_fm_behind;
+static int g_fm_hole; /* the samples are time that a jump left out */
 static uint32_t g_fm_skipped, g_fm_lost;
 
 static void fm_update_backlog(const struct timespec *t0, const struct timespec *now, uint64_t bytes)
@@ -1002,6 +1003,8 @@ static void on_fm_field(const uint8_t *luma, int w, int h, void *user)
      * 3.2 ms radio-pause coast lines <16.7 ms fresh, matching fm_offline 1:1); only shed load
      * dynamically if g_fm_behind triggers.
      */
+    if (g_fm_hole)
+        return;
     int skipped = g_fm_cvbs.skip_render;
     g_fm_skip_run = skipped ? g_fm_skip_run + 1 : 0;
     /* Hold the next decision across reads until the field is complete. */
@@ -1232,6 +1235,29 @@ static int fm_stream_loop(disp_ctx_t *dc)
 
 /* dsp: ring_map holds the records of the XC4500 loop instead of a video ring. helper: it waits for our word to start
  * them, or NULL. Returns 1 if they stopped, or never came, with a helper. */
+/*
+ * How late the picture may be, in ms, before the viewer leaves video out and goes on with the newest. Only
+ * when the second DSP draws. LATE_PATH holds another number; 0: never, show all of it and catch up.
+ * 20: catching up from less takes less time than the rows of the hole stay old (two fields).
+ */
+#define LATE_PATH "/blackbox/analog_view.late"
+#define LATE_MS 20u
+#define LATE_MS_LEAST 3u   /* the drawing's own queue holds 2 to 4 */
+#define LATE_MS_MOST 200u
+static uint32_t late_ms(void)
+{
+    unsigned ms = LATE_MS;
+    FILE *f = fopen(LATE_PATH, "r");
+    if (f) {
+        if (fscanf(f, "%u", &ms) != 1)
+            ms = LATE_MS;
+        fclose(f);
+    }
+    if (ms && ms < LATE_MS_LEAST)
+        ms = LATE_MS_LEAST;
+    return ms > LATE_MS_MOST ? LATE_MS_MOST : ms;
+}
+
 static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_t *helper)
 {
     video_ring_consumer_t cons = {0};
@@ -1244,6 +1270,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
     int attached = 0, stopped = 0;
     uint32_t pull_max = FM_MAX_READ_SAMPS;
     uint64_t samples_total = 0, samples_win = 0;
+    const uint32_t most_late = dsp ? late_ms() * XC_FEED_MS : 0;
     uint32_t pulls = 0, fields_win0 = 0;
     struct timespec t_start, t_win, t_ch, t_draw = {0}, t_got = {0};
 
@@ -1311,6 +1338,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
             *hold = xc_park_step(&park, feed.records, *feed.started, g_fm_cvbs.locked);
             if (g_draw.on)
                 g_draw.words[XC_DRAW_IDLE] = 0;
+            feed.most = g_draw.on ? most_late : 0;
             /* Never more lines at once than there are free slots. The records wait: they hold 273 ms. */
             if (!g_draw.on)
                 got = xc_feed_pull(&feed, g_fm_chunk, pull_max);
@@ -1336,7 +1364,16 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
             clock_gettime(CLOCK_MONOTONIC, &now);
             t_got = now;
             fm_update_backlog(&t_start, &now, samples_total * 2ULL);
+            g_fm_hole = dsp && feed.hole;
+            if (g_fm_hole) {
+                /* The decoder only counts the time. Else it would fill the hole with copies of older rows, up to a
+                 * field of them, and the DSP takes 40 us for each: 8 ms late again. */
+                g_fm_behind = 0;
+                g_fm_cvbs.skip_render = 1;
+            }
             cvbs_decoder_process(&g_fm_cvbs, g_fm_chunk, (int)got);
+            if (g_fm_hole)
+                g_fm_cvbs.skip_render = 0;
             /* Without the drawing this thread is ahead of the video. Then rest, or it reads a few samples at
              * a time and takes the whole core: 21000 pulls per second, measured on the goggles. */
             if (g_draw.on && got < g_fm_fs_hz / 1000000u * DRAW_REST_US)
@@ -1393,7 +1430,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                             "published=%u presented=%u dropped=%u skipped=%u lost=%u overruns=%u "
                             "relocks=%u locked=%d color=%d clines=%u losses=%u lv=%d tip=%d blank=%d "
                             "thr=%d push_errors=%u cycle=%d returned=%u pending=%u busy_drops=%u "
-                            "power=%u hold=%d holds=%u lows=%u blinds=%u\n",
+                            "power=%u hold=%d holds=%u lows=%u blinds=%u",
                         dsp ? "dsp" : "vring", std == CVBS_PAL ? "PAL" : "NTSC", g_fm_fs_hz,
                         (double)samples_win / secs / 1e6, (double)g_fm_fs_hz / 1e6,
                         (double)df / secs, vp, vn, g_ho.published, push_accepted(&dc->pushes),
@@ -1403,6 +1440,10 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                         g_fm_cvbs.tip, g_fm_cvbs.blank, g_fm_cvbs.thr, push_failed(&dc->pushes),
                         dc->track_returns, cs.returned, cs.pending, cs.busy, park.power,
                         park.hold, park.holds, park.lows, park.blinds);
+                if (dsp)
+                    fprintf(sf, " late5=%u late10=%u late15=%u late20=%u worst_ms=%u jumps=%u", feed.late[0], feed.late[1],
+                            feed.late[2], feed.late[3], feed.worst / XC_FEED_MS, feed.jumps);
+                fputc('\n', sf);
                 fclose(sf);
             }
             fields_win0 = g_fm_cvbs.fields;
@@ -1429,6 +1470,9 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
               "holds=%u lows=%u blinds=%u",
               feed.clock.missing, feed.clock.pauses, feed.clock.laps, feed.skipped, park.holds,
               park.lows, park.blinds);
+        logf_("analog_view: delays: of 5 ms %u, 10 ms %u, 15 ms %u, 20 ms %u, worst %u ms, jumps %u, limit %u ms",
+              feed.late[0], feed.late[1], feed.late[2], feed.late[3], feed.worst / XC_FEED_MS, feed.jumps,
+              most_late / XC_FEED_MS);
     }
     return stopped;
 }

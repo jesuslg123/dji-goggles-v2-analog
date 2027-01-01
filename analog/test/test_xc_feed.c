@@ -224,6 +224,116 @@ static void test_long_run(void)
     printf("long run: %u chunks, %u missing\n", i, missing);
 }
 
+/* The reader keeps up, then stops for some ms, and must go on with the newest at the right time. */
+static void test_jump_places(int ms, int limit_ms)
+{
+    static xc_feed_reader_t r;
+    static int16_t out[1920];
+    int n = run_loop(0), stop, worst = 0, runs = 0, sure = 0;
+
+    for (stop = 1500; stop + ms * 120 + 3000 < n; stop += 331, runs++) {
+        int seen = 0, error = 0, i, last = 0;
+        long at = 0;
+        uint32_t end, got;
+        if (runs % 2) { /* every other time, with a pause of the radio only half handed out */
+            int m = stop;
+            while (m < n && !g_rec[m].header.mark)
+                m++;
+            m = (m + 60) / 60 * 60 + 1;
+            if (m + ms * 120 + 3000 < n)
+                stop = m;
+        }
+        end = (uint32_t)(stop + ms * 120);
+        g_started = 1;
+        xc_feed_attach(&r, g_rec, &g_started);
+        r.next = 0;
+        r.most = (uint32_t)limit_ms * XC_FEED_MS;
+        for (uint32_t t = 1; t < end + 2500; t += 60) { /* turns of 0.5 ms */
+            g_started = t > (uint32_t)stop && t < end ? g_started : t;
+            if (t > (uint32_t)stop && t < end)
+                continue; /* the reader sleeps, the DSP goes on */
+            while ((got = xc_feed_pull(&r, out, 1920)) != 0) {
+                for (i = 0; i < (int)got / 64; i++, at++) {
+                    if (out[i * 64] == XC_FEED_GAP)
+                        continue;
+                    last = (int)at;
+                    seen++;
+                }
+                if (t + 60 > (uint32_t)stop && t <= (uint32_t)stop && r.gap)
+                    break;
+            }
+            if (r.next > 0 && !r.gap) /* the last record handed out */
+                error = abs(last + g_true[0] - g_true[r.next - 1]);
+        }
+        CHECK(r.jumps == (ms > limit_ms), "%d ms, limit %d: %u jumps", ms, limit_ms, r.jumps);
+        CHECK(r.jumps || seen == (int)r.next, "records left out without a jump");
+        CHECK(r.late[0] == (ms > 5) && r.late[3] == (ms > 20) && (ms < 5 || r.worst >= (uint32_t)ms * 120 - 120) &&
+              r.worst <= (uint32_t)ms * 120 + 120, "%d ms counted as %u %u, worst %u", ms, r.late[0], r.late[3], r.worst);
+        worst = error > worst ? error : worst;
+        sure += error <= 1;
+    }
+    printf("jump: %3d ms late, limit %2d: %d runs, %d right within a chunk, worst %d chunks\n", ms, limit_ms, runs, sure, worst);
+    CHECK(runs > 15 && worst <= 20, "%d runs, %d chunks wrong", runs, worst);
+}
+
+/* A picture without pauses (the search parked), with stops in the middle. How long until all rows are right again? */
+static void test_jump_picture(int ntsc, int ms, int limit_ms, double most)
+{
+    static cvbs_decoder_t d;
+    static xc_feed_reader_t r;
+    static int16_t out[1920];
+    static uint8_t want[720 * 576];
+    const uint32_t size = 720u * (ntsc ? 480u : 576u);
+    uint32_t t, got, stop, end, i, lost = 0, runs = 0;
+    double worst = 0, sum = 0;
+
+    for (i = 0; i < XC_FEED_RECORDS; i++) {
+        memcpy(g_rec[i].video, g_video + (size_t)i * 64, 64);
+        g_rec[i].header = (xc_feed_header_t){XC_FEED_RING_PHYS + i % 360 * 1024, 0u - (uint32_t)((uint64_t)i * 325u / 12u), 0, i};
+    }
+    for (stop = 11000; stop < 14000; stop += 370, runs++) { /* over more than a field */
+        double back = 0;
+        uint32_t before = 0;
+        end = stop + (uint32_t)ms * 120;
+        cvbs_decoder_init(&d, XC_FEED_FS_HZ, ntsc ? CVBS_NTSC : CVBS_PAL, on_field, NULL);
+        cvbs_decoder_set_low_latency(&d, 1, NULL);
+        g_started = 1;
+        xc_feed_attach(&r, g_rec, &g_started);
+        r.next = 0;
+        r.most = (uint32_t)limit_ms * XC_FEED_MS;
+        for (t = 1; t < XC_FEED_RECORDS - 200u && t < end + 12000; t += 60) {
+            double sq = 0;
+            if (t > stop && t < end)
+                continue;
+            if (t <= stop) {
+                memcpy(want, d.frame, size); /* the picture does not move */
+                before = d.lock_losses;
+            } else if (t - 60 < end) {
+                memset(d.frame, 0, size); /* so that a row left as it was cannot pass for a new one */
+            }
+            g_started = t;
+            while ((got = xc_feed_pull(&r, out, 1920)) != 0)
+                cvbs_decoder_process(&d, out, (int)got);
+            if (t < end || back > 0)
+                continue;
+            for (i = 720 * 20; i < size - 720 * 20; i += 7) {
+                double e = (double)d.frame[i] - want[i];
+                sq += e * e;
+            }
+            if (sqrt(sq / ((size - 720 * 40) / 7)) < 10)
+                back = (t - end) / 120.0 + 0.5;
+        }
+        lost += d.lock_losses - before;
+        CHECK(back > 0, "stop at %u: the picture does not come back", stop);
+        CHECK(r.jumps == (ms > limit_ms), "%u jumps", r.jumps);
+        worst = back > worst ? back : worst;
+        sum += back;
+    }
+    printf("jump picture: %s %3d ms late, limit %2d: %u runs, locks lost %u, all rows new after %.0f ms, worst %.0f\n",
+           ntsc ? "NTSC" : "PAL ", ms, limit_ms, runs, lost, sum / runs, worst);
+    CHECK(worst < most, "too long");
+}
+
 int main(void)
 {
     g_rec = calloc(XC_FEED_RECORDS, sizeof(*g_rec));
@@ -236,8 +346,21 @@ int main(void)
     test_places(1);
     test_reader();
     test_long_run();
+    test_jump_places(4, 20);
+    test_jump_places(15, 20);
+    test_jump_places(15, 5);
+    test_jump_places(30, 20);
+    test_jump_places(100, 20);
     test_picture(1, 0, 0.85);
+    test_jump_picture(1, 8, 5, 80);
+    test_jump_picture(1, 30, 20, 80);
+    test_jump_picture(1, 50, 20, 80);
+    test_jump_picture(1, 100, 20, 99);
     test_picture(0, 480, 0.85);
+    test_jump_picture(0, 8, 5, 80);
+    test_jump_picture(0, 30, 20, 80);
+    test_jump_picture(0, 50, 20, 80);
+    test_jump_picture(0, 100, 20, 99);
     test_picture(0, 0, 0.4); /* the worst place: a gap hides every other vertical sync */
     puts(g_fail ? "xc_feed: FAILED" : "xc_feed: ok");
     return g_fail != 0;

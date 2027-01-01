@@ -86,6 +86,7 @@ Reference with `auto`, NTSC, 2026-12-28: CPU busy 45 to 49 %, viewer thread 27 %
 | `draw=dsp`, `src=dsp` | the DSPs work; anything else is Linux |
 | `bad`, `left_out` | lines refused or not drawn: must be 0 |
 | `skipped`, `lost`, `overruns` | Linux came late. A few at the start or at a channel change are normal; growth is not |
+| `late5` to `late20`, `worst_ms`, `jumps` | how often the video waited that many ms, the longest, and how often the viewer went on with the newest ([delay.md](../../../docs/delay.md)) |
 | `relocks` | small shifts of the line position, mostly reception |
 | `losses`, `locked=0` | signal lost: ask whether the drone or camera was off before looking for a bug |
 
