@@ -1230,6 +1230,13 @@ static int fm_stream_loop(disp_ctx_t *dc)
 #define RECORDS_FIRST_MS 3000
 #define RECORDS_MS 1000
 
+#define LEAVE_CHECK_MS 20
+
+static long ms_since(const struct timespec *from, const struct timespec *now)
+{
+    return (now->tv_sec - from->tv_sec) * 1000 + (now->tv_nsec - from->tv_nsec) / 1000000;
+}
+
 /* dsp: ring_map holds the records of the XC4500 loop instead of a video ring. helper: it waits for our word to start
  * them, or NULL. Returns 1 if they stopped, or never came, with a helper. */
 static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_t *helper)
@@ -1245,7 +1252,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
     uint32_t pull_max = FM_MAX_READ_SAMPS;
     uint64_t samples_total = 0, samples_win = 0;
     uint32_t pulls = 0, fields_win0 = 0;
-    struct timespec t_start, t_win, t_ch, t_draw = {0}, t_got = {0};
+    struct timespec t_start, t_win, t_ch, t_draw = {0}, t_got = {0}, t_leave = {0}, now = {0};
 
     memset(&g_ho, 0, sizeof(g_ho));
     pthread_mutex_init(&g_ho.mtx, NULL);
@@ -1266,9 +1273,16 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
     t_win = t_start;
     t_ch = t_start;
 
-    while (g_analog_active && access(STOP_PATH, F_OK) != 0) {
-        struct timespec now;
+    /* 1750 turns per second: one look at the clock each, and at the file only now and then. */
+    while (g_analog_active) {
         uint32_t got;
+
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (!attached || ms_since(&t_leave, &now) >= LEAVE_CHECK_MS) {
+            t_leave = now;
+            if (access(STOP_PATH, F_OK) == 0)
+                break;
+        }
 
         if (!attached) {
             if (dsp || (vring_consumer_attach(&cons, ring_map) == 0 &&
@@ -1294,7 +1308,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 samples_total = samples_win = 0;
                 fields_win0 = 0;
                 attached = 1;
-                t_got = t_start;
+                now = t_got = t_start; /* the start may have taken a while */
                 if (helper)
                     dsp_helper_go(helper);
                 logf_("analog_view: attached to %s (fs=%u Hz, %u-sample NEON pulls, 2-thread NV12 color)",
@@ -1323,8 +1337,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
         }
         if (got == 0) {
             usleep(300);
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            if (helper && (now.tv_sec - t_got.tv_sec) * 1000 + (now.tv_nsec - t_got.tv_nsec) / 1000000 >
+            if (helper && ms_since(&t_got, &now) >
                               (samples_total ? RECORDS_MS : RECORDS_FIRST_MS)) {
                 stopped = 1;
                 break;
@@ -1333,7 +1346,6 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
             samples_total += (uint64_t)got;
             samples_win += (uint64_t)got;
             pulls++;
-            clock_gettime(CLOCK_MONOTONIC, &now);
             t_got = now;
             fm_update_backlog(&t_start, &now, samples_total * 2ULL);
             cvbs_decoder_process(&g_fm_cvbs, g_fm_chunk, (int)got);
@@ -1343,8 +1355,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 usleep(DRAW_REST_US);
         }
 
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        if ((now.tv_sec - t_ch.tv_sec) * 1000 + (now.tv_nsec - t_ch.tv_nsec) / 1000000 >= 200) {
+        if (ms_since(&t_ch, &now) >= 200) {
             t_ch = now;
             if (poll_channel_file(dc)) {
                 fm_decoder_start(std);
@@ -1352,7 +1363,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 publish_black(&g_ho);
             }
         }
-        if (g_draw.on && (now.tv_sec - t_draw.tv_sec) * 1000 + (now.tv_nsec - t_draw.tv_nsec) / 1000000 >= DRAW_CHECK_MS) {
+        if (g_draw.on && ms_since(&t_draw, &now) >= DRAW_CHECK_MS) {
             t_draw = now;
             if (!xc_draw_alive(&g_draw.w))
                 draw_stop("no progress");
