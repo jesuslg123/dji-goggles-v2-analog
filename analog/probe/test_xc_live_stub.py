@@ -14,6 +14,7 @@ AT, KERNEL = 0x11EDD000, 0x11E60000
 RING, RING_END = live.IQ_RING
 CHUNK_US = 1000 / 120
 SLOTS, SLOT = 3, 120
+MARK = 0x5EC02D00             # samples of the second ring, in this simulation
 # Assumed times. Loads outside DTCM wait for the bus.
 PACKET, EXTERNAL, KERNEL_US = 0.00232, 0.2, 5.7
 
@@ -65,8 +66,11 @@ class Core:
         self.message_at, self.r, self.a = 1e12, [0]*8, [0]*16
         self.first_word = {}
         self.hold = lambda now: 1       # what Linux writes in HOLD
+        self.pick = lambda now: 0       # and in PICK
+        self.looks = 0                  # words read from the second ring
         self.now, self.masked, self.modes = 0.0, False, 0
         self.stop_at, self.records, self.kernels = stop_at, [], 0
+        self.ring, self.rings = 1, []   # demodulated: now, and for each record
         self.source, self.head, self.clear_until = *live.RECORDS["q14"], 0
         self.load_share, self.rng = load, Random(seed)
         self.burst_at = self.next_burst(0)
@@ -106,16 +110,27 @@ class Core:
             self.radio.run_to(self.now)
             assert (address - RING) % 1024 == 0
             return self.radio.words.get((address - RING)//1024, 0)
+        if RING + live.SECOND <= address < RING_END + live.SECOND:
+            self.now += EXTERNAL
+            self.looks += 1
+            self.radio.run_to(self.now)
+            assert (address - RING - live.SECOND) % 1024 == 0
+            return self.radio.words.get((address - RING - live.SECOND)//1024, 0) ^ MARK
+        if address == live.PICK:
+            self.now += EXTERNAL
+            return self.pick(self.now)
         if address == live.TIMER:
             self.now += EXTERNAL
             return int(self.now * 100) & 0xFFFFFFFF
         if address == STOP:
             self.now += EXTERNAL
             return int(self.stop_at is not None and self.now >= self.stop_at)
+        if address == self.head:
+            return self.header[0]
         if live.IQ <= address < live.IQ + live.CHUNK:
             assert self.dma is None or address == live.IQ
             self.first_word[self.iq[0]] = self.iq[1]
-            return self.sample(self.iq[0], address - live.IQ)
+            return self.sample(self.iq[0], address - live.IQ) ^ (MARK if self.ring == 2 else 0)
         if address == live.HOLD:
             self.now += EXTERNAL
             return self.hold(self.now)
@@ -125,7 +140,7 @@ class Core:
         if address == live.PARKED:
             self.now += EXTERNAL
             return self.memory[address]     # the loop must have cleared it
-        assert live.SAVED <= address < live.SAVED + 4*live.CHUNKS, hex(address)
+        assert live.SAVED <= address <= live.TAKE, hex(address)
         return self.memory.get(address, 0)
 
     def write(self, address, value):
@@ -135,7 +150,7 @@ class Core:
         if address == live.SEARCH:
             assert self.masked
             self.written.append((self.memory[address] >> 16, value, self.now))
-        assert (live.SAVED <= address < live.SAVED + 4*live.CHUNKS
+        assert (live.SAVED <= address <= live.TAKE
                 or address in (LOOPS, DONE, live.WATCH, live.PARKED, live.SEARCH)), hex(address)
         self.memory[address] = value
 
@@ -143,6 +158,8 @@ class Core:
         assert self.masked and self.dma is None, "the DMA was not ready"
         target, source, size = self.r[0], self.r[1], self.a[0]
         if target == live.IQ:
+            self.ring = 1 + (source >= RING_END)
+            source -= live.SECOND * (self.ring - 1)
             assert size == 1024 and RING <= source <= RING_END - 1024
             chunk = (source - RING)//1024
             self.radio.run_to(self.now)
@@ -157,6 +174,7 @@ class Core:
             assert (source, size) == (self.source, self.head + 32 - self.source)
             assert live.OUT <= target and target + size <= live.OUT + live.OUT_SIZE
             self.records.append((target, self.iq[0], self.torn, dict(self.header)))
+            self.rings.append(self.ring)
             self.busy += self.now + 0.38 - self.mask_from
             self.dma = self.now + 0.38
 
@@ -301,10 +319,10 @@ def unmov(raw, register):
     return VALUES[raw][0]
 
 
-def image(limit, record="q14", park=False):
+def image(limit, record="q14", park=False, second=False):
     live.mov = remember         # note every constant the generator uses
     try:
-        return live.loop(AT, KERNEL, limit, record, park)
+        return live.loop(AT, KERNEL, limit, record, park, second)
     finally:
         live.mov = stub.mov
 
@@ -323,7 +341,7 @@ class Follow(unittest.TestCase):
             self.assertEqual(header[12], k)
             self.assertEqual(header[8], int(serial in radio.first and k > 0))
             for n, offset in enumerate(live.LEVELS):    # of this chunk, not another
-                self.assertEqual(header[16 + 4*n], core.sample(serial, offset))
+                self.assertEqual(header[16 + 4*n], core.sample(serial, offset) ^ (MARK if core.rings[k] == 2 else 0))
         for (_, a, *_), (_, b, *_) in zip(records, records[1:]):
             if b != a + 1:
                 self.assertGreater(b, a)
@@ -375,16 +393,17 @@ class Follow(unittest.TestCase):
             for name, value in zip(names, old):
                 setattr(live, name, value)
 
-    def parked(self, search=4, resets=(), radio=None, park=True, watch=10, hold=None, **how):
+    def parked(self, search=4, resets=(), radio=None, park=True, watch=10, hold=None, pick=None, **how):
         radio = radio or Radio(5, period=390000, pause=0, begin=0)
         old, live.MAX_WATCH = live.MAX_WATCH, watch
         try:
-            core = Core(image(None, "video", park), radio, load=0, **how)
+            core = Core(image(None, "video", park, pick is not None), radio, load=0, **how)
         finally:
             live.MAX_WATCH = old
         core.source, core.head = live.RECORDS["video"]
         core.clear_until = 150000
         core.hold = hold or core.hold
+        core.pick = pick or core.pick
         core.search(resets)
         core.memory[live.SEARCH] = search << 16
         self.assertEqual(core.run(), live.WAIT_LOOP[0])
@@ -426,6 +445,34 @@ class Follow(unittest.TestCase):
         for other in (0, 2, 0xFFFFFFFF):        # any other value means no
             core, _ = self.parked(hold=lambda now: other)
             self.assertEqual(core.written, [])
+
+    def test_second_ring(self):
+        """Linux picks the ring. Nothing is lost, and every eighth record has a sample of the other ring."""
+        for word in lambda now: 1, lambda now: 2, lambda now: 1 + int(now/700) % 2:
+            core, skipped = self.parked(pick=word)
+            self.assertEqual(skipped, [])
+            for (_, serial, _, header), ring in list(zip(core.records, core.rings))[8:-1:8]:
+                self.assertEqual(header[28], ring)
+                self.assertEqual(header[24], core.first_word[serial + 1] ^ (MARK if ring == 1 else 0))
+            self.assertLess(core.busy/len(core.records), 7.5)
+            self.assertLess(core.longest_mask, 8.33)
+        self.assertGreater(sum(a != b for a, b in zip(core.rings, core.rings[1:])), 200)
+
+    def test_second_ring_with_pauses_and_repeats(self):
+        """The words to follow are those of the first ring, also while the second is copied."""
+        for seed in range(3):
+            radio = Radio(seed)
+            _, skipped = self.parked(radio=radio, pick=lambda now: 1 + int(now/900) % 2)
+            for serial, count in skipped[3:]:
+                self.assertIn(serial, radio.first)
+
+    def test_second_ring_is_left_alone(self):
+        """Without a valid word it is never read."""
+        for word in 0, 3, 0xFFFFFFFF:
+            core, skipped = self.parked(pick=lambda now: word)
+            self.assertEqual((core.looks, set(core.rings), skipped), (0, {1}, []))
+        old, _ = self.parked()
+        self.assertLess(core.busy/len(core.records) - old.busy/len(old.records), 0.2)
 
     def test_a_later_rest_is_not_ours(self):
         """After letting go, a rest that the stock code chose stays."""
@@ -496,7 +543,8 @@ class Timing(unittest.TestCase):
 
     def test_results_are_ready(self):
         """The core has no interlocks: walk the image and check every read."""
-        for raw in image(1000), image(None, "video"), image(None, "video", True):
+        for raw in (image(1000), image(None, "video"), image(None, "video", True),
+                    image(None, "video", True, True)):
             self.walk(raw)
 
     def walk(self, raw):
@@ -541,7 +589,8 @@ class Layout(unittest.TestCase):
     def test_uses_only_free_memory(self):
         # The canary word and the frame of the idle task stay untouched.
         self.assertGreaterEqual(live.SAVED, 0x7AE38 + 4)
-        self.assertLess(live.SAVED + 4*live.CHUNKS, 0x7B6E0 - 256)
+        self.assertEqual(live.PICKED, live.SAVED + 4*live.CHUNKS)
+        self.assertLess(live.TAKE + 4, 0x7B6E0 - 256)
         self.assertLessEqual(live.END, 0x78480)
         self.assertEqual(live.RECORDS["q14"][1], live.RECORDS["q14"][0] + 128)
         for start, header in live.RECORDS.values():
