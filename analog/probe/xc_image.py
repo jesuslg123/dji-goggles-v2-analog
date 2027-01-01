@@ -18,7 +18,7 @@ import xc_line_draw as draw
 import xc_live_stub as live
 from xc_idle_stub import hook
 from xc_native_image import hw_image
-from xc_native_short import build
+from xc_native_fast import build
 
 KERNEL, LOOP, HOOK = 0x11E60000, 0x11EF2000, 0x11EFA000     # core #0
 HOOK_2, LOOP_2 = 0x11E98000, 0x11E9C000                     # core #1
@@ -28,7 +28,7 @@ CODE, ZEROED, KEPT = 1, 2, 3    # ZEROED must be all zero before, and is afterwa
 
 def pieces():
     """[(kind, address, bytes of the file, size in memory, entry address)]"""
-    kernel, table, _ = build(True)
+    kernel, table, _ = build()
     kernel = hw_image(kernel)
     first = bytearray(stub.SHORT_SIZE)
     first[stub.SHORT[1]:stub.SHORT[1] + len(table)] = table

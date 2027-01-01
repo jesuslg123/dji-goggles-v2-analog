@@ -113,6 +113,7 @@ finds where each line starts.
 | [priorities.md](docs/priorities.md) | What to do next, in order: open pull requests, tests and features |
 | [to-try-on-goggles.md](docs/to-try-on-goggles.md) | Each test and feature in detail: steps, limits, measurements |
 | [xc4500-hook-surface.md](docs/xc4500-hook-surface.md) | Our code on both XC4500 DSPs: how it runs beside DJI's, and every measurement |
+| [shorter-kernel.md](docs/shorter-kernel.md) | The same live video in 5.36 us per chunk instead of 6.98 (PC only) |
 | [ceva-offload.md](docs/ceva-offload.md) | Offline XC4500 experiments and Cortex-A7 synthetic benchmarks |
 | [radio-rx-chain.md](docs/radio-rx-chain.md) | The radio's receive chain from antenna to screen, with evidence |
 | [firmware-reference.md](docs/firmware-reference.md) | Firmware versions, radio partitions, how to get them and their SHA‑256 |

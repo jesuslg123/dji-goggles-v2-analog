@@ -223,6 +223,7 @@ xc-native-join-test: build/test_xc_join_plain build/test_xc_join_packed build/xc
 	python3 -B probe/test_xc_clock.py
 	python3 -B probe/test_xc_native_dual.py
 	python3 -B probe/test_xc_native_short.py
+	python3 -B probe/test_xc_native_fast.py
 	python3 -B probe/test_xc_line_draw.py
 	python3 -B probe/test_xc_stream.py
 	python3 -B probe/test_xc_dma_stub.py
