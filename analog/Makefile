@@ -24,6 +24,13 @@ test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_
 	./build/test_line_jobs
 	./build/test_sync_runs
 
+test: weak-vsync-test
+.PHONY: weak-vsync-test
+weak-vsync-test: test/test_weak_vsync.c test/test_fast_render.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o build/test_weak_vsync $< -lm
+	./build/test_weak_vsync
+
 build/test_fast_render: test/test_fast_render.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h include/cvbs_line_job.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< -lm
