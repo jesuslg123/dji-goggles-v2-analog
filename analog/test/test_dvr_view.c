@@ -5,6 +5,7 @@
  */
 #define DRAW_VIEW_PART
 #define DVR_PATH "build/draw-view/analog_view.dvr"
+#define DVR_AUTO_PATH "build/draw-view/analog_view.autorec"
 #define DVR_CARD "build/draw-view/card"
 #define DVR_CARD_THERE() card_there
 static int card_there = 1;
@@ -43,6 +44,7 @@ static uint32_t e_picture(uint8_t *to, uint32_t max, int *key)
     return 3000;
 }
 static const dvr_encoder_t made_up = {720, 480, e_open, e_head, e_picture, e_close};
+static const dvr_encoder_t made_up_big = {1080, 720, e_open, e_head, e_picture, e_close};
 static const dvr_encoder_t made_up_pal = {720, 576, e_open_pal, e_head, e_picture, e_close};
 
 static void key(int code, int value, int64_t ms)
@@ -77,7 +79,7 @@ static int logged(const char *what)
     return n;
 }
 
-static int file_height; /* as the file says */
+static int file_height, file_width = 720; /* as the file says; the width that is looked for */
 /* Pictures and length in ms of a file, or -1. */
 static int file_pictures(int number, uint32_t *ms)
 {
@@ -93,7 +95,7 @@ static int file_pictures(int number, uint32_t *ms)
     fclose(f);
     file_height = 0;
     for (at = 0; at + 40 < n && !file_height; at++)
-        if (!memcmp(b + at, "avc1", 4) && b[at + 28] == 720 / 256 && b[at + 29] == 720 % 256)
+        if (!memcmp(b + at, "avc1", 4) && b[at + 28] == file_width / 256 && b[at + 29] == file_width % 256)
             file_height = b[at + 30] << 8 | b[at + 31];
 #define BE(p) ((uint32_t)(p)[0] << 24 | (uint32_t)(p)[1] << 16 | (uint32_t)(p)[2] << 8 | (p)[3])
     for (at = 0; at + 8 <= n; at += BE(b + at)) {
@@ -138,7 +140,10 @@ static void open_view(const char *name, const char *setting, const dvr_encoder_t
     memset(&dc, 0, sizeof(dc));
     dc.push = fake_push;
     dc.mem_sync = fake_sync;
+    dc.set_blending = fake_blending;
     strcpy(dc.osd_text, "ANALOG R1");
+    dc.scale = big_read(SCALE_PATH, 0);
+    dc.big = dc.scale && big_buffer(&dc);
     for (int i = 0; i < NBUF; i++) {
         dc.mem[i] = (duss_hal_mem_handle_t)(uintptr_t)((unsigned)(i + 1) * 0x100000u);
         dc.va[i] = buffers[i];
@@ -176,6 +181,141 @@ static int wait_for(volatile int *what, int value, int ms)
     return *what == value;
 }
 
+/* Red dots in the strip of the bigger picture. */
+static int red_dots(void)
+{
+    const uint8_t *uv = memory + (XC_DRAW_FRAMES_PHYS - XC_FEED_PHYS) + (size_t)XC_BIG_ROWS * XC_BIG_STRIDE;
+    int n = 0;
+    for (uint32_t i = 0; i < XC_BIG_STRIP / 2u * XC_BIG_STRIDE; i += 2)
+        n += uv[i + 1] > 200;
+    return n;
+}
+
+static int strip_says(const char *rec, int ready)
+{
+    return !strncmp(g_draw.strip.rec, rec, strlen(rec)) && !g_draw.strip.rec[0] == !rec[0] && g_draw.strip.rec_ready == ready;
+}
+
+/* AUTO REC: with the setting from before, and switched on in the menu. */
+static void auto_scenes(void)
+{
+    uint32_t ms = 0;
+    set_scale("100");
+    dvr_encoder_big = &made_up_big;
+    file_width = 1080;
+    if (close(open(DVR_AUTO_PATH, O_WRONLY | O_CREAT, 0644)) != 0)
+        FAIL("cannot prepare");
+    open_view("starts by itself", "", &made_up);
+    usleep(300000);
+    if (g_draw.strip.rec_on || !g_draw.strip.rec_ready || !menu_unpack(g_menu).auto_on || enc_open)
+        FAIL("is not ready: '%s' %d", g_draw.strip.rec, g_draw.strip.rec_ready);
+    usleep(2200000);
+    if (!strip_says("REC 0:0", 0) || logged("video: start") != 1 || red_dots() < 40)
+        FAIL("does not start: '%s'", g_draw.strip.rec);
+    press(0xC9, 50);
+    usleep(300000);
+    if (!strip_says("SAVED", 0) || file_pictures(8, &ms) < 5)
+        FAIL("the button does not end it: '%s'", g_draw.strip.rec);
+    usleep(1500000);
+    if (g_dvr.ctl.recording || logged("video: start") != 1)
+        FAIL("undoes the button");
+    close_view();
+
+    unlink(DVR_AUTO_PATH);
+    open_view("switched on in the menu", "", &made_up);
+    usleep(2300000);
+    if (logged("start") || menu_unpack(g_menu).auto_on || !menu_unpack(g_menu).recorder || g_draw.strip.rec_ready)
+        FAIL("starts without the setting");
+    press(0xD1, 50);
+    press(0xD0, 50);
+    press(0xD0, 50);
+    press(0xCE, 50);
+    usleep(500000);
+    if (access(DVR_AUTO_PATH, F_OK) != 0 || !menu_unpack(g_menu).auto_on || !strip_says("REC 0:0", 0))
+        FAIL("the menu does not switch it on: '%s'", g_draw.strip.rec);
+    press(0xCD, 50);
+    usleep(300000);
+    if (access(DVR_AUTO_PATH, F_OK) == 0 || menu_unpack(g_menu).auto_on || !g_dvr.ctl.recording)
+        FAIL("the menu does not switch it off, or that ends the recording");
+    close_view();
+    usleep(200000);
+    if (file_pictures(9, &ms) < 8 || enc_open)
+        FAIL("the file is not closed");
+
+    dvr_encoder_big = NULL;
+    if (close(open(DVR_AUTO_PATH, O_WRONLY | O_CREAT, 0644)) != 0)
+        FAIL("cannot prepare");
+    open_view("by itself, no encoder", "", &made_up);
+    usleep(3500000);
+    if (!strip_says("NO ENCODER", 0) || logged("video: start: NO ENCODER") != 1)
+        FAIL("says '%s', %d times", g_draw.strip.rec, logged("NO ENCODER"));
+    close_view();
+    unlink(DVR_AUTO_PATH);
+    file_width = 720;
+    unlink(SCALE_PATH);
+}
+
+/* The strip shows the recorder's state, and the menu lives with its button. */
+static void big_scenes_dvr(void)
+{
+    uint32_t ms = 0;
+    int n, opened = enc_opened;
+
+    set_scale("100");
+    dvr_encoder_big = NULL;
+    open_view("bigger, no encoder for it", "", &made_up);
+    press(0xC9, 100);
+    usleep(300000);
+    if (strcmp(g_draw.strip.rec, "NO ENCODER") || g_draw.strip.rec_on || red_dots() || enc_opened != opened)
+        FAIL("the strip says '%s'", g_draw.strip.rec);
+    close_view();
+
+    dvr_encoder_big = &made_up_big;
+    open_view("bigger", "", &made_up);
+    if (g_draw.strip.rec[0] || red_dots())
+        FAIL("a state before anything was pressed");
+    press(0xC9, 100);
+    usleep(500000);
+    if (strncmp(g_draw.strip.rec, "REC 0:0", 7) || !g_draw.strip.rec_on || red_dots() < 40)
+        FAIL("the strip shows '%s', %d red dots", g_draw.strip.rec, red_dots());
+    press(0xCF, 50); /* left: smaller */
+    usleep(400000);
+    if (dc.scale != 90 || !g_dvr.ctl.recording || red_dots() < 40)
+        FAIL("another size ends it: %d %%", dc.scale);
+    press(0xC8, 50);
+    usleep(200000);
+    if (menu_unpack(g_menu).state != MENU_ASK || !g_analog_active || !g_dvr.ctl.recording || red_dots() < 40)
+        FAIL("Back does not ask, or ends the recording");
+    press(0xC9, 50); /* whichever is Back closes the question */
+    usleep(200000);
+    if (menu_unpack(g_menu).state != MENU_CLOSED || !g_dvr.ctl.recording)
+        FAIL("0xC9 does not close the question, or stops the recording");
+    press(0xC9, 50);
+    usleep(300000);
+    if (strcmp(g_draw.strip.rec, "SAVED") || g_draw.strip.rec_on || red_dots())
+        FAIL("the strip says '%s' at the end", g_draw.strip.rec);
+    file_width = 1080;
+    n = file_pictures(6, &ms);
+    printf("%s: %d pictures, %u ms, %d rows\n", scene, n, ms, file_height);
+    if (n < 25 || file_height != 720 || file_pictures(7, &ms) != -1)
+        FAIL("not one file of 1080x720");
+    press(0xC9, 50);
+    usleep(400000);
+    press(0xC9, 1600);
+    usleep(200000);
+    if (menu_unpack(g_menu).state != MENU_ASK || !g_analog_active || !g_dvr.ctl.recording)
+        FAIL("holding 0xC9 does not ask");
+    press(0xD1, 50);
+    if (!wait_for(&g_analog_active, 0, 500))
+        FAIL("OK does not leave");
+    close_view();
+    usleep(200000);
+    if (file_pictures(7, &ms) < 8 || enc_open)
+        FAIL("the file is not closed");
+    file_width = 720;
+    unlink(SCALE_PATH);
+}
+
 int main(void)
 {
     uint32_t ms = 0;
@@ -211,12 +351,12 @@ int main(void)
         FAIL("text before anything was pressed");
     press(0xC9, 100);
     usleep(1000000);
-    if (strncmp(dc.dvr_text, "REC 0:0", 7) || text_dots() < 100)
-        FAIL("shows '%s'", dc.dvr_text);
+    if (strncmp(dc.rec_text, "REC 0:0", 7) || text_dots() < 100)
+        FAIL("shows '%s'", dc.rec_text);
     press(0xC9, 100);
     usleep(300000);
-    if (strcmp(dc.dvr_text, "SAVED"))
-        FAIL("shows '%s' at the end", dc.dvr_text);
+    if (strcmp(dc.rec_text, "SAVED"))
+        FAIL("shows '%s' at the end", dc.rec_text);
     n = file_pictures(1, &ms);
     printf("%s: %d pictures, %u ms\n", scene, n, ms);
     if (n < 20 || n > 34 || ms < 800 || ms > 1200 || enc_open)
@@ -249,8 +389,8 @@ int main(void)
     open_view("no card", "", &made_up);
     press(0xC9, 100);
     usleep(300000);
-    if (strcmp(dc.dvr_text, "NO SD CARD") || g_dvr.ctl.recording)
-        FAIL("shows '%s'", dc.dvr_text);
+    if (strcmp(dc.rec_text, "NO SD CARD") || g_dvr.ctl.recording)
+        FAIL("shows '%s'", dc.rec_text);
     close_view();
     card_there = 1;
 
@@ -277,8 +417,8 @@ int main(void)
     open_view("the encoder fails", "", &made_up);
     press(0xC9, 100);
     usleep(1100000);
-    if (strcmp(dc.dvr_text, "ENCODER ERROR") || g_dvr.ctl.recording || enc_open || file_pictures(4, &ms) != -1)
-        FAIL("shows '%s'", dc.dvr_text);
+    if (strcmp(dc.rec_text, "ENCODER ERROR") || g_dvr.ctl.recording || enc_open || file_pictures(4, &ms) != -1)
+        FAIL("shows '%s'", dc.rec_text);
     close_view();
     enc_fails = 0;
 
@@ -286,8 +426,8 @@ int main(void)
     open_view("this program draws", "", &made_up);
     press(0xC9, 100);
     usleep(300000);
-    if (strcmp(dc.dvr_text, "NOT WITH THIS PICTURE") || g_dvr.ctl.recording)
-        FAIL("shows '%s'", dc.dvr_text);
+    if (strcmp(dc.rec_text, "NOT WITH THIS PICTURE") || g_dvr.ctl.recording)
+        FAIL("shows '%s'", dc.rec_text);
     close_view();
 
     /* PAL: 576 rows, 25 pictures/s, and the text only for a while */
@@ -304,15 +444,15 @@ int main(void)
         FAIL("the first rows are not picture");
     press(0xC9, 100);
     usleep(300000);
-    if (!g_draw.text || strncmp(dc.dvr_text, "REC 0:0", 7) || text_dots() < 100)
-        FAIL("does not show that it records: '%s'", dc.dvr_text);
+    if (!g_draw.text || strncmp(dc.rec_text, "REC 0:0", 7) || text_dots() < 100)
+        FAIL("does not show that it records: '%s'", dc.rec_text);
     usleep(1700000);
-    if (g_draw.text || strncmp(dc.dvr_text, "REC 0:0", 7))
+    if (g_draw.text || strncmp(dc.rec_text, "REC 0:0", 7))
         FAIL("the time brings the text back");
     press(0xC9, 100);
     usleep(300000);
-    if (!g_draw.text || strcmp(dc.dvr_text, "SAVED"))
-        FAIL("does not show '%s'", dc.dvr_text);
+    if (!g_draw.text || strcmp(dc.rec_text, "SAVED"))
+        FAIL("does not show '%s'", dc.rec_text);
     n = file_pictures(1, &ms); /* that number is free again */
     printf("%s: %d pictures, %u ms, %d rows\n", scene, n, ms, file_height);
     if (n * 1000 / (int)ms < 22 || n * 1000 / (int)ms > 28 || ms < 1700 || ms > 2400 || file_height != 576 || enc_open)
@@ -333,9 +473,15 @@ int main(void)
         if (n < 20 || file_height != (k == 4 ? 480 : 576))
             FAIL("file %d is not right", k);
     }
-    if (file_pictures(6, &ms) != -1 || enc_open || strcmp(dc.dvr_text, "SAVED"))
-        FAIL("not two files, '%s'", dc.dvr_text);
+    if (file_pictures(6, &ms) != -1 || enc_open || strcmp(dc.rec_text, "SAVED"))
+        FAIL("not two files, '%s'", dc.rec_text);
     close_view();
+
+    for (n = 0; n < PARTS; n++)
+        memcpy(camera + (size_t)n * PART, video[0] + (size_t)(n % 20) * PART, PART);
+    big_mode = 1;
+    big_scenes_dvr();
+    auto_scenes();
 
     puts(failed ? "FAILED" : "dvr view passed");
     return failed;

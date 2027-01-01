@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * dvr_ctl.h: when to record. The record button starts and stops; a recording also ends by itself some
- * seconds after the video is lost. Only decisions: no files, no encoder, no clock of its own.
+ * seconds after the video is lost, and begins by itself when video comes, if the person wants that. Only decisions: no files, no encoder, no clock of its own.
  */
 #ifndef DVR_CTL_H
 #define DVR_CTL_H
@@ -47,32 +47,54 @@ static inline int dvr_signal_step(dvr_signal_t *s, uint32_t now_ms, uint32_t sam
 
 #define DVR_LOST_S 10u /* default; 0: only the button stops */
 
-typedef enum { DVR_NOTHING, DVR_START, DVR_STOP, DVR_STOP_LOST } dvr_action_t;
+#define DVR_STEADY_MS 2000u /* video without a break for this long starts a recording */
+
+typedef enum { DVR_NOTHING, DVR_START, DVR_START_AUTO, DVR_STOP, DVR_STOP_LOST } dvr_action_t;
+typedef enum { DVR_AUTO_OFF, DVR_AUTO_ON, DVR_AUTO_WAIT } dvr_auto_t; /* WAIT: on, but it cannot start just now */
 
 typedef struct {
     int recording;
     uint32_t lost_ms;      /* setting */
     uint32_t presses;      /* handled so far */
     uint32_t started, video_at;
+    uint32_t steady_at;    /* video without a break since */
+    int seen, automatic;   /* at the last step: video, and the setting */
+    int spent;             /* this video has had its recording: the next start by itself is for new video */
 } dvr_ctl_t;
 
 /*
  * presses: how often the button was pressed since the program started. An even number of new ones cancels out.
  * ended: the recording ended by itself (card full, taken out): the next press starts a new one.
+ * automatic: start with the video. Once for each video, so that it does not undo the button, or try a full card again
+ * and again: the next time is when the video has been away for as long as ends a recording, or the setting is put on.
  */
-static inline dvr_action_t dvr_ctl_step(dvr_ctl_t *c, uint32_t now_ms, uint32_t presses, int video, int ended)
+static inline dvr_action_t dvr_ctl_step(dvr_ctl_t *c, uint32_t now_ms, uint32_t presses, int video, int ended,
+                                        dvr_auto_t automatic)
 {
     int pressed = (int)((presses - c->presses) & 1u);
 
     c->presses = presses;
+    if (automatic && !c->automatic)
+        c->spent = 0;
+    c->automatic = automatic != DVR_AUTO_OFF;
+    if (video && !c->seen)
+        c->steady_at = now_ms;
+    c->seen = video;
+    if (c->recording)
+        c->spent = 1;
     if (c->recording && ended)
         c->recording = 0;
     if (!c->recording) {
-        if (!pressed)
+        int begin = automatic == DVR_AUTO_ON && !c->spent && video && now_ms - c->steady_at >= DVR_STEADY_MS;
+        if (video)
+            c->video_at = now_ms;
+        else if (now_ms - c->video_at >= (c->lost_ms ? c->lost_ms : DVR_LOST_S * 1000u))
+            c->spent = 0;
+        if (!pressed && !begin)
             return DVR_NOTHING;
-        c->recording = 1;
+        c->recording = c->spent = 1;
         c->started = c->video_at = now_ms;
-        return DVR_START;
+        return pressed ? DVR_START : DVR_START_AUTO;
     }
     if (video)
         c->video_at = now_ms;

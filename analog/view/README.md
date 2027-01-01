@@ -109,6 +109,7 @@ Connect it to the receiver following the design above as soon as there is radio 
 | `snap` | snapshots: reads the IQ buffer, decodes on the ARM and draws rotating strips | unverified **[?]** |
 
 `touch /blackbox/analog_view.dvr` gives the record button to the DVR, which cannot record yet ([dvr.md](../../docs/dvr.md)).
+With `/blackbox/analog_view.autorec` too, a recording starts by itself when video comes.
 
 Stop: `touch /blackbox/analog_view.stop`. Log: `/blackbox/analog_view.log` (every 2–3 s). `touch /blackbox/analog_view.nosync` disables per-frame cache sync (faster). See the reliability status in `analog/README.md`, "Final state of the viewer".
 

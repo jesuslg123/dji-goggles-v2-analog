@@ -24,6 +24,10 @@
 #ifndef DVR_PATH
 #define DVR_PATH "/blackbox/analog_view.dvr"
 #endif
+/* Exists: a recording starts by itself when video comes. The menu's AUTO REC makes it and removes it. */
+#ifndef DVR_AUTO_PATH
+#define DVR_AUTO_PATH "/blackbox/analog_view.autorec"
+#endif
 #ifndef DVR_CARD
 #define DVR_CARD "/storage/sdcard0"
 #define DVR_CARD_THERE() rec_card(DVR_CARD, "/storage")
@@ -57,6 +61,17 @@ typedef struct {
 } dvr_encoder_t;
 static const dvr_encoder_t *dvr_encoder;
 static const dvr_encoder_t *dvr_encoder_pal; /* 576 rows from the top of the frame, not 480 from row 48 */
+/* The bigger picture (xc_draw.h): always the place of 100 %, so that a file keeps its size whatever the scale. Its frame
+ * lies over DVR_WORK_PHYS: the two above cannot serve here, and this one needs a place of its own (docs/dvr.md). */
+static const dvr_encoder_t *dvr_encoder_big;
+
+/* What the display shows. A file has one of them. */
+typedef enum { DVR_NTSC, DVR_PAL, DVR_BIG } dvr_shape_t;
+#define DVR_SHAPE(big, pal) ((big) ? DVR_BIG : (pal) ? DVR_PAL : DVR_NTSC)
+static const dvr_encoder_t *dvr_encoder_for(dvr_shape_t shape)
+{
+    return shape == DVR_BIG ? dvr_encoder_big : shape == DVR_PAL ? dvr_encoder_pal : dvr_encoder;
+}
 
 typedef enum { DVR_IDLE, DVR_MENDING, DVR_WORKING, DVR_CLOSING, DVR_ENDED } dvr_phase_t;
 
@@ -66,7 +81,7 @@ static struct {
     dvr_ctl_t ctl;
     dvr_signal_t signal;
     uint32_t began, message_at, fields, asked;
-    int pal;                   /* the picture shown */
+    dvr_shape_t shape;         /* the picture shown */
     int again;                 /* the size changed: the file is being closed, and then another one begins */
     int counting;              /* the text is the time */
     char message[24], text[24];
@@ -86,6 +101,18 @@ static struct {
 
 static volatile uint32_t g_dvr_presses; /* the record button, counted by the thread of the buttons */
 static volatile int g_dvr_button;       /* 1: that button is ours, not "leave" */
+static volatile int g_dvr_auto;         /* start with the video. Read at the start of the view, then set by the menu */
+
+static void dvr_set_auto(int on)
+{
+    int fd = -1;
+    if (on ? (fd = open(DVR_AUTO_PATH, O_WRONLY | O_CREAT, 0644)) < 0 : unlink(DVR_AUTO_PATH) != 0 && errno != ENOENT)
+        logf_("analog_view: dvr: the setting is not kept: %s", strerror(errno));
+    if (fd >= 0)
+        close(fd);
+    g_dvr_auto = on;
+    logf_("analog_view: dvr: start by itself: %s", on ? "on" : "off");
+}
 
 static uint64_t dvr_us(void)
 {
@@ -209,13 +236,13 @@ static void *dvr_main(void *arg)
 /* Returns NULL, or why it cannot start. */
 static const char *dvr_begin(void)
 {
-    if (!(g_dvr.pal ? dvr_encoder_pal : dvr_encoder))
+    if (!dvr_encoder_for(g_dvr.shape))
         return "NO ENCODER";
     if (g_dvr.phase != DVR_IDLE)
         return "SD BUSY"; /* the last file is still being written */
     g_dvr.stop = 0;
     g_dvr.due = 0;
-    g_dvr.encoder = g_dvr.pal ? dvr_encoder_pal : dvr_encoder;
+    g_dvr.encoder = dvr_encoder_for(g_dvr.shape);
     g_dvr.phase = DVR_WORKING;
     g_dvr.joinable = pthread_create(&g_dvr.thread, NULL, dvr_main, NULL) == 0;
     if (!g_dvr.joinable)
@@ -249,34 +276,35 @@ static const char *dvr_collect(void)
     return result;
 }
 
-static void dvr_view_start(int pal)
+static void dvr_view_start(dvr_shape_t shape)
 {
     FILE *f = fopen(DVR_PATH, "r");
     unsigned seconds = DVR_LOST_S;
 
     g_dvr.on = f != NULL;
+    g_dvr_auto = f && access(DVR_AUTO_PATH, F_OK) == 0;
     if (f) {
         if (fscanf(f, "%u", &seconds) != 1 || seconds > 3600)
             seconds = DVR_LOST_S;
         fclose(f);
-        logf_("analog_view: dvr: on, ends %u s after the video is lost%s", seconds,
-              dvr_encoder ? "" : ". There is no encoder yet");
+        logf_("analog_view: dvr: on, %sends %u s after the video is lost%s", g_dvr_auto ? "starts with the video, " : "", seconds,
+              dvr_encoder_for(shape) ? "" : ". There is no encoder yet for this picture");
     }
     g_dvr.ctl = (dvr_ctl_t){.lost_ms = seconds * 1000u, .presses = g_dvr_presses};
     g_dvr.signal = (dvr_signal_t){0};
     g_dvr.message[0] = g_dvr.text[0] = 0;
     g_dvr.asked = 0;
-    g_dvr.pal = pal;
+    g_dvr.shape = shape;
     g_dvr.again = g_dvr.counting = 0;
     g_dvr_button = g_dvr.on;
 }
 
 /*
  * After every read. following: the decoder follows the lines. fields: shown so far where the encoder can see them.
- * can: it can see them now. pal: 576 rows, not 480. An MP4 has one size, so when that changes the file ends and another
+ * can: it can see them now. shape: what is shown. An MP4 has one size, so when that changes the file ends and another
  * begins. Returns 1 if text has changed, 2 if it says something new and not only the time.
  */
-static int dvr_view_step(uint32_t samples, int following, uint32_t fields, int can, int pal)
+static int dvr_view_step(uint32_t samples, int following, uint32_t fields, int can, dvr_shape_t shape)
 {
     uint32_t now;
     dvr_action_t what;
@@ -293,23 +321,26 @@ static int dvr_view_step(uint32_t samples, int following, uint32_t fields, int c
     if (g_dvr.again && result) {
         g_dvr.again = 0;
         if (g_dvr.ctl.recording && can && strcmp(result, dvr_words(REC_OK)) == 0) {
-            g_dvr.pal = pal;
+            g_dvr.shape = shape;
             result = dvr_begin(); /* NULL: it goes on */
             g_dvr.began = now;
             g_dvr.asked = fields / 2;
             g_dvr.counting = 0;
         }
     }
-    if (pal != g_dvr.pal) {
-        g_dvr.pal = pal;
+    if (shape != g_dvr.shape) {
+        g_dvr.shape = shape;
         if (g_dvr.ctl.recording && !result && g_dvr.phase == DVR_WORKING) {
             g_dvr.again = 1;
             dvr_end();
         }
     }
     was = g_dvr.ctl.recording;
-    what = dvr_ctl_step(&g_dvr.ctl, now, g_dvr_presses, video, result != NULL || !can);
-    if (what == DVR_START) {
+    what = dvr_ctl_step(&g_dvr.ctl, now, g_dvr_presses, video, result != NULL || !can,
+                        !g_dvr_auto ? DVR_AUTO_OFF : can && g_dvr.phase == DVR_IDLE ? DVR_AUTO_ON : DVR_AUTO_WAIT);
+    if (was && !can && !result)
+        g_dvr.ctl.spent = 0; /* neither the person nor the card ended it: go on when the picture is back */
+    if (what == DVR_START || what == DVR_START_AUTO) {
         g_dvr.began = now;
         g_dvr.asked = fields / 2;
         why = can ? dvr_begin() : "NOT WITH THIS PICTURE";
@@ -327,7 +358,8 @@ static int dvr_view_step(uint32_t samples, int following, uint32_t fields, int c
     pthread_mutex_unlock(&g_dvr.lock);
 
     if (what != DVR_NOTHING || why)
-        logf_("analog_view: dvr: %s%s%s", what == DVR_START ? "button: start" : what == DVR_STOP ? "button: stop" :
+        logf_("analog_view: dvr: %s%s%s", what == DVR_START ? "button: start" :
+              what == DVR_START_AUTO ? "video: start" : what == DVR_STOP ? "button: stop" :
               what == DVR_STOP_LOST ? "video lost: stop" : "ends", why ? ": " : "", why ? why : "");
     if (result)
         logf_("analog_view: dvr: result: %s", result);
@@ -347,6 +379,12 @@ static int dvr_view_step(uint32_t samples, int following, uint32_t fields, int c
         return 0;
     memcpy(g_dvr.text, text, sizeof(text));
     return !text[0] || counts ? 1 : 2;
+}
+
+/* A recording will start by itself when video comes. */
+static int dvr_ready(void)
+{
+    return g_dvr.on && g_dvr_auto && !g_dvr.ctl.recording && !g_dvr.ctl.spent;
 }
 
 /* The view ends: so does the recording. Its thread closes the file; nobody waits for it here. */

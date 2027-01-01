@@ -98,27 +98,38 @@ def assemble():
     return every, raw, out
 
 
-def write(c, at, data):
-    every, _, out = assemble()
+def start(c, target, source, size=STRIDE):
+    """r0 and r1 may be set by `target` and `source` packets. The DMA must be at rest."""
+    c.add(*target, *source, mov(size, 2), put(2, 0))
+    c.call(START)
 
-    def start(target, source, size=STRIDE):
-        """r0 and r1 may be set by `target` and `source` packets. The DMA must be at rest."""
-        c.add(*target, *source, mov(size, 2), put(2, 0))
-        c.call(START)
 
-    def copy(target, source):
-        c.add(*cells(INTERRUPTS_OFF))
-        c.call(WAIT)
-        start(target, source)
-        c.add(*cells(INTERRUPTS_ON))
+def copy(c, target, source, size=STRIDE):
+    c.add(*cells(INTERRUPTS_OFF))
+    c.call(WAIT)
+    start(c, target, source, size)
+    c.add(*cells(INTERRUPTS_ON))
 
-    def stamp(offset):
-        """Radio timer into the slot's place in TIMES."""
-        c.add(mov(TIMER, 1), load(1, 2), get(MARK, 3), mov(offset, 4), add(3, 4, 3), store(2, 3))
 
-    c.label("start")
+def stamp(c, offset):
+    """Radio timer into the slot's place in TIMES."""
+    c.add(mov(TIMER, 1), load(1, 2), get(MARK, 3), mov(offset, 4), add(3, 4, 3), store(2, 3))
+
+
+def routine(c, address, pointers):
+    c.add(*cells(INTERRUPTS_OFF), *cells(stub.MODES))
+    c.add(*(mov(pointers[r], r) for r in range(8)))
+    c.call(address)
+    c.add(*cells(INTERRUPTS_ON))
+
+
+def begin(c):
     for value, register in ((0, COUNT), (SLOTS, PLACE), (TIMES, MARK)):
         c.add(mov(value, 0), put(0, register))
+
+
+def look(c):
+    """Wait for a slot, copy it into the core's memory and check its number."""
     c.label("look")
     c.add(mov(WRITTEN, 3), load(3, 2), get(COUNT, 4))
     c.branch(2, 4, False, "slot")
@@ -129,48 +140,25 @@ def write(c, at, data):
     c.add(*[NOP*4]*REST)
     c.go("look")
 
+
+def fetch(c, data):
     c.label("slot")
-    stamp(0)
-    copy([mov(data + HEAD, 0)], [get(PLACE, 1)])
+    stamp(c, 0)
+    copy(c, [mov(data + HEAD, 0)], [get(PLACE, 1)], SLOT)
     c.call(WAIT)
     c.add(get(COUNT, 2), mov(1, 5), add(2, 5, 2), put(2, COUNT))
     c.add(mov(data + HEAD, 3), load(3, 4))
     c.branch(2, 4, False, "bad")
     c.add(mov(MAGIC, 5), add(4, 5, 6))
     c.add(mov(data + HEAD + 4, 3), load(3, 7), add(6, 7, 6))
-    for offset, register in ((8, LUMA), (12, OTHER), (16, UV)):
-        c.add(mov(data + HEAD + offset, 3), load(3, 2), add(6, 2, 6), put(2, register))
-    c.add(mov(data + HEAD + 20, 3), load(3, 2))
-    c.branch(2, 6, False, "bad")
-    c.add(mov(LINE, 4))
-    c.branch(7, 4, False, "copy")
-    for name, _, first in every:
-        c.add(*cells(INTERRUPTS_OFF), *cells(stub.MODES))
-        c.add(*(mov(data + first[r] + (draw.SIZE if r == 1 else 0), r) for r in range(8)))
-        c.call(at[name])
-        c.add(*cells(INTERRUPTS_ON))
-        if name == "luma rows":
-            copy([get(LUMA, 0)], [mov(data + out[0], 1)])
-        if name == "mix":       # long enough for the first copy, so this one does not wait
-            c.add(get(OTHER, 2), mov(0, 4))
-            c.branch(2, 4, True, "one row")
-            copy([get(OTHER, 0)], [mov(data + out[0], 1)])
-            c.label("one row")
-    copy([get(UV, 0)], [mov(data + out[1], 1)])
-    c.go("done")
 
-    c.label("copy")
-    c.add(mov(COPY, 4))
-    c.branch(7, 4, False, "bad")
-    copy([mov(data + out[0], 0)], [get(OTHER, 1)])
-    copy([get(LUMA, 0)], [mov(data + out[0], 1)])
-    c.go("done")
 
+def end(c):
     c.label("bad")
     c.add(mov(BAD, 3), mov(1, 5), load(3, 2), add(2, 5, 2), store(2, 3))
     c.label("done")
     c.call(WAIT)            # the rows are in the frame before Linux hears of it
-    stamp(4)
+    stamp(c, 4)
     c.add(mov(DONE, 3), get(COUNT, 2), store(2, 3))
     c.add(get(MARK, 2), mov(8, 5), add(2, 5, 2), put(2, MARK))
     c.add(get(PLACE, 2), mov(SLOT, 5), add(2, 5, 2), put(2, PLACE), mov(SLOTS + RING*SLOT, 4))
@@ -182,6 +170,40 @@ def write(c, at, data):
     c.label("leave")
     c.add(mov(ENDED, 3), mov(1, 2), store(2, 3))
     c.go("stock")
+
+
+def write(c, at, data):
+    every, _, out = assemble()
+    c.label("start")
+    begin(c)
+    look(c)
+    fetch(c, data)
+    for offset, register in ((8, LUMA), (12, OTHER), (16, UV)):
+        c.add(mov(data + HEAD + offset, 3), load(3, 2), add(6, 2, 6), put(2, register))
+    c.add(mov(data + HEAD + 20, 3), load(3, 2))
+    c.branch(2, 6, False, "bad")
+    c.add(mov(LINE, 4))
+    c.branch(7, 4, False, "copy")
+    for name, _, first in every:
+        routine(c, at[name], [data + first[r] + (draw.SIZE if r == 1 else 0) for r in range(8)])
+        if name == "luma rows":
+            copy(c, [get(LUMA, 0)], [mov(data + out[0], 1)])
+        if name == "mix":       # long enough for the first copy, so this one does not wait
+            c.add(get(OTHER, 2), mov(0, 4))
+            c.branch(2, 4, True, "one row")
+            copy(c, [get(OTHER, 0)], [mov(data + out[0], 1)])
+            c.label("one row")
+    copy(c, [get(UV, 0)], [mov(data + out[1], 1)])
+    c.go("done")
+
+    c.label("copy")
+    c.add(mov(COPY, 4))
+    c.branch(7, 4, False, "bad")
+    copy(c, [mov(data + out[0], 0)], [get(OTHER, 1)])
+    copy(c, [get(LUMA, 0)], [mov(data + out[0], 1)])
+    c.go("done")
+
+    end(c)
 
 
 def place(data=DATA):

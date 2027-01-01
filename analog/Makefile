@@ -15,8 +15,10 @@ build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_sync_runs build/test_dvr_ctl build/test_dvr_rec probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test build/test_pal_colour
+test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_sync_runs build/test_big build/test_strip_menu build/test_dvr_ctl build/test_dvr_rec probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test build/test_pal_colour
 	./build/test_push_stats
+	./build/test_big
+	./build/test_strip_menu
 	./build/test_icc_wait
 	./build/test_frame_cycle
 	./build/test_analog_rx
@@ -62,7 +64,7 @@ build/test_pal_colour: test/test_pal_colour.c test/test_fast_render.c src/cvbs_d
 
 # The viewer's loop with both XC4500 made up, in real time: an ARM host, not too busy.
 .PHONY: draw-view-test
-draw-view-test: test/test_draw_view.c view/analog_view.c
+draw-view-test: test/test_draw_view.c view/analog_view.c view/strip_menu.h
 	@mkdir -p build/draw-view
 	sed 's#"/blackbox/#"build/draw-view/#g' view/analog_view.c > build/draw-view/analog_view_host.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -Itest/host -Iview -Ibuild/draw-view -Wno-conversion -Wno-unused-function -fsanitize=address,undefined \
@@ -84,6 +86,7 @@ dvr-view-test: test/test_dvr_view.c test/test_draw_view.c view/analog_view.c vie
 dsp-auto-test: test/test_dsp_auto.c test/test_draw_view.c view/analog_view.c view/analog_dsp.c view/dsp_helper.h
 	@mkdir -p build/draw-view
 	python3 -B probe/xc_image.py build/draw-view/analog_dsp.img
+	python3 -B probe/xc_image.py build/draw-view/analog_dsp_big.img --big
 	sed 's#"/blackbox/#"build/draw-view/#g; s#"/dev/mem"#"build/draw-view/memory"#g' view/analog_view.c > build/draw-view/analog_view_host.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -Itest/host -Wno-conversion -fsanitize=address,undefined '-DMEMORY="build/draw-view/memory"' \
 	  -o build/draw-view/analog_dsp view/analog_dsp.c
@@ -93,7 +96,15 @@ dsp-auto-test: test/test_dsp_auto.c test/test_draw_view.c view/analog_view.c vie
 	./build/draw-view/auto
 	rm -f build/draw-view/memory
 
-build/xc_draw_dump: test/xc_draw_dump.c test/test_fast_render.c src/cvbs_line_draw.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h include/cvbs_line_job.h include/xc_draw.h
+build/test_big: test/test_big.c include/cvbs_big.h include/cvbs_line_job.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=address,undefined -o $@ test/test_big.c
+
+build/test_strip_menu: test/test_strip_menu.c view/strip_menu.h view/big_view.h include/mini_osd.h include/fpv_channels.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Iview $(CFLAGS) -fsanitize=address,undefined -o $@ $<
+
+build/xc_draw_dump: include/cvbs_big.h test/xc_draw_dump.c test/test_fast_render.c src/cvbs_line_draw.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h include/cvbs_line_job.h include/xc_draw.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Isrc -Itest $(CFLAGS) -o $@ test/xc_draw_dump.c src/cvbs_line_draw.c -lm
 
@@ -248,6 +259,7 @@ xc-native-join-test: build/test_xc_join_plain build/test_xc_join_packed build/xc
 	python3 -B probe/test_xc_native_dual.py
 	python3 -B probe/test_xc_native_short.py
 	python3 -B probe/test_xc_line_draw.py
+	python3 -B probe/test_xc_big_draw.py
 	python3 -B probe/test_xc_stream.py
 	python3 -B probe/test_xc_dma_stub.py
 	python3 -B probe/test_xc_idle_stub.py
@@ -257,6 +269,7 @@ xc-native-join-test: build/test_xc_join_plain build/test_xc_join_packed build/xc
 	python3 -B probe/test_xc_core1.py
 	python3 -B probe/test_xc_line_stub.py
 	python3 -B probe/test_xc_draw_loop.py
+	python3 -B probe/test_xc_big_loop.py
 	python3 -B probe/test_xc_panel_run.py
 	python3 -B probe/test_xc_bench_stub.py
 	./build/xc_duty --selftest

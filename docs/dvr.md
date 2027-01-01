@@ -1,6 +1,6 @@
 # DVR: record the picture on the SD card
 
-As of 2026-12-30. The code named here is in branch `dvr`. **It does not record yet:** the button, the stop, the text and the file are in the viewer; the compressor is missing. Tags: **[C]** confirmed, **[I]** inferred, **[S]** assumed, **[?]** unknown.
+As of 2027-01-01. The code named here is in branch `dvr`. **It does not record yet:** the button, the stop, the text and the file are in the viewer; the compressor is missing. Tags: **[C]** confirmed, **[I]** inferred, **[S]** assumed, **[?]** unknown.
 
 Decided by the person: the goggles write compressed video. Saving the demodulated signal and converting it on a computer is out.
 
@@ -8,10 +8,20 @@ Decided by the person: the goggles write compressed video. Saving the demodulate
 
 | | |
 |---|---|
-| Start | the goggles' record button |
+| Start | the goggles' record button, or by itself when video comes, if `AUTO REC` is on (off at first) |
 | Stop | the same button, or 10 s without video (can be set; 0 = only the button) |
 
-Starting and stopping by arming comes later. When the video is back after such a stop, the recording does not start again by itself.
+Starting and stopping by arming comes later. Without `AUTO REC`, a recording does not start again by itself when the video is back after such a stop.
+
+**`AUTO REC`** starts a recording after 2 s of video without a break. It is in the menu above the bigger picture ([big-picture.md](big-picture.md)), and is kept in the file
+`/blackbox/analog_view.autorec`: there is one, or there is none. With the small picture, make the file and open the view again.
+
+- One recording for each video. After the button, a full card or an error it does not start again until the video has been away for 10 s (or what is set for the stop), the view is
+  opened again, or `AUTO REC` is put off and on. The button works as always. Putting it off does not end a recording.
+- A loss shorter than 10 s stays in the same file. After a longer one the next video is a new file.
+- It is the signal that starts it, not the flight: it also records on the bench, and somebody else's video on that channel. The first 2 to 2.5 s are not in the file.
+- [C, host] `test_dvr_ctl`, and `make dvr-view-test` with the real loop and buttons. [?] On the goggles nothing of it has run. A weak signal and a real empty channel have to be recorded
+  first, to see that the limits below neither start it in noise nor end it in flight.
 
 - `include/dvr_ctl.h` has the rules: button, video or noise, start and stop. `test/test_dvr_ctl.c` checks them, in `make test`.
 - **Video or noise:** each pull asks whether the decoder follows the lines; counted per half second, 50 % is video and under 15 % is noise, in between the last
@@ -56,6 +66,19 @@ This branch stands on `pal`, where the DSP draws PAL too. **[C, host]** `dvr-vie
 - The words for the compressor: seven more of them change with the size. [C, emulator] `run.sh cp_RTOSa.bin YOFF=0 CH=576 FPS=25 BITS=160000 FRAMES=33`; the test compares four pictures of each size.
 - **Memory:** solved on paper, see the next part.
 
+### With the bigger picture
+
+This branch also stands on `strip-menu`. With `/blackbox/analog_view.scale` the state is in the strip above the picture: a red dot and the time while it records, `SAVED` in green, warnings in amber.
+It stays there with the menu open and beside "EXIT ANALOG?", with NTSC and PAL, and never covers the picture. The viewer has one state for both pictures: `rec_on` and `rec_text` of `disp_ctx_t`.
+
+- Another size or another channel does not end the recording. Nor does the question; leaving does.
+- **`0xC9` with the DVR on:** a short press records or stops; held for 1.5 s it asks before leaving. While the menu or the question is up it is Back, so to stop a recording then, press it twice.
+- **It cannot record yet, like the small picture, and here a place in memory is missing too.** `dvr_encoder_big` is its place in the code: always 1080x720, where 100 % is, so that a file keeps its size when the scale changes.
+  The two others cannot be used: they expect the small frame, and the place they work in is inside the bigger one.
+- **Memory:** [I] scaled from the two sizes that we know, 1080x720 needs about 2.43 MB to work in. After the records, beside the frame, 2.16 MB are left, results included. 864x576 (80 %) would need about 1.56 MB and fit.
+  Open: record at most 80 %, or find more memory. To decide once the compressor is known to work at all.
+- [C, host] `make dvr-view-test`, scenes "bigger", with a made-up encoder.
+
 ### Memory for the compressor
 
 It needs 1,298,432 bytes to work in with PAL, and 1,083,392 with NTSC. With PAL only 28,672 were left beside that for the result, and a key picture is larger.
@@ -81,7 +104,7 @@ So the buffer of the signal between core #0 and Linux is half as long: 16,384 re
 
 [C, device tree, read on 2026-12-08] `0xC9` is `func_key`, `0xC8` is `cancel_key`. [C, log] Both arrive on these goggles. The viewer leaves on both today, and
 [analog-status.md](analog-status.md) calls `0xC9` Back, so one of the notes is wrong [?]. To settle it: press each once and read `key 0x..` in
-`/blackbox/analog_view.log`. With the DVR on, holding `0xC9` for 1.5 s still leaves, so that a mix-up cannot lock anybody in.
+`/blackbox/analog_view.log`. With the DVR on, holding `0xC9` for 1.5 s still leaves (with the bigger picture: asks), so that a mix-up cannot lock anybody in.
 
 ## Where the compressor is
 

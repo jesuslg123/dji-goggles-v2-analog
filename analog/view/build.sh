@@ -22,6 +22,8 @@ echo "built dist/analog_tune"
 echo "built dist/analog_dsp"
 python3 -B ../probe/xc_image.py dist/analog_dsp.img >/dev/null
 echo "built dist/analog_dsp.img (code for both XC4500)"
+python3 -B ../probe/xc_image.py dist/analog_dsp_big.img --big >/dev/null
+echo "built dist/analog_dsp_big.img (the same, for the bigger picture)"
 "$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
     -o dist/r7_poke_test ../probe/r7_poke_test.c
 echo "built dist/r7_poke_test"
