@@ -110,6 +110,7 @@ finds where each line starts.
 
 | Document | Topic |
 |---|---|
+| [two-rings-sum.md](docs/two-rings-sum.md) | Two receive rings: add them on the DSP (separate image, PC only) |
 | [priorities.md](docs/priorities.md) | What to do next, in order: open pull requests, tests and features |
 | [to-try-on-goggles.md](docs/to-try-on-goggles.md) | Each test and feature in detail: steps, limits, measurements |
 | [xc4500-hook-surface.md](docs/xc4500-hook-surface.md) | Our code on both XC4500 DSPs: how it runs beside DJI's, and every measurement |
