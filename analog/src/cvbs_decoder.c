@@ -1290,6 +1290,7 @@ static void line_start(cvbs_decoder_t *d, uint32_t s_q8, int measured)
             d->fields++;
             d->rows_written = 0;
             d->cur_k = 0;
+            d->closed_field = d->field;
             if (!d->progressive)
                 d->field = 3 - d->field;
             d->prev_field = d->field;
@@ -1333,6 +1334,17 @@ static void on_vsync(cvbs_decoder_t *d, uint32_t fall_q8)
         d->vs_cand_ok = 0;
         if (d->field != 0 && valid_len && d->cur_k >= d->field_k_lo + 1 && d->cur_k <= d->field_k_hi - 1)
             d->len_k[d->field - 1] = d->cur_k;
+        if (d->closed_field != 0 && d->cur_k >= 0 && d->cur_k <= 6) {
+            /*
+             * The flywheel ended this field some lines before its sync: its learnt length is too short. Measure it now, or
+             * it stays short; and compare parities with that field, not with the one the flywheel has just begun.
+             */
+            int len = d->len_k[d->closed_field - 1] + 1 + d->cur_k;
+            if (len >= d->field_k_lo + 1 && len <= d->field_k_hi - 1)
+                d->len_k[d->closed_field - 1] = len;
+            d->prev_field = d->closed_field;
+        }
+        d->closed_field = 0;
         if (d->prev_field != 0)
             d->progressive = (d->prev_field == field) ? 1 : 0;
         if (d->field != 0 && d->rows_written > 0) {
