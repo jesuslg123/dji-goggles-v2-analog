@@ -25,6 +25,9 @@ echo "built dist/analog_dsp.img (code for both XC4500)"
 "$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
     -o dist/r7_poke_test ../probe/r7_poke_test.c
 echo "built dist/r7_poke_test"
+"$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
+    -o dist/gain_set gain_set.c
+echo "built dist/gain_set (trials of docs/gain-control.md)"
 "$BIN/armv7a-linux-androideabi23-clang" $NEON_FLAGS -I../include \
     -o dist/stream_consumer stream_consumer.c ../src/cvbs_decoder.c
 echo "built dist/stream_consumer (NEON)"

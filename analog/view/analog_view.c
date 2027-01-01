@@ -45,6 +45,7 @@
 #include "analog_fm_abi.h"
 #include "xc_feed.h"
 #include "xc_park.h"
+#include "gain_live.h"
 #include "xc_draw.h"
 #include "dsp_helper.h"
 #include "analog_rx.h"
@@ -145,6 +146,8 @@ typedef duss_result_t (*register_cycle_fn)(duss_disp_instance_t *, duss_disp_pla
 #define START_PATH "/blackbox/analog_view.start"
 #define STOP_PATH "/blackbox/analog_view.stop"
 #define OFF_PATH "/blackbox/analog_view.off" /* same as Back: leave analog mode, keep the standby */
+/* Our own gain (gain_live.h), off without this file. It holds the four state words that `gain_set look` shows. */
+#define GAIN_PATH "/blackbox/analog_view.gain"
 #define TUNE_BIN "/blackbox/analog_tune"
 #define DSP_BIN "/blackbox/analog_dsp"
 #define DSP_IMAGE "/blackbox/analog_dsp.img"
@@ -181,6 +184,7 @@ typedef struct {
     char osd_text[48];
     time_t ch_mtime;
     int beside;          /* tune beside the VTX (7.68 Msps records only) */
+    uint16_t tuned_nf; /* what analog_tune was asked for last: MHz - 3186, 0 if nothing */
 } disp_ctx_t;
 
 static void logf_(const char *fmt, ...)
@@ -324,6 +328,7 @@ static int poll_channel_file(disp_ctx_t *dc)
                 waitpid(pid, NULL, 0);
             }
         }
+        dc->tuned_nf = (uint16_t)(mhz + atoi(off) - GAIN_NF_BASE);
         return 1;
     }
     return 0;
@@ -1230,6 +1235,33 @@ static int fm_stream_loop(disp_ctx_t *dc)
 #define RECORDS_FIRST_MS 3000
 #define RECORDS_MS 1000
 
+/* Is our own gain switched on? Leaves gain->phase GAIN_LIVE_OFF if not, or if it cannot work. */
+static void gain_begin(gain_live_t *gain, const disp_ctx_t *dc, uint32_t started)
+{
+    unsigned s[4];
+    uint16_t state[4];
+    volatile uint32_t *page;
+    int i, n;
+    FILE *f = fopen(GAIN_PATH, "r");
+
+    *gain = (gain_live_t){0};
+    if (!f)
+        return;
+    n = fscanf(f, "%u %u %u %u", &s[0], &s[1], &s[2], &s[3]);
+    fclose(f);
+    for (i = 0; i < n; i++)
+        if (s[i] > 65535u)
+            n = 0;
+    if (n != 4 || !(page = gain_radio_map())) {
+        logf_("analog_view: gain: %s", n != 4 ? "no four state words in " GAIN_PATH : "cannot map the words");
+        return;
+    }
+    for (i = 0; i < 4; i++)
+        state[i] = (uint16_t)s[i];
+    gain_live_begin(gain, page, state, dc->tuned_nf, started);
+    logf_("analog_view: gain: ours, nf %u, state %u %u %u %u", dc->tuned_nf, s[0], s[1], s[2], s[3]);
+}
+
 /* dsp: ring_map holds the records of the XC4500 loop instead of a video ring. helper: it waits for our word to start
  * them, or NULL. Returns 1 if they stopped, or never came, with a helper. */
 static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_t *helper)
@@ -1239,6 +1271,8 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
     volatile uint32_t *watch = (volatile uint32_t *)((uint8_t *)ring_map + XC_FEED_WATCH_OFF);
     volatile uint32_t *hold = (volatile uint32_t *)((uint8_t *)ring_map + XC_FEED_HOLD_OFF);
     xc_park_t park = {0};
+    gain_live_t gain = {0};
+    const char *gain_said = NULL;
     pthread_t pth;
     cvbs_standard_t std = CVBS_NTSC;
     int attached = 0, stopped = 0;
@@ -1278,6 +1312,8 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 if (dsp)
                     xc_feed_attach(&feed, ring_map,
                                    (volatile uint32_t *)((uint8_t *)ring_map + XC_FEED_COUNT_OFF));
+                if (dsp)
+                    gain_begin(&gain, dc, *feed.started);
                 g_fm_fs_hz = dsp ? XC_FEED_FS_HZ : cons.hdr->fs_hz;
                 pull_max = (g_fm_fs_hz / 1000u) * FM_READ_MS;
                 if (pull_max > FM_MAX_READ_SAMPS)
@@ -1308,7 +1344,11 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
 
         if (dsp) {
             *watch = 0; /* the DSP loop ends by itself when nobody clears this */
-            *hold = xc_park_step(&park, feed.records, *feed.started, g_fm_cvbs.locked);
+            *hold = gain_live_step(&gain, &park, feed.records, *feed.started, g_fm_cvbs.locked);
+            if (gain.gave_up && gain.gave_up != gain_said) {
+                gain_said = gain.gave_up;
+                logf_("analog_view: gain: given up at %d: %s", gain.set, gain_said);
+            }
             if (g_draw.on)
                 g_draw.words[XC_DRAW_IDLE] = 0;
             /* Never more lines at once than there are free slots. The records wait: they hold 273 ms. */
@@ -1347,6 +1387,8 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
         if ((now.tv_sec - t_ch.tv_sec) * 1000 + (now.tv_nsec - t_ch.tv_nsec) / 1000000 >= 200) {
             t_ch = now;
             if (poll_channel_file(dc)) {
+                if (dsp)
+                    gain_live_tuned(&gain, dc->tuned_nf, *feed.started);
                 fm_decoder_start(std);
                 fields_win0 = 0;
                 publish_black(&g_ho);
@@ -1393,7 +1435,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                             "published=%u presented=%u dropped=%u skipped=%u lost=%u overruns=%u "
                             "relocks=%u locked=%d color=%d clines=%u losses=%u lv=%d tip=%d blank=%d "
                             "thr=%d push_errors=%u cycle=%d returned=%u pending=%u busy_drops=%u "
-                            "power=%u hold=%d holds=%u lows=%u blinds=%u\n",
+                            "power=%u hold=%d holds=%u lows=%u blinds=%u gain=%s%d gains=%u clip=%u\n",
                         dsp ? "dsp" : "vring", std == CVBS_PAL ? "PAL" : "NTSC", g_fm_fs_hz,
                         (double)samples_win / secs / 1e6, (double)g_fm_fs_hz / 1e6,
                         (double)df / secs, vp, vn, g_ho.published, push_accepted(&dc->pushes),
@@ -1401,8 +1443,10 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                         g_fm_cvbs.relocks, g_fm_cvbs.locked, g_fm_cvbs.color_locked,
                         g_fm_cvbs.color_lines, g_fm_cvbs.lock_losses, g_fm_cvbs.levels_valid,
                         g_fm_cvbs.tip, g_fm_cvbs.blank, g_fm_cvbs.thr, push_failed(&dc->pushes),
-                        dc->track_returns, cs.returned, cs.pending, cs.busy, park.power,
-                        park.hold, park.holds, park.lows, park.blinds);
+                        dc->track_returns, cs.returned, cs.pending, cs.busy,
+                        gain.phase == GAIN_LIVE_ON ? gain.rule.power : park.power,
+                        gain.phase == GAIN_LIVE_OFF ? park.hold : gain.phase != GAIN_LIVE_TUNED, park.holds, park.lows,
+                        park.blinds, gain.phase == GAIN_LIVE_OFF ? "off/" : "", gain.set, gain.rule.changes, gain.rule.clipped);
                 fclose(sf);
             }
             fields_win0 = g_fm_cvbs.fields;
@@ -1423,6 +1467,8 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
           "dropped=%u overruns=%u",
           pulls, (unsigned long long)samples_total, g_fm_cvbs.fields,
           push_accepted(&dc->pushes), g_ho.dropped, dsp ? feed.overruns : cons.overruns);
+    if (gain.radio.page)
+        gain_radio_unmap(gain.radio.page);
     if (dsp) {
         *(volatile uint32_t *)((uint8_t *)ring_map + XC_FEED_STOP_OFF) = 1;
         logf_("analog_view: dsp feed: missing chunks=%u pauses=%u laps=%u skipped=%u "

@@ -88,7 +88,9 @@ static uint32_t noise(uint32_t i) { return (i + noise_seed) * 2654435761u; }
 static void stock(void)
 {
     static const uint32_t set[][2] = {{E1, 0x39D4}, {E2, 0x62A8}, {0xF880030C, 0x7B6E0}, {0xF887BCAC, 0x2582}, {0xF900A968, 0x2F0},
-                                      {0xF900030C, 0x7BE00}, {0xF907C3CC, 0x240C}, {0xF88142A0, 0x4000B}};
+                                      {0xF900030C, 0x7BE00}, {0xF907C3CC, 0x240C}, {0xF88142A0, 0x4000B},
+                                      {0xF800AAD0, 0}, {0xF800AB48, 1}, {0xF800AB4C, 5}, {0xF800AD28, 2475u << 16}, {0xF800AD2C, 0x10004},
+                                      {0xF800AD38, 0x90009}, {0xF800AD3C, 0x90009}};
     for (uint32_t i = 0; i < sizeof(set) / sizeof(set[0]); i++)
         *phys(set[i][0]) = set[i][1];
     for (uint32_t i = 0; i < 11056; i++)
@@ -219,6 +221,21 @@ int main(void)
             FAIL("not drawn by the DSP");
         restored(1);
     }
+    if (*phys(0xF800AD38u) != 0x90009u || *phys(0xF800AD3Cu) != 0x90009u)
+        FAIL("touched the gain without the switch");
+    f = fopen(DIR "analog_view.gain", "w"); /* our own gain. The made-up level is good: it stays at 20 */
+    fputs("1 0 5 0\n", f);
+    fclose(f);
+    if (open_menu("our gain", 1800000) != 0 || pushes_shared != 1 || *phys(0xF800AD38u) != 0x140014u || *phys(0xF800AD3Cu) != 0x140014u)
+        FAIL("the gain is not 20: %08X", *phys(0xF800AD38u));
+    restored(1);
+    f = fopen(DIR "analog_view.gain", "w");
+    fputs("1 0 2 0\n", f);
+    fclose(f);
+    if (open_menu("our gain, another state", 1800000) != 0 || pushes_shared != 1 || *phys(0xF800AD38u) != 0x90009u)
+        FAIL("wrote in another state");
+    restored(1);
+    unlink(DIR "analog_view.gain");
     *phys(0x11E60000u) ^= 0x100u; /* a bit that fell over during a warm start */
     if (open_menu("a worn bit", 1000000) != 0 || pushes_shared != 1)
         FAIL("not repaired");

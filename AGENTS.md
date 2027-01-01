@@ -11,7 +11,9 @@ These protect real hardware and the project. Hold them even when a task seems
 to need otherwise; stop and ask the human instead.
 
 - **Receive only.** Tune with `analog_tune` (`SILENT_IND = 1`). Transmit paths
-  and the AMT factory commands (`0x602`, `0x605`, `0x607`) stay out of the code.
+  and the AMT factory commands `0x602` and `0x607` stay out of the code. `0x605` is
+  allowed for the receive gain only: through `view/gain_radio.h`, after a silent
+  tuning, with the frequency and bandwidth already in force.
 - **Safe addresses only.** Physical `0x10420000` (TZASC), radio SRAM at or
   past `0xFAF00000` and the XC4500 program memory (PTCM, `0xF9200000`; treat
   `0xF8A00000` the same) reboot the goggles when read from Linux. Read only

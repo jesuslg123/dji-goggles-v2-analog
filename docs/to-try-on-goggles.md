@@ -59,8 +59,11 @@ To do, receive only, drone and goggles still, nobody in between:
 
 ### Setting the gain ourselves
 
-**Read on the PC on 2026-12-28, nothing sent to the goggles yet.** The person lifted the rule against the factory command `0x605` for this trial only;
-receive only still holds, and the command stays out of the viewer and the module until it is tried and decided. If it works, the viewer
+**The plan and the algorithm are in [gain-control.md](gain-control.md).** It tries the command below first, and a direct write of the gain only if the command costs picture or fails.
+The trial tool, `gain_set`, knows both and is tried on a PC only; what is still to look at is [at the end of that page](gain-control.md#still-to-look-at-on-the-goggles).
+
+**Read on the PC on 2026-12-28, nothing sent to the goggles yet.** The person decided that `0x605` may be used for the gain, if it costs no
+picture and is the safer way; receive only still holds. If it works, the viewer
 could adjust the gain all the time instead of keeping the one of the start.
 
 What the V01.07 firmware does with it (`cp_RTOSa.bin`, and `cp_X164a.bin` decoded with TRACE32; hashes in [firmware-reference.md](firmware-reference.md)):
@@ -94,7 +97,7 @@ Where to read it. All of it lies in the 8 KB at `0xF800A000` that `probe/hoploop
 The test, drone and goggles still, picture on R1, search parked:
 
 1. Only read: silence mark, `nf`, the four gains, and `power=`. If the mark is not 1, stop.
-2. Send `0x605` with the `nf` just read and **the same gain**. Payload for R1 +3 MHz (`nf` 2475) and gain 30: `00 00 AB 09 04 00 FF 7F 01 00 1E 00`. Nothing should
+2. Send `0x605` (`gain_set send`) with the `nf` just read and **the same gain**. Payload for R1 +3 MHz (`nf` 2475) and gain 30: `00 00 AB 09 04 00 FF 7F 01 00 1E 00`. Nothing should
    change. Read again; if the mark is no longer 1, switch the goggles off.
 3. 6 dB less, then 6 dB more than at the start. `power=` should become a quarter and four times as much, unless it clips. Note how long each value stays.
 4. If it works: 2 s with `feed_record` at each of some gains, near and far, to find the level with the best picture.
