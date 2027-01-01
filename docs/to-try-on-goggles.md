@@ -121,6 +121,8 @@ Film a millisecond stopwatch and the goggles' picture of it together at 240 fram
 ## 5. Recordings still missing
 
 With the camera moving, with a weak signal, and with a PAL camera. To work on the picture offline.
+Also an empty channel, 30 s with the drone off. With the weak signal it tells whether `AUTO REC` would start in noise or stop in flight:
+`build/test_dvr_ctl FILE` in branch `dvr` says what it takes for video.
 
 ## 6. Sessions
 
@@ -197,7 +199,8 @@ With a PAL camera, in this order:
 
 ## 9. DVR: record the picture
 
-**In work since 2026-12-30: [dvr.md](dvr.md).** First version: the record button starts and stops, and 10 s without video stop too. The compressor belongs to the
+**In work since 2026-12-30: [dvr.md](dvr.md).** First version: the record button starts and stops, and 10 s without video stop too. Since 2027-01-01 there is also
+`AUTO REC` in the menu, off at first: it starts after 2 s of video. The compressor belongs to the
 R7, not to Linux as first thought. Linux cannot compress by itself: the CPU is at 45 to 48 % [C], and it would take 50 to 100 % [S]. Saving the signal and converting
 it later was ruled out by the person.
 
@@ -210,7 +213,7 @@ read from the OSD. None of this is written or tried.
 |---|---|---|
 | The flight timer of the OSD runs [I: "00:00" in the recordings, with the drone disarmed] | in the picture during the whole flight | needs its place in the OSD; must be the armed timer |
 | The words the flight controller shows on arming and disarming [S: Betaflight's `ARMED`, `DISARMED`] | says exactly what is wanted | may show only for a moment, or be switched off or in another font |
-| There is video | easy, no OSD needed | records on the bench too |
+| There is video | easy, no OSD needed. Written: `AUTO REC` [C, host] | records on the bench too |
 | The signal gets stronger, if the VTX is set to low power while disarmed [S] | no OSD needed | distance and the radio's gain change it as well |
 
 Plan: compare a small box around the timer about once a second. It changes for some seconds: armed. It stands still for some

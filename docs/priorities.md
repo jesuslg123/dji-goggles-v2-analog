@@ -44,8 +44,8 @@ Every run on the goggles needs the human's go-ahead in that session. Tags: **[C]
 
 ## Open pull requests
 
-None of these is merged, and none has run on the goggles. All start from `main`, except `dvr` and `big-picture`, which stand on `pal`, and `strip-menu`, which stands on
-`big-picture`. `relearn-5ms`, `viewer-loop`, `weak-sync` and `field-length` are independent of each other; `antenna-best`, `antenna-sum` and `shorter-kernel` change the same loop,
+None of these is merged, and none has run on the goggles. All start from `main`, except `big-picture`, which stands on `pal`, `strip-menu`, which stands on
+`big-picture`, and `dvr`, which stands on `strip-menu`. `relearn-5ms`, `viewer-loop`, `weak-sync` and `field-length` are independent of each other; `antenna-best`, `antenna-sum` and `shorter-kernel` change the same loop,
 and of the first two only one should be merged: `antenna-sum` goes first, `antenna-best` is plan B. GitHub makes a package of each ([how](../analog/view/wtfos/README.md)).
 
 | Branch | What it does | Measured | Missing |
@@ -55,14 +55,14 @@ and of the first two only one should be merged: `antenna-sum` goes first, `anten
 | `relearn-5ms` | learns the levels again sooner after a jump up | [C, host] 5.3 ms without lock instead of 25.2 | cover and uncover the camera, change channel |
 | `pal` | core #1 draws PAL too, in colour | [C, host] colour error 7.5 of 128 at 25 dB, NTSC 3.1; brightness as before | a PAL camera: colour, CPU, tuning |
 | `big-picture` | the picture at 50 to 100 % of 1080x720, off by default. Goes on top of `pal` | [C, host] same bytes as the C reference; at most 50.8 of 63.6 us per line, 43.4 now | everything on the goggles; the recorder (`dvr`) uses the same memory |
-| `strip-menu` | a menu for band, channel and size above the bigger picture, a question before leaving, and a place for the recording state. Goes on top of `big-picture` | [C, simulator] every button, with DJI's real interface | on the goggles: which of `0xC8` and `0xC9` is Back, and is the text readable; `dvr` has to set the recording state |
+| `strip-menu` | a menu for band, channel and size above the bigger picture, a question before leaving, and a place for the recording state and `AUTO REC`. Goes on top of `big-picture` | [C, simulator] every button, with DJI's real interface | on the goggles: which of `0xC8` and `0xC9` is Back, and is the text readable |
 | `short-delay` | leaves out what waited over 20 ms, and counts the delays | [C, host] after a stop of 100 ms: 0.3 to 4 ms late instead of 100 | how often Linux is late; a limit of 5 ms |
 | `viewer-loop` | fewer system calls per turn | the gain is not measured, probably small | CPU before and after, leaving and opening the view |
 | `antenna-best` | takes the stronger of the two receive rings | [C, interpreter] 7.18 to 7.39 us per chunk on core #0, 6.98 before, of 8.33 | everything on the goggles |
 | `antenna-sum` | adds both rings | [C, interpreter] 5.98 us per chunk | everything on the goggles |
 | `shorter-kernel` | the same video in less time on core #0 | [C, interpreter] 5.36 us per chunk; no less CPU of Linux | everything on the goggles |
 | `gain-control` (draft) | sets the radio's gain ourselves, off by default | [C, host] made-up flights only | whether `0x605` is obeyed and costs lines |
-| `dvr` (draft) | records to the SD card, NTSC and PAL. Goes on top of `pal` | [C, host] all but the compressor | whether Linux can reach the compressor |
+| `dvr` (draft) | records to the SD card, NTSC and PAL, starts by itself with the video if `AUTO REC` is on (off at first), and shows its state in the strip of `strip-menu`. Goes on top of `strip-menu` | [C, host] all but the compressor | whether Linux can reach the compressor; memory to record the bigger picture above 80 % [I] |
 | `mode-load` | a tool that measures DJI's menu, AV IN and our viewer | [C, host] on made-up goggles | the measurement |
 
 `votes=` is not the refresh rate: it counts the fields per second whose length could be measured. With `votes=0/30` the picture kept 60 fields/s [C, hardware].
