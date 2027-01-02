@@ -11,13 +11,14 @@ enum { W = 1152, H = 72, LEFT = 32, RIGHT = W - LEFT };
 
 static int click(menu_t *m, int button, int64_t ms)
 {
-    int what = menu_button(m, button, 1, ms), up = menu_button(m, button, 0, ms + 50);
-    return up == MENU_LEAVE ? up : what;
+    int what = menu_button(m, button, 1, ms);
+    menu_button(m, button, 0, ms + 50);
+    return what;
 }
 
 static void buttons(void)
 {
-    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0, 0};
+    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0};
     /* Closed: channel and size stay with the viewer. */
     CHECK(click(&m, MENU_UP, 0) == MENU_NOTHING && click(&m, MENU_LEFT, 0) == MENU_NOTHING && m.state == MENU_CLOSED);
     CHECK(click(&m, MENU_OK, 0) == MENU_DONE && m.state == MENU_OPEN && m.item == MENU_CHANNEL);
@@ -30,20 +31,17 @@ static void buttons(void)
     CHECK(click(&m, MENU_UP, 0) == MENU_TUNE && m.band == 5 && m.channel == 7);
     CHECK(menu_unpack(menu_pack(&m)).band == 5 && menu_unpack(menu_pack(&m)).channel == 7);
     CHECK(menu_unpack(menu_pack(&m)).state == MENU_OPEN && menu_unpack(menu_pack(&m)).item == MENU_BAND);
-    CHECK(click(&m, MENU_BACK, 0) == MENU_DONE && m.state == MENU_CLOSED); /* closes the menu, does not ask */
-    /* The question. Only OK leaves, and only when it is let go. */
-    CHECK(click(&m, MENU_BACK, 0) == MENU_DONE && m.state == MENU_ASK);
-    CHECK(click(&m, MENU_DOWN, 0) == MENU_DONE && click(&m, MENU_LEFT, 0) == MENU_DONE && m.state == MENU_ASK && m.channel == 7);
+    CHECK(click(&m, MENU_BACK, 0) == MENU_DONE && m.state == MENU_CLOSED); /* closes the menu, no hint */
+    /* In flight a short Back only says how to leave. The other buttons go on working. */
+    CHECK(click(&m, MENU_BACK, 0) == MENU_DONE && m.state == MENU_HINT);
+    CHECK(click(&m, MENU_BACK, 0) == MENU_DONE && m.state == MENU_HINT);
+    CHECK(click(&m, MENU_DOWN, 0) == MENU_NOTHING && m.state == MENU_CLOSED && m.channel == 7);
+    CHECK(click(&m, MENU_BACK, 0) == MENU_DONE && click(&m, MENU_OK, 0) == MENU_DONE && m.state == MENU_OPEN);
     CHECK(click(&m, MENU_BACK, 0) == MENU_DONE && m.state == MENU_CLOSED);
-    CHECK(click(&m, MENU_BACK, 0) == MENU_DONE && menu_button(&m, MENU_OK, 0, 0) == MENU_DONE && m.state == MENU_ASK);
-    CHECK(menu_button(&m, MENU_OK, 1, 0) == MENU_DONE && m.state == MENU_ASK);
-    menu_time(&m, 60000);
-    CHECK(menu_button(&m, MENU_OK, 0, 60000) == MENU_LEAVE && m.state == MENU_CLOSED && !m.ok_down);
-    /* Forgotten: the video goes on. */
     click(&m, MENU_BACK, 1000);
-    menu_time(&m, 1000 + MENU_MS - 1);
-    CHECK(m.state == MENU_ASK);
-    menu_time(&m, 1000 + MENU_MS);
+    menu_time(&m, 1000 + MENU_HINT_MS - 1);
+    CHECK(m.state == MENU_HINT);
+    menu_time(&m, 1000 + MENU_HINT_MS);
     CHECK(m.state == MENU_CLOSED);
     click(&m, MENU_OK, 1000);
     click(&m, MENU_DOWN, 9000);
@@ -53,17 +51,30 @@ static void buttons(void)
     CHECK(m.state == MENU_CLOSED);
 }
 
+/* Back held: by our clock while it is down, or by its events if they were read late. */
+static void hold(void)
+{
+    back_t b = {0, 0, 0};
+    CHECK(!back_time(&b, 90000) && !back_button(&b, 9, 0, 5000, 90000)); /* an "up" from before the view */
+    CHECK(!back_button(&b, 9, 1, 5000, 90000) && !back_time(&b, 90000 + BACK_HOLD_MS - 1) && back_time(&b, 90000 + BACK_HOLD_MS));
+    CHECK(!back_button(&b, 9, 2, 5900, 90900) && back_time(&b, 90000 + BACK_HOLD_MS)); /* a repeat changes nothing */
+    CHECK(!back_button(&b, 8, 0, 9000, 90900) && b.code == 9); /* another button */
+    CHECK(!back_button(&b, 9, 0, 5000 + BACK_HOLD_MS - 1, 99000) && !back_time(&b, 99000)); /* short, read late */
+    back_button(&b, 9, 1, 5000, 90000);
+    CHECK(back_button(&b, 9, 0, 5000 + BACK_HOLD_MS, 90000) && !back_time(&b, 99000));
+}
+
 /* "AUTO REC" is there only with a recorder. */
 static void auto_rec(void)
 {
-    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0, 0};
+    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0};
     int k;
     click(&m, MENU_OK, 0);
     for (k = 0; k < 7; k++) {
         click(&m, MENU_RIGHT, 0);
         CHECK(m.item != MENU_AUTO);
     }
-    m = (menu_t){MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 1, 0};
+    m = (menu_t){MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 1, 0};
     CHECK(click(&m, MENU_OK, 0) == MENU_DONE && click(&m, MENU_RIGHT, 0) == MENU_DONE && m.item == MENU_SIZE);
     CHECK(click(&m, MENU_RIGHT, 0) == MENU_DONE && m.item == MENU_AUTO && !m.auto_on);
     CHECK(click(&m, MENU_UP, 0) == MENU_RECORD && m.auto_on && m.band == 4 && m.channel == 0);
@@ -109,7 +120,7 @@ static void places(void)
     for (state = MENU_CLOSED; state <= MENU_OPEN; state++) {
         strip_image_t im = {luma[state], uv[state], W, H};
         strip_view_t v = {"R1 5658MHZ", 0, 5, 100, 0, 1, "REC 2:14", 0};
-        menu_t m = {state, MENU_BAND, 4, 0, 0, 0, 0, 0};
+        menu_t m = {state, MENU_BAND, 4, 0, 0, 0, 0};
         v.menu = menu_pack(&m);
         strip_draw(&im, &v, LEFT);
     }
@@ -123,12 +134,13 @@ static void places(void)
 int main(int argc, char **argv)
 {
     FILE *out = argc > 1 ? fopen(argv[1], "wb") : NULL;
-    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0, 0};
+    menu_t m = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0};
     int item, band;
     buttons();
+    hold();
     auto_rec();
     places();
-    for (item = MENU_CLOSED; item <= MENU_ASK; item++) {
+    for (item = MENU_CLOSED; item <= MENU_HINT; item++) {
         m.state = item;
         show(&m, "R1 5658MHZ", 0, 5, 100, 0, "", out);
         show(&m, "R1 5658MHZ", 0, 5, 100, 1, "REC 2:14", out);
@@ -144,8 +156,8 @@ int main(int argc, char **argv)
         }
     m.state = MENU_CLOSED;
     show(&m, "VRX", 1, 0, 50, 0, "", NULL);
-    m = (menu_t){MENU_CLOSED, MENU_AUTO, 4, 0, 0, 0, 1, 1};
-    for (item = MENU_CLOSED; item <= MENU_ASK; item++) {
+    m = (menu_t){MENU_CLOSED, MENU_AUTO, 4, 0, 0, 1, 1};
+    for (item = MENU_CLOSED; item <= MENU_HINT; item++) {
         static const char *const words[] = {"SAVED", "NO ENCODER", "ENCODER ERROR"}; /* the longest */
         m.state = item;
         show(&m, "R1 5658MHZ", 0, 5, 100, 0, "", out);

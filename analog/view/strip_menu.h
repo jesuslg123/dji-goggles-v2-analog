@@ -2,8 +2,8 @@
 #ifndef ANALOG_STRIP_MENU_H
 #define ANALOG_STRIP_MENU_H
 /*
- * The strip above the bigger picture: what it shows in flight, a menu with band, channel and size, and the question
- * before leaving. It never covers the picture. The buttons change a menu_t; the thread that draws gets it in one word.
+ * The strip above the bigger picture: what it shows in flight, a menu with band, channel and size, and how to
+ * leave: Back held. It never covers the picture. The buttons change a menu_t; the thread that draws gets it in one word.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -13,16 +13,41 @@
 #include "fpv_channels.h"
 #include "mini_osd.h"
 
-enum { MENU_CLOSED, MENU_OPEN, MENU_ASK };          /* state */
+enum { MENU_CLOSED, MENU_OPEN, MENU_HINT };         /* state. MENU_HINT: in flight, and "HOLD BACK TO EXIT" */
 enum { MENU_BAND, MENU_CHANNEL, MENU_SIZE, MENU_AUTO, MENU_ITEMS }; /* item. The last one only with a recorder */
 enum { MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT, MENU_OK, MENU_BACK }; /* button */
-enum { MENU_NOTHING, MENU_TUNE, MENU_SMALLER, MENU_BIGGER, MENU_RECORD, MENU_LEAVE, MENU_DONE }; /* what is to be done */
-#define MENU_MS 10000 /* without a button it closes, and the question means "stay" */
+enum { MENU_NOTHING, MENU_TUNE, MENU_SMALLER, MENU_BIGGER, MENU_RECORD, MENU_DONE }; /* what is to be done */
+#define MENU_MS 10000 /* without a button it closes */
+#define MENU_HINT_MS 2000
+#define BACK_HOLD_MS 1000
+
+/* Back held leaves, with the strip or without it, and whatever it did when it went down. */
+typedef struct {
+    int code;            /* the button that is down, 0: none */
+    int64_t event, seen; /* when it went down: by its event, and when we read that */
+} back_t;
+
+/* value: 1 down, 0 up, 2 repeat, as in struct input_event. 1: leave. */
+static inline int back_button(back_t *b, int code, int value, int64_t event, int64_t now)
+{
+    if (value == 1) {
+        *b = (back_t){code, event, now};
+    } else if (value == 0 && b->code == code) {
+        b->code = 0;
+        return event - b->event >= BACK_HOLD_MS; /* read late: the button was up again before back_time() saw it */
+    }
+    return 0;
+}
+
+/* Only when no event waits to be read, or a late look would take a short press for a long one. */
+static inline int back_time(const back_t *b, int64_t now)
+{
+    return b->code && now - b->seen >= BACK_HOLD_MS;
+}
 
 typedef struct {
     int state, item;
     int band, channel; /* places in FPV_BANDS */
-    int ok_down;       /* OK was pressed on the question. Leaving waits for the release: DJI's menu must not get it */
     int64_t last_ms;
     int recorder;      /* there is one: the menu has "AUTO REC", */
     int auto_on;       /* and so it is set. MENU_RECORD: it has changed */
@@ -32,23 +57,15 @@ typedef struct {
 static inline int menu_button(menu_t *m, int button, int down, int64_t ms)
 {
     int step = button == MENU_DOWN ? 1 : -1;
-    if (m->state == MENU_ASK && button == MENU_OK && !down && m->ok_down) {
-        m->state = MENU_CLOSED;
-        m->ok_down = 0;
-        return MENU_LEAVE;
-    }
     if (!down)
-        return m->state == MENU_CLOSED ? MENU_NOTHING : MENU_DONE;
+        return m->state == MENU_OPEN ? MENU_DONE : MENU_NOTHING;
     m->last_ms = ms;
     if (button == MENU_BACK) {
-        m->state = m->state == MENU_CLOSED ? MENU_ASK : MENU_CLOSED;
-        m->ok_down = 0;
+        m->state = m->state == MENU_OPEN ? MENU_CLOSED : MENU_HINT;
         return MENU_DONE;
     }
-    if (m->state == MENU_ASK) {
-        m->ok_down |= button == MENU_OK;
-        return MENU_DONE;
-    }
+    if (m->state == MENU_HINT) /* the other buttons do what they always do */
+        m->state = MENU_CLOSED;
     if (button == MENU_OK) {
         m->state = m->state == MENU_CLOSED ? MENU_OPEN : MENU_CLOSED;
         m->item = MENU_CHANNEL;
@@ -77,7 +94,7 @@ static inline int menu_button(menu_t *m, int button, int down, int64_t ms)
 
 static inline void menu_time(menu_t *m, int64_t ms)
 {
-    if (m->state != MENU_CLOSED && !m->ok_down && ms - m->last_ms >= MENU_MS)
+    if (m->state != MENU_CLOSED && ms - m->last_ms >= (m->state == MENU_HINT ? MENU_HINT_MS : MENU_MS))
         m->state = MENU_CLOSED;
 }
 
@@ -88,7 +105,7 @@ static inline uint32_t menu_pack(const menu_t *m)
 
 static inline menu_t menu_unpack(uint32_t w)
 {
-    menu_t m = {(int)(w & 15u), (int)(w >> 4 & 15u), (int)(w >> 8 & 15u), (int)(w >> 12 & 15u), 0, 0,
+    menu_t m = {(int)(w & 15u), (int)(w >> 4 & 15u), (int)(w >> 8 & 15u), (int)(w >> 12 & 15u), 0,
                 (int)(w >> 16 & 1u), (int)(w >> 17 & 1u)};
     return m;
 }
@@ -153,18 +170,18 @@ typedef struct {
     int rec_ready;    /* it will start by itself when video comes */
 } strip_view_t;
 
-/* Every piece has one place, the same in flight, with the menu open and beside the question: only the boxes and their
+/* Every piece has one place, the same in flight, with the menu open and beside the hint: only the boxes and their
  * names come and go. Only the recorder's time makes room for ON or OFF. All text stands on one line. */
 enum { STRIP_TEXT = 36, STRIP_NAME = 13, STRIP_BARS = 650, STRIP_KIND = 722, STRIP_REC = 828 }; /* a row; dots from `left` */
 static const int16_t STRIP_ITEM[MENU_ITEMS][2] = {{0, 196}, {204, 236}, {448, 148}, {816, 272}}; /* place and width */
 
-/* A box around text of `letters`, and the text after it. Returns where the next thing may start. */
-static inline int strip_key(const strip_image_t *im, int x, const char *key, strip_colour_t c, const char *text)
+/* A button's name in a box, and the text after it. */
+static inline void strip_key(const strip_image_t *im, int x, const char *key, strip_colour_t c, const char *text)
 {
     int w = 18 * (int)strlen(key) + 13;
     strip_frame(im, x, STRIP_TEXT - 10, w, 41, 3, c, STRIP_BACK);
     strip_text(im, x + 8, STRIP_TEXT, 3, c, key);
-    return strip_text(im, x + w + 8, STRIP_TEXT, 3, STRIP_WHITE, text) + 14;
+    strip_text(im, x + w + 8, STRIP_TEXT, 3, STRIP_WHITE, text);
 }
 
 static inline strip_colour_t strip_rec_colour(const strip_view_t *v)
@@ -201,10 +218,9 @@ static inline void strip_draw(const strip_image_t *im, const strip_view_t *v, in
         }
         strip_rec(im, v, left + STRIP_REC);
     }
-    if (m.state == MENU_ASK) {
-        x = strip_text(im, left, STRIP_TEXT, 3, STRIP_WHITE, "EXIT ANALOG?") + 10;
-        x = strip_key(im, x, "OK", STRIP_AMBER, "EXIT");
-        strip_key(im, x, "BACK", STRIP_WHITE, "CONTINUE");
+    if (m.state == MENU_HINT) {
+        x = strip_text(im, left, STRIP_TEXT, 3, STRIP_WHITE, "HOLD") + 10;
+        strip_key(im, x, "BACK", STRIP_AMBER, "TO EXIT");
         return;
     }
     snprintf(text[MENU_SIZE], sizeof(text[0]), "%d%%", v->percent);

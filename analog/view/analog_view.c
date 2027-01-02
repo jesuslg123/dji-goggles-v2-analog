@@ -1768,7 +1768,8 @@ static void snap_loop(disp_ctx_t *dc)
  *   0xCF = key_c      (5D Left)  -> picture 10 % smaller, if /blackbox/analog_view.scale is there
  *   0xD0 = key_d      (5D Right) -> 10 % bigger
  *   0xD1 = key_cen    (5D Center)-> long (>=800ms) while in standby: enter analog mode
- * With the strip of the bigger picture on the panel, Center opens its menu and Back asks before it leaves: strip_menu.h
+ * Back leaves when it is held for BACK_HOLD_MS. With the strip of the bigger picture on the panel, Center opens its menu,
+ * which Back closes: strip_menu.h
  */
 #define V2_KEY_BACK   0xC8
 #define V2_KEY_DOWN   0xCD
@@ -1825,12 +1826,20 @@ static int menu_key(unsigned code)
     }
 }
 
+static int64_t mono_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
 static void *joystick_thread(void *arg)
 {
     int fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
-    menu_t menu = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0, 0}; /* R1 */
+    menu_t menu = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0}; /* R1 */
+    back_t back = {0, 0, 0};
     int64_t down_ms = 0, up_ms = 0;
-    int grabbed = 0;
+    int grabbed = 0, leave = 0, left = 0; /* leave: Back was held. left: and its "up" is not ours yet */
     (void)arg;
 
     if (fd < 0)
@@ -1840,6 +1849,15 @@ static void *joystick_thread(void *arg)
     while (!g_joy_stop && access(STOP_PATH, F_OK) != 0) {
         struct input_event ev;
         ssize_t r;
+        int64_t now = mono_ms();
+
+        if (leave) {
+            g_analog_active = leave = 0;
+            left = 1;
+            logf_("analog_view: Back held -> analog OFF");
+        } else if (g_analog_active && left) {
+            left = back.code = 0;
+        }
 
         /* Grab /dev/input/event0 exclusively ONLY while Analog is active */
         if (g_analog_active && !grabbed) {
@@ -1847,21 +1865,24 @@ static void *joystick_thread(void *arg)
                 grabbed = 1;
             /* Drain any buffered release events from the menu click */
             while (read(fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {}
+            back.code = 0;
         } else if (!g_analog_active && grabbed) {
-            ioctl(fd, EVIOCGRAB, (void *)0);
-            grabbed = 0;
+            /* DJI's menu must not get the button that is still held. 5 s, should its "up" never come. */
+            while (back.code && read(fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev))
+                if (ev.type == EV_KEY && ev.value == 0 && ev.code == back.code)
+                    back.code = 0;
+            if (!back.code || now - back.seen > 5000) {
+                ioctl(fd, EVIOCGRAB, (void *)0);
+                grabbed = back.code = 0;
+            }
         }
 
-        /* Without the strip nobody would see the menu or the question. */
+        /* Without the strip nobody would see the menu. */
         int strip = g_analog_active && g_draw.on && g_draw.big;
-        if (strip) {
-            struct timespec now;
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            menu_time(&menu, now.tv_sec * 1000LL + now.tv_nsec / 1000000);
-        } else {
+        if (strip)
+            menu_time(&menu, now);
+        else
             menu.state = MENU_CLOSED;
-            menu.ok_down = 0;
-        }
         g_menu = menu_pack(&menu);
 
         if (!g_analog_active) {
@@ -1881,31 +1902,21 @@ static void *joystick_thread(void *arg)
             int key = menu_key(ev.code), what = MENU_NOTHING;
             if (ev.value == 1)
                 logf_("analog_view: key 0x%02X", (unsigned)ev.code);
+            if (key == MENU_BACK)
+                leave = back_button(&back, ev.code, ev.value, t, now);
             if (strip && key >= 0 && (ev.value == 0 || ev.value == 1)) {
-                struct timespec now;
-                clock_gettime(CLOCK_MONOTONIC, &now);
-                if (menu.state == MENU_CLOSED)
+                if (menu.state != MENU_OPEN)
                     read_channel_file(&menu); /* somebody else may have changed it */
-                what = menu_button(&menu, key, ev.value, now.tv_sec * 1000LL + now.tv_nsec / 1000000);
+                what = menu_button(&menu, key, ev.value, now);
                 if (what == MENU_TUNE)
                     write_channel_file(menu.band, menu.channel);
                 else if (what == MENU_SMALLER || what == MENU_BIGGER)
                     big_step(SCALE_PATH, what == MENU_SMALLER ? -10 : 10);
                 g_menu = menu_pack(&menu);
-                if (what != MENU_NOTHING)
+                if (what != MENU_NOTHING) {
                     down_ms = up_ms = 0;
-                if (what != MENU_NOTHING && what != MENU_LEAVE)
                     continue;
-            }
-            /* Without the strip, Back leaves at once. */
-            if (what == MENU_LEAVE || (!strip && ev.value == 1 && key == MENU_BACK)) {
-                g_analog_active = 0;
-                if (grabbed) {
-                    ioctl(fd, EVIOCGRAB, (void *)0);
-                    grabbed = 0;
                 }
-                logf_("analog_view: %s (0x%02X) -> analog OFF", what == MENU_LEAVE ? "Back and OK" : "Back", (unsigned)ev.code);
-                continue;
             }
             if (ev.value == 1 && (ev.code == V2_KEY_LEFT || ev.code == V2_KEY_RIGHT))
                 big_step(SCALE_PATH, ev.code == V2_KEY_LEFT ? -10 : 10);
@@ -1923,7 +1934,7 @@ static void *joystick_thread(void *arg)
                     *since = 0;
                 }
             }
-        } else {
+        } else if (!(leave = back_time(&back, now))) {
             usleep(20000);
         }
     }
