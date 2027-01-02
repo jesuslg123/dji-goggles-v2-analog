@@ -172,6 +172,8 @@ static volatile int g_analog_active = 0;
 static volatile uint32_t g_menu;           /* menu_pack(): the buttons' thread writes it, the drawing one reads it */
 static volatile uint32_t g_channel_writes; /* the file's time has whole seconds only: two buttons in one would be one */
 
+#include "dji_osd.h"
+
 typedef struct {
     duss_disp_instance_t *disp;
     duss_disp_plane_id_t plane;
