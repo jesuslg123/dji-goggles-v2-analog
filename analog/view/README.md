@@ -108,6 +108,9 @@ Connect it to the receiver following the design above as soon as there is radio 
 | `file:/path` | live from a file (with `dist/mailbox_feed` as a fake radio) | the line was seen moving; then the goggles hung **[C]** |
 | `snap` | snapshots: reads the IQ buffer, decodes on the ARM and draws rotating strips | unverified **[?]** |
 
+`touch /blackbox/analog_view.dvr` gives the record button to the DVR, which cannot record yet ([dvr.md](../../docs/dvr.md)).
+With `/blackbox/analog_view.autorec` too, a recording starts by itself when video comes.
+
 Stop: `touch /blackbox/analog_view.stop`. Log: `/blackbox/analog_view.log` (every 2–3 s). `touch /blackbox/analog_view.nosync` disables per-frame cache sync (faster). See the reliability status in `analog/README.md`, "Final state of the viewer".
 
 *Current behaviour (later than this table): `snap` reads the continuous `/dev/analog_fm` stream from `analog_dma.ko` when it is loaded, and `vring:0B6DA000` reads a baseband video ring; see [wtfos/README.md](wtfos/README.md) and [docs/getting-started.md](../../docs/getting-started.md).*

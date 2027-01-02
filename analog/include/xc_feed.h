@@ -24,7 +24,10 @@
 #define XC_FEED_CHUNK_BYTES 1024u
 #define XC_FEED_LOAD 80u            /* bytes of a record that the reader needs: video and header */
 #define XC_FEED_RING_PHYS 0xFAD76780u
-#define XC_FEED_RECORDS 32768u      /* 273 ms */
+/* A power of 2, as the count of records wraps. probe/xc_live_stub.py has it too (STREAM). */
+#ifndef XC_FEED_RECORDS
+#define XC_FEED_RECORDS 16384u      /* 137 ms */
+#endif
 #define XC_FEED_PHYS 0x0B6E0000u
 /* One mapping holds the records and the DSP's mailbox words. */
 #define XC_FEED_MAP_BYTES 0x500000u
@@ -32,6 +35,9 @@
 #define XC_FEED_STOP_OFF (0x0BBDF150u - XC_FEED_PHYS)  /* Linux writes 1: the DSP loop ends */
 #define XC_FEED_WATCH_OFF (0x0BBDF15Cu - XC_FEED_PHYS) /* Linux clears it, or the DSP stops */
 #define XC_FEED_HOLD_OFF (0x0BBDF164u - XC_FEED_PHYS)  /* Linux writes 1: park the search (xc_park.h) */
+/* The records had 273 ms before. The second half is free now: the DVR's compressed pictures (dvr_view.h). */
+#define XC_FEED_FREE_PHYS (XC_FEED_PHYS + XC_FEED_RECORDS * 96u)
+#define XC_FEED_FREE_END 0x0B9E0000u /* the frame of xc_draw.h */
 #define XC_FEED_FS_HZ 7680000u
 #define XC_FEED_GAP (-32768)
 /*

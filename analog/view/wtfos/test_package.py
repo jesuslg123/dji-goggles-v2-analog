@@ -24,7 +24,7 @@ class Package(unittest.TestCase):
         for name, mode, path in package.FILES:
             if path.parent != package.HERE:
                 path = self.dir / Path(name).name
-                path.write_bytes(package.KERNEL if name.endswith(".ko") else b"XCI1" if name.endswith(".img") else ELF + name.encode())
+                path.write_bytes(package.KERNEL if name.endswith(".ko") else b"XCI2" if name.endswith(".img") else ELF + name.encode())
             self.files.append((name, mode, path))
         self.name, self.raw = package.package("0.1.0", self.files)
         self.root = self.dir / "root"

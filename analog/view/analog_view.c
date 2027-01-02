@@ -20,6 +20,7 @@
  *       * "snap"            ARM snapshot mosaic using Phase 3 DDC (-1.5 MHz) + IQ LPF /2
  *   - Crisp 5x7 Mini-OSD overlay + live channel switching via /blackbox/analog_view.ch
  *     (invokes /blackbox/analog_tune <ch> without restarting the viewer).
+ *   - With /blackbox/analog_view.dvr the record button is for the DVR (dvr_view.h), which has no encoder yet.
  *
  * Build: view/build.sh (Android NDK, armv7, API 23). Log: /blackbox/analog_view.log
  */
@@ -56,6 +57,7 @@
 #include "icc_wait.h"
 #include "frame_cycle.h"
 #include "video_ring.h"
+#include "dvr_view.h"
 #include "big_view.h"
 #include "strip_menu.h"
 
@@ -191,8 +193,9 @@ typedef struct {
     char osd_text[48];
     time_t ch_mtime;
     uint32_t ch_writes;
-    int rec_on;                /* for the recorder: 1 while it records, */
-    char rec_text[24];         /* and its words: "REC 2:14", or "SAVED", "NO SD CARD". Empty: nothing in the strip */
+    int rec_on;                /* the recorder: 1 while it records, */
+    char rec_text[24];         /* and its words: "REC 2:14", or "SAVED", "NO SD CARD". Empty: nothing to show */
+    int rec_ready;             /* it starts by itself when video comes */
     int beside;          /* tune beside the VTX (7.68 Msps records only) */
     blending_fn set_blending;
     struct duss_plane_blending_s pb;
@@ -411,6 +414,14 @@ static void describe_nv12(struct duss_frame_buffer_s *fb, duss_hal_mem_handle_t 
     fb->plane_count = 2;
 }
 
+/* The text above the picture: the channel, and what the DVR says. */
+#define OSD_CHARS 80
+static const char *osd_line(const disp_ctx_t *dc, char line[OSD_CHARS])
+{
+    snprintf(line, OSD_CHARS, "%s%s%s", dc->osd_text, dc->rec_text[0] ? "  " : "", dc->rec_text);
+    return line;
+}
+
 static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, const uint8_t *uv, int w, int h)
 {
     int back = dc->track_returns ? cycle_choose(&cycles, dc->front) : (dc->front + 1) % NBUF;
@@ -449,10 +460,11 @@ static void present_nv12(disp_ctx_t *dc, const uint8_t *luma, const uint8_t *uv,
     dc->uv_neutral[back] = (uint8_t)(uv == NULL);
 
     if (dc->osd_text[0]) {
-        int box_w = ((int)strlen(dc->osd_text) * 12 + 24) & ~1;
+        char line[OSD_CHARS];
+        int box_w = ((int)strlen(osd_line(dc, line)) * 12 + 24) & ~1;
         if (box_w > YUV_W)
             box_w = YUV_W;
-        mini_osd_draw(dst, YUV_STRIDE, YUV_W, YUV_H, 16, 16, 2, dc->osd_text);
+        mini_osd_draw(dst, YUV_STRIDE, YUV_W, YUV_H, 16, 16, 2, line);
         for (y = 6; y < 17; y++)
             memset(dst_uv + (size_t)y * YUV_STRIDE + 12, 128, (size_t)(box_w - 12));
     }
@@ -890,7 +902,7 @@ static void fm_update_backlog(const struct timespec *t0, const struct timespec *
 #ifndef DRAW_TEXT_MS
 #define DRAW_TEXT_MS 5000
 #endif
-/* Two looks without progress end it: 100 ms, while the records hold 273 ms. */
+/* Two looks without progress end it: 100 ms, while the records hold 137 ms. */
 #define DRAW_CHECK_MS 50
 #define DRAW_REST_US 500u /* 8 lines: the most this adds to the delay, apart from late wake-ups */
 _Static_assert(YUV_STRIDE == XC_DRAW_STRIDE && YUV_H == XC_DRAW_ROWS && PANEL_PHYS == XC_DRAW_FRAMES_PHYS &&
@@ -995,6 +1007,7 @@ static void big_strip(disp_ctx_t *dc)
     v.percent = dc->scale;
     v.menu = g_menu;
     v.rec_on = dc->rec_on;
+    v.rec_ready = dc->rec_ready;
     snprintf(v.rec, sizeof(v.rec), "%s", dc->rec_text);
     if (!memcmp(&v, &g_draw.strip, sizeof(v)))
         return;
@@ -1039,19 +1052,50 @@ static int draw_blank(disp_ctx_t *dc)
         big_strip(dc);
         return 0;
     }
+    char line[OSD_CHARS];
     uint8_t *image = malloc(NV12_BYTES);
     if (!image)
         return -1;
     memset(image, 0, (size_t)YUV_STRIDE * YUV_H);
     memset(image + (size_t)YUV_STRIDE * YUV_H, 128, (size_t)YUV_STRIDE * YUV_H / 2);
     if (dc->osd_text[0])
-        mini_osd_draw(image, YUV_STRIDE, YUV_W, DRAW_TOP, 16, 16, 2, dc->osd_text);
+        mini_osd_draw(image, YUV_STRIDE, YUV_W, DRAW_TOP, 16, 16, 2, osd_line(dc, line));
     g_draw.text = g_draw.on && g_draw.w.top < DRAW_TOP && dc->osd_text[0];
     clock_gettime(CLOCK_MONOTONIC, &g_draw.t_text);
     draw_copy(g_draw.frame, image, NV12_BYTES);
     __sync_synchronize();
     free(image);
     return 0;
+}
+
+/* Lines on their way to the DSP: 4 ms at most. */
+static void draw_wait(void)
+{
+    for (int i = 0; i < 20 && g_draw.words[XC_DRAW_DONE] != g_draw.w.written; i++)
+        usleep(1000);
+}
+
+/* Only the text, at most once a second. PAL has no free rows for it: only news take the first rows, for DRAW_TEXT_MS. */
+static void draw_text(disp_ctx_t *dc, int news)
+{
+    static uint8_t strip[YUV_STRIDE * DRAW_TOP];
+    char line[OSD_CHARS];
+    int from = 10;
+    if (g_draw.w.top < DRAW_TOP) {
+        if (news) {
+            draw_wait();
+            memset(strip, 128, sizeof(strip));
+            draw_copy(g_draw.frame + YUV_H * YUV_STRIDE, strip, DRAW_TEXT_ROWS / 2 * YUV_STRIDE);
+            clock_gettime(CLOCK_MONOTONIC, &g_draw.t_text);
+            g_draw.text = 1;
+            from = 0;
+        } else if (!g_draw.text) {
+            return;
+        }
+    }
+    memset(strip, 0, sizeof(strip));
+    mini_osd_draw(strip, YUV_STRIDE, YUV_W, DRAW_TOP, 16, 16, 2, osd_line(dc, line));
+    draw_copy(g_draw.frame + from * YUV_STRIDE, strip + from * YUV_STRIDE, (size_t)(DRAW_TEXT_ROWS - from) * YUV_STRIDE);
 }
 
 static void draw_hook_up(void)
@@ -1085,8 +1129,7 @@ static void draw_standard(cvbs_standard_t std)
         big_set(g_ho.dc, std == CVBS_PAL);
         return;
     }
-    for (int i = 0; i < 20 && g_draw.words[XC_DRAW_DONE] != g_draw.w.written; i++)
-        usleep(1000); /* lines of the picture before: 4 ms at most */
+    draw_wait();
     g_draw.w.top = std == CVBS_PAL ? 0 : DRAW_TOP;
 }
 
@@ -1476,6 +1519,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
                 t_got = t_start;
                 if (helper)
                     dsp_helper_go(helper);
+                dvr_view_start(DVR_SHAPE(g_draw.big, std == CVBS_PAL));
                 logf_("analog_view: attached to %s (fs=%u Hz, %u-sample NEON pulls, 2-thread NV12 color)",
                       dsp ? "XC4500 records" : "rta7 video_ring", g_fm_fs_hz, pull_max);
             } else {
@@ -1490,7 +1534,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
             *hold = xc_park_step(&park, feed.records, *feed.started, g_fm_cvbs.locked);
             if (g_draw.on)
                 g_draw.words[XC_DRAW_IDLE] = 0;
-            /* Never more lines at once than there are free slots. The records wait: they hold 273 ms. */
+            /* Never more lines at once than there are free slots. The records wait: they hold 137 ms. */
             if (!g_draw.on)
                 got = xc_feed_pull(&feed, g_fm_chunk, pull_max);
             else if (g_draw.w.written - g_draw.words[XC_DRAW_DONE] <= XC_DRAW_SLOTS / 2)
@@ -1520,6 +1564,18 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
              * a time and takes the whole core: 21000 pulls per second, measured on the goggles. */
             if (g_draw.on && got < g_fm_fs_hz / 1000000u * DRAW_REST_US)
                 usleep(DRAW_REST_US);
+        }
+
+        int said = dvr_view_step(got, g_fm_cvbs.locked && g_fm_cvbs.coast_cnt <= DVR_LOCK_COAST, g_draw.fields, g_draw.on,
+                                 DVR_SHAPE(g_draw.big, std == CVBS_PAL));
+        dc->rec_ready = dvr_ready();
+        if (said) {
+            memcpy(dc->rec_text, g_dvr.text, sizeof(dc->rec_text));
+            dc->rec_on = g_dvr.counting;
+            if (g_draw.on && g_draw.big)
+                big_strip(dc);
+            else if (g_draw.on)
+                draw_text(dc, said == 2);
         }
 
         clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1603,6 +1659,7 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
         }
     }
 
+    dvr_view_stop();
     draw_stop("viewer leaves");
     pthread_mutex_lock(&g_ho.mtx);
     g_ho.stop = 1;
@@ -1611,6 +1668,8 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
     pthread_join(pth, NULL);
     pthread_cond_destroy(&g_ho.cond);
     pthread_mutex_destroy(&g_ho.mtx);
+    dc->rec_text[0] = 0;
+    dc->rec_on = dc->rec_ready = 0;
     logf_("analog_view: vring loop stopped: pulls=%u samples=%llu fields=%u presented=%u "
           "dropped=%u overruns=%u",
           pulls, (unsigned long long)samples_total, g_fm_cvbs.fields,
@@ -1623,6 +1682,17 @@ static int vring_loop(void *ring_map, disp_ctx_t *dc, int dsp, const dsp_helper_
               park.lows, park.blinds);
     }
     return stopped;
+}
+
+/* The loop of an older file goes round in a longer ring: over the DVR's memory, and not as xc_feed.h reads it. */
+static int dsp_image_fits(const char *path)
+{
+    char mark[4] = {0};
+    FILE *f = fopen(path, "rb");
+    int fits = f && fread(mark, 1, sizeof(mark), f) == sizeof(mark) && memcmp(mark, "XCI2", 4) == 0;
+    if (f)
+        fclose(f);
+    return fits;
 }
 
 /* A buffer as large as the bigger picture, in case the display looks at its size. Kept once made. */
@@ -1645,10 +1715,11 @@ static int dsp_auto(disp_ctx_t *dc)
     int failed = 1;
 
     dc->scale = big_read(SCALE_PATH, 0);
-    dc->big = dc->scale && big_buffer(dc) && dsp_helper_start(&helper, DSP_BIN, DSP_BIG_IMAGE, LOG_PATH);
+    dc->big = dc->scale && dsp_image_fits(DSP_BIG_IMAGE) && big_buffer(dc) &&
+              dsp_helper_start(&helper, DSP_BIN, DSP_BIG_IMAGE, LOG_PATH);
     if (dc->scale && !dc->big)
         logf_("analog_view: the bigger picture is not possible: as always");
-    if (!dc->big && !dsp_helper_start(&helper, DSP_BIN, DSP_IMAGE, LOG_PATH)) {
+    if (!dc->big && (!dsp_image_fits(DSP_IMAGE) || !dsp_helper_start(&helper, DSP_BIN, DSP_IMAGE, LOG_PATH))) {
         logf_("analog_view: the DSPs cannot be used now");
         return 1;
     }
@@ -1763,8 +1834,8 @@ static void snap_loop(disp_ctx_t *dc)
 
 /*
  * DJI Goggles V2 gpio_keys codes (verified from /proc/device-tree/gpio_keys):
- *   0xC8 = cancel_key \ one is Back and the other Record. DJI's menus take 0xC9 as Back [C, simulator]
- *   0xC9 = func_key   /
+ *   0xC8 = cancel_key (Record) [I: pressed and seen by the 60v2 project on its goggles, not yet on ours]
+ *   0xC9 = func_key   (Back)   [I: the same; DJI's menus take it as Back too, C, simulator]
  *   0xCD = key_a      (5D Down)  -> short: ch+1, long (>=600ms): band+1
  *   0xCE = key_b      (5D Up)    -> short: ch-1, long (>=600ms): band-1
  *   0xCF = key_c      (5D Left)  -> picture 10 % smaller, if /blackbox/analog_view.scale is there
@@ -1773,7 +1844,8 @@ static void snap_loop(disp_ctx_t *dc)
  * Back leaves when it is held for BACK_HOLD_MS. With the strip of the bigger picture on the panel, Center opens its menu,
  * which Back closes: strip_menu.h
  */
-#define V2_KEY_BACK   0xC8
+#define V2_KEY_RECORD 0xC8
+#define V2_KEY_BACK   0xC9
 #define V2_KEY_DOWN   0xCD
 #define V2_KEY_UP     0xCE
 #define V2_KEY_LEFT   0xCF
@@ -1821,9 +1893,8 @@ static int menu_key(unsigned code)
     case V2_KEY_LEFT: return MENU_LEFT;
     case V2_KEY_RIGHT: return MENU_RIGHT;
     case V2_KEY_CENTER: return MENU_OK;
-    /* 0xC8 is cancel_key in the device tree, but DJI's menus take 0xC9 as Back. Both arrive on the goggles. Until each
-     * was pressed and seen in the log, both are Back: nobody must be locked in. */
-    case V2_KEY_BACK: case 0xC9: case 0xCB: case 0xCC: return MENU_BACK;
+    /* Until each was pressed and seen in the log of our goggles, the record button is Back too: nobody must be locked in. */
+    case V2_KEY_BACK: case V2_KEY_RECORD: case 0xCB: case 0xCC: return MENU_BACK;
     default: return -1;
     }
 }
@@ -1841,6 +1912,7 @@ static void *joystick_thread(void *arg)
     menu_t menu = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0}; /* R1 */
     back_t back = {0, 0, 0};
     int64_t down_ms = 0, up_ms = 0;
+    dvr_button_t record = {0};
     int grabbed = 0, leave = 0, left = 0; /* leave: Back was held. left: and its "up" is not ours yet */
     (void)arg;
 
@@ -1867,6 +1939,7 @@ static void *joystick_thread(void *arg)
                 grabbed = 1;
             /* Drain any buffered release events from the menu click */
             while (read(fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {}
+            record.down = 0;
             back.code = 0;
         } else if (!g_analog_active && grabbed) {
             /* DJI's menu must not get the button that is still held. 5 s, should its "up" never come. */
@@ -1885,6 +1958,8 @@ static void *joystick_thread(void *arg)
             menu_time(&menu, now);
         else
             menu.state = MENU_CLOSED;
+        menu.recorder = g_dvr_button;
+        menu.auto_on = g_dvr_auto;
         g_menu = menu_pack(&menu);
 
         if (!g_analog_active) {
@@ -1904,6 +1979,15 @@ static void *joystick_thread(void *arg)
             int key = menu_key(ev.code), what = MENU_NOTHING;
             if (ev.value == 1)
                 logf_("analog_view: key 0x%02X", (unsigned)ev.code);
+            /* With the DVR on, 0xC8 records, and is Back only if held: nobody is locked in if it is Back after all. While
+             * the menu is open it is Back at once. */
+            if (ev.code == V2_KEY_RECORD && g_dvr_button && back.code != V2_KEY_RECORD && (menu.state != MENU_OPEN || record.down)) {
+                dvr_key_t k = dvr_button(&record, ev.value, t);
+                if (k == DVR_KEY_PRESS)
+                    g_dvr_presses++;
+                leave = k == DVR_KEY_LEAVE;
+                continue;
+            }
             if (key == MENU_BACK)
                 leave = back_button(&back, ev.code, ev.value, t, now);
             if (strip && key >= 0 && (ev.value == 0 || ev.value == 1)) {
@@ -1914,6 +1998,8 @@ static void *joystick_thread(void *arg)
                     write_channel_file(menu.band, menu.channel);
                 else if (what == MENU_SMALLER || what == MENU_BIGGER)
                     big_step(SCALE_PATH, what == MENU_SMALLER ? -10 : 10);
+                else if (what == MENU_RECORD)
+                    dvr_set_auto(menu.auto_on);
                 g_menu = menu_pack(&menu);
                 if (what != MENU_NOTHING) {
                     down_ms = up_ms = 0;
@@ -2049,7 +2135,9 @@ static void *view_thread(void *arg)
     }
 
     if (src != SRC_STATIC) {
-        pthread_t joy_th;
+        pthread_t joy_th, mend_th;
+        if (pthread_create(&mend_th, NULL, dvr_mend_main, NULL) == 0)
+            pthread_detach(mend_th);
         g_joy_stop = 0;
         unlink(START_PATH);
         unlink(STOP_PATH);

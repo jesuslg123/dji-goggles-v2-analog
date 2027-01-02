@@ -16,6 +16,7 @@ To put a finished version on for good, use the `goggles-install` skill.
 | Decoder: sync, levels, colour | `analog/src`, `analog/include` | `test` |
 | Kernel module | `analog/kmod` | `test` (runs `fm_slot.h` and the NEON code) |
 | Viewer, and drawing by DSP | `analog/view/analog_view.c`, `include/xc_draw.h` | `draw-view-test` |
+| DVR (no encoder yet) | `analog/view/dvr_view.h`, `dvr_rec.h`, `include/dvr_ctl.h` | `dvr-view-test` |
 | DSP loader | `analog/view/analog_dsp.c` | `dsp-auto-test` |
 | DSP programs | `analog/probe/xc_*.py`, packed by `xc_image.py` | `xc-native-join-test`, and `python3 -B probe/test_xc_live_run.py` |
 

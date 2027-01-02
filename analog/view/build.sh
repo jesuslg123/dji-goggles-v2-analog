@@ -27,6 +27,9 @@ echo "built dist/analog_dsp_big.img (the same, for the bigger picture)"
 "$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s -I../include \
     -o dist/r7_poke_test ../probe/r7_poke_test.c
 echo "built dist/r7_poke_test"
+"$BIN/armv7a-linux-androideabi23-clang" -O2 -Wall -Wextra -Wl,-s \
+    -o dist/venc_look ../probe/venc_look.c
+echo "built dist/venc_look"
 "$BIN/armv7a-linux-androideabi23-clang" $NEON_FLAGS -I../include \
     -o dist/stream_consumer stream_consumer.c ../src/cvbs_decoder.c
 echo "built dist/stream_consumer (NEON)"

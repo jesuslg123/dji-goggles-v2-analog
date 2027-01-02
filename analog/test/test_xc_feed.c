@@ -13,6 +13,7 @@
 
 #include "cvbs_decoder.h"
 #include "gen_signal.h"
+#define XC_FEED_RECORDS 32768u /* twice the real one, so that a whole run fits */
 #include "xc_feed.h"
 
 #define CHUNK_US (1000.0 / 120.0)

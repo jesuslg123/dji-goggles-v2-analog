@@ -35,7 +35,7 @@ It is the `.ipk` itself, in spite of the `zip` in the address; `gh run download`
 By hand:
 
 ```bash
-(cd analog && make test && make dsp-auto-test draw-view-test)
+(cd analog && make test && make dsp-auto-test draw-view-test dvr-view-test)
 python3 -B analog/view/wtfos/test_package.py
 FM_DECIM=4 sh analog/kmod/build.sh       # 4 is the rate at which the goggles were tested
 sh analog/view/build.sh

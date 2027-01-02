@@ -56,7 +56,7 @@ VIDEO = DATA + stub.SHORT[4]
 # read and wrote, or the 8-bit video.
 RECORDS = {"q14": (DATA + stub.SHORT[7], HEADER), "full": (IQ, HEADER),
            "video": (VIDEO, VIDEO + 64)}
-STREAM = 32768              # records in the ring of --stream
+STREAM = 16384              # records in the ring of --stream: XC_FEED_RECORDS of include/xc_feed.h
 WATCH = STOP + 12           # laps and pauses since Linux cleared it
 MAX_WATCH = 850             # about 2.6 s: a lap takes 3 ms
 PARKED = WATCH + 4          # times --park wrote the state since it last let go

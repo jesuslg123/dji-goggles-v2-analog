@@ -522,7 +522,7 @@ has not run with it yet. See [the run](#first-real-picture).
 
 - **DSP.** `xc_live_stub.py --stream` has no limit of chunks. It writes records of
   96 bytes, 64 of 8-bit video at 7.68 Msps and a header, round a ring of 32,768 records
-  (273 ms) at `0x0B6E0000`, and the number of records at `0x0BBDF14C`.
+  (273 ms) at `0x0B6E0000`, and the number of records at `0x0BBDF14C`. (In the branch `dvr`: 16,384, 137 ms.)
 - **It ends by itself.** The loop counts the radio's pauses at `0x0BBDF15C` and leaves at
   128 (now 850 laps and pauses), about 2.6 s. The viewer clears that word all the time, so the DSP stops if the
   viewer dies.

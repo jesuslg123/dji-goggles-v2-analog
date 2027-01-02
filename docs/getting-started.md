@@ -27,7 +27,7 @@ All tests should pass. Decoded frames are written to `analog/build/*.pgm`.
 For the automatic mode there are two more:
 
 ```bash
-cd analog && make dsp-auto-test draw-view-test
+cd analog && make dsp-auto-test draw-view-test dvr-view-test
 ```
 
 ## 3. Build for the goggles

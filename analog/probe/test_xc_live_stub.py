@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Run the live loop in a small interpreter against a simulated radio."""
+from pathlib import Path
 from random import Random
 import re
 import struct
@@ -355,6 +356,13 @@ class Follow(unittest.TestCase):
         core.run()
         for serial, count in self.check(core, radio, 3000):
             self.assertIn(serial, radio.first)
+
+    def test_ring_is_the_reader_s(self):
+        """Linux reads the ring with the same place and size, a power of 2."""
+        text = (Path(__file__).parent.parent/"include/xc_feed.h").read_text()
+        size, place = (int(re.search(rf"#define {name} (\w+?)u", text)[1], 0) for name in ("XC_FEED_RECORDS", "XC_FEED_PHYS"))
+        self.assertEqual((live.STREAM, live.OUT), (size, place))
+        self.assertEqual(size & (size - 1), 0)
 
     def test_stream(self):
         """It goes round in the ring and ends when Linux is gone."""

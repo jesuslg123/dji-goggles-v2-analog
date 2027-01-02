@@ -315,7 +315,7 @@ int main(void)
     if (dsp_helper_start(&h, DIR "nothing", DSP_IMAGE, LOG_PATH))
         FAIL("started");
     f = fopen(DIR "bad.img", "w");
-    fputs("XCI1 but not really", f);
+    fputs("XCI2 but not really", f);
     fclose(f);
     if (dsp_helper_start(&h, DSP_BIN, DIR "bad.img", LOG_PATH))
         FAIL("a bad image");

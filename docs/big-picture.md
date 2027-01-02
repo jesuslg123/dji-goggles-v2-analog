@@ -39,15 +39,15 @@ Everything has one place: opening the menu only puts boxes around band, channel 
 - The video never stops for it, and a new channel is tuned at once.
 - No entry for starting a recording or leaving: the goggles' record button and Back do that.
 - **Recording:** a red dot and the time, in flight, with the menu open and beside the hint. The recorder's other words take that place without a dot:
-  `SAVED` in green, warnings such as `NO SD CARD` in amber. This branch only draws them. The recorder (branch `dvr`) has to set `rec_on` and `rec_text` of
-  `disp_ctx_t`, from its `g_dvr.counting` and `g_dvr.text`. Without the strip its own text above the small picture stays.
+  `SAVED` in green, warnings such as `NO SD CARD` in amber. The recorder sets them (`rec_on` and `rec_text` of `disp_ctx_t`, see
+  [dvr.md](dvr.md)). Without the strip the same words are above the small picture.
 - **AUTO REC**, whether a recording starts by itself when video comes, is a fourth box where the recorder's state stands. Chosen by the person on
-  2027-01-01 among five drawings. It is there only with a recorder (`recorder` of `menu_t`), so not in this branch alone. Up or down changes ON and OFF.
+  2027-01-01 among five drawings. It is there only while the DVR is on ([dvr.md](dvr.md)). Up or down changes ON and OFF.
   While it is ON, a small `AUTO REC` stands above the state in flight too, and the state is `READY` (it will start when video comes) or `STOPPED` (it will
   not, until the video has been away or the button is pressed) when the recorder has nothing else to say. With the menu open the time stands beside ON or
   OFF, and a message takes the place of the name.
-- **Which code is Back?** [C, device tree] `0xC8` is `cancel_key` and `0xC9` is `func_key`, but [C, simulator] DJI's menus take `0xC9` as Back and
-  ignore `0xC8`. Both have arrived on the goggles [C, log]. So both are Back here for now, and the record button held leaves too. Press each
+- **`0xC9` is Back and `0xC8` the record button** [I, [how we know](dvr.md#which-code-is-the-record-button)]. [C, simulator] DJI's menus take `0xC9` as Back and
+  ignore `0xC8`. Both have arrived on the goggles [C, log]. So both are Back here for now, and the record button held leaves too, unless the DVR is on: then `0xC8` records. Press each
   once and read `key 0x..` in the log to settle it.
 - Without the strip (the picture as always, or the DSP stopped) there is no menu and no hint.
 - DJI's menu gets the buttons only when Back is let go, or it would take the held button as its own.
@@ -113,8 +113,8 @@ interpreter gives 42.5 to 43.4 us for the picture as always, and the goggles mea
 - Each loop with its routines fits the program cache of 32 KB, away from the places of the stock DMA code.
 - Core #1's data memory: `0x33000` to `0x3C1C0`, put back afterwards as before.
 
-**Clash with the recorder (branch `dvr`):** its compressor uses `0x0BA82000`, inside this frame, and it is made for pictures of 720. Both together
-need another place for one of them, and a decision: record the small picture or the bigger one.
+**Clash with the recorder (`dvr`):** its compressor uses `0x0BA82000`, inside this frame, and it is made for pictures of 720. So the code never uses it
+with the bigger picture: the button answers `NO ENCODER`. What it would need is in [dvr.md](dvr.md), "With the bigger picture".
 
 ## Tests on the PC [C, host]
 
@@ -132,7 +132,7 @@ need another place for one of them, and a decision: record the small picture or 
    viewer goes back to the picture as always.
 2. `line_us` and `longest_us` in `/blackbox/analog_view.stats`: below 63, and `waiting` near 0.
 3. Is the picture where it should be, is the strip readable, and are its edges visible through the lenses?
-4. The button codes: left (`0xCF`), right (`0xD0`), Back and record (`0xC8` and `0xC9`, which is which?). Each press is in the log as `key 0x..`.
+4. The button codes: left (`0xCF`), right (`0xD0`), Back (`0xC9`) and record (`0xC8`). Each press is in the log as `key 0x..`.
    Then the menu: open it, change each value, close it with Back, a short Back in flight, Back held.
 5. All six sizes, back to 100 %, another channel, and out and in again.
 6. By eye against the picture as always: edges in a still picture, and movement.
