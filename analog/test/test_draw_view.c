@@ -284,6 +284,9 @@ static void *later(void *arg)
     usleep(700000);
     big_step(SCALE_PATH, -10);
     big_step(SCALE_PATH, -10);
+    g_menu = 0x4011u; /* the menu is opened */
+    dc.rec_on = 1;    /* as the recorder will say it */
+    strcpy(dc.rec_text, "REC 0:07");
     return NULL;
 }
 
@@ -317,14 +320,15 @@ static __attribute__((unused)) void big_scenes(void)
             FAIL("%d rows were not drawn", big_missing(5));
         if (lit(0, XC_BIG_STRIP) < 800 || lit(XC_BIG_STRIP, 100))
             FAIL("the text is not above the picture");
-        printf("  text: %s\n", g_draw.strip);
-        if (strcmp(g_draw.strip, k ? "R1 5658MHZ  PAL  SIGNAL 5/5  SCALE 100%" : "R1 5658MHZ  NTSC  SIGNAL 5/5  SCALE 100%"))
-            FAIL("other text");
+        if (strcmp(g_draw.strip.channel, "R1 5658MHZ") || g_draw.strip.pal != k || g_draw.strip.signal != 5 || g_draw.strip.percent != 100)
+            FAIL("the strip shows %s, PAL %d, signal %d, %d %%", g_draw.strip.channel, g_draw.strip.pal, g_draw.strip.signal,
+                 g_draw.strip.percent);
     }
     pthread_create(&t, NULL, later, NULL);
     run("bigger, two buttons", video[0]);
     pthread_join(t, NULL);
-    if (!big_kinds[5] || big_kinds[3] < 5000 || big_missing(3) || !strstr(g_draw.strip, "SCALE 80%") || pushes_shared != 1)
+    g_menu = 0;
+    if (!big_kinds[5] || big_kinds[3] < 5000 || big_missing(3) || g_draw.strip.percent != 80 || g_draw.strip.menu != 0x4011u || !g_draw.strip.rec_on || strcmp(g_draw.strip.rec, "REC 0:07") || pushes_shared != 1)
         FAIL("not another size");
     if (big_read(SCALE_PATH, 0) != 80)
         FAIL("the size is not kept");

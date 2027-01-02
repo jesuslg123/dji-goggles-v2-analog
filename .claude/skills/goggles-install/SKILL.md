@@ -66,7 +66,7 @@ The installer checks each copy and ends with `Installed. Video source: … Chann
    python3 -B .claude/skills/goggles-dev/health.py
    ```
 
-3. Ask them to leave with Back, enter again, and change the channel and return.
+3. Ask them to leave by holding Back for a second, enter again, and change the channel and return.
 
 Done when all of these hold:
 

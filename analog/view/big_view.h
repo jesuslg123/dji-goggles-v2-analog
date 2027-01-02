@@ -40,11 +40,4 @@ static inline int big_signal(uint32_t without, uint32_t lines, int locked)
     uint32_t good = lines && without < lines ? 100u - without * 100u / lines : 0;
     return !locked ? 0 : good >= 80 ? 5 : good >= 65 ? 4 : good >= 50 ? 3 : good >= 30 ? 2 : 1;
 }
-
-static inline void big_text(char *to, size_t bytes, const char *channel, int pal, int signal, int percent)
-{
-    if (strncmp(channel, "ANALOG ", 7) == 0)
-        channel += 7;
-    snprintf(to, bytes, "%s  %s  SIGNAL %d/5  SCALE %d%%", channel, pal ? "PAL" : "NTSC", signal, percent);
-}
 #endif

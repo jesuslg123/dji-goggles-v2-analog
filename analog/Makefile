@@ -15,9 +15,10 @@ build/test_analog_rx: $(LIB_SRC) $(TEST_SRC) include/*.h src/fir_taps_default.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(LIB_SRC) $(TEST_SRC) -lm
 
-test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_pal_colour build/test_sync_runs build/test_big probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
+test: build/test_analog_rx build/test_push_stats build/test_icc_wait build/test_frame_cycle build/test_fast_render build/test_line_jobs build/test_pal_colour build/test_sync_runs build/test_big build/test_strip_menu probe-test dmi-test mailbox-test video-ring-test xc-feed-test xc-park-test xc-draw-test dsp-loop-test dsp-ring-test kmod-sim-test timing-test cadence-test
 	./build/test_push_stats
 	./build/test_big
+	./build/test_strip_menu
 	./build/test_icc_wait
 	./build/test_frame_cycle
 	./build/test_analog_rx
@@ -53,7 +54,7 @@ build/test_pal_colour: test/test_pal_colour.c test/test_fast_render.c src/cvbs_d
 
 # The viewer's loop with both XC4500 made up, in real time: an ARM host, not too busy.
 .PHONY: draw-view-test
-draw-view-test: test/test_draw_view.c view/analog_view.c
+draw-view-test: test/test_draw_view.c view/analog_view.c view/strip_menu.h
 	@mkdir -p build/draw-view
 	sed 's#"/blackbox/#"build/draw-view/#g' view/analog_view.c > build/draw-view/analog_view_host.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -Itest/host -Iview -Ibuild/draw-view -Wno-conversion -Wno-unused-function -fsanitize=address,undefined \
@@ -79,6 +80,10 @@ dsp-auto-test: test/test_dsp_auto.c test/test_draw_view.c view/analog_view.c vie
 build/test_big: test/test_big.c include/cvbs_big.h include/cvbs_line_job.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=address,undefined -o $@ test/test_big.c
+
+build/test_strip_menu: test/test_strip_menu.c view/strip_menu.h view/big_view.h include/mini_osd.h include/fpv_channels.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Iview $(CFLAGS) -fsanitize=address,undefined -o $@ $<
 
 build/xc_draw_dump: include/cvbs_big.h test/xc_draw_dump.c test/test_fast_render.c src/cvbs_line_draw.c src/cvbs_decoder.c src/cvbs_fast_neon.h include/cvbs_decoder.h include/cvbs_line_job.h include/xc_draw.h
 	@mkdir -p build
