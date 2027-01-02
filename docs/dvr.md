@@ -71,8 +71,8 @@ This branch stands on `pal`, where the DSP draws PAL too. **[C, host]** `dvr-vie
 This branch also stands on `strip-menu`. With `/blackbox/analog_view.scale` the state is in the strip above the picture: a red dot and the time while it records, `SAVED` in green, warnings in amber.
 It stays there with the menu open and beside "EXIT ANALOG?", with NTSC and PAL, and never covers the picture. The viewer has one state for both pictures: `rec_on` and `rec_text` of `disp_ctx_t`.
 
-- Another size or another channel does not end the recording. Nor does the question; leaving does.
-- **`0xC9` with the DVR on:** a short press records or stops; held for 1.5 s it asks before leaving. While the menu or the question is up it is Back, so to stop a recording then, press it twice.
+- Another size or another channel does not end the recording. Nor does a short Back; leaving does.
+- **The record button (`0xC8`) with the DVR on:** a short press records or stops; held for 1.5 s it leaves when it is let go. While the menu is open it is Back, so to stop a recording then, press it twice.
 - **It cannot record yet, like the small picture, and here a place in memory is missing too.** `dvr_encoder_big` is its place in the code: always 1080x720, where 100 % is, so that a file keeps its size when the scale changes.
   The two others cannot be used: they expect the small frame, and the place they work in is inside the bigger one.
 - **Memory:** [I] scaled from the two sizes that we know, 1080x720 needs about 2.43 MB to work in. After the records, beside the frame, 2.16 MB are left, results included. 864x576 (80 %) would need about 1.56 MB and fit.
@@ -102,9 +102,10 @@ So the buffer of the signal between core #0 and Linux is half as long: 16,384 re
 
 ### Which code is the record button?
 
-[C, device tree, read on 2026-12-08] `0xC9` is `func_key`, `0xC8` is `cancel_key`. [C, log] Both arrive on these goggles. The viewer leaves on both today, and
-[analog-status.md](analog-status.md) calls `0xC9` Back, so one of the notes is wrong [?]. To settle it: press each once and read `key 0x..` in
-`/blackbox/analog_view.log`. With the DVR on, holding `0xC9` for 1.5 s still leaves (with the bigger picture: asks), so that a mix-up cannot lock anybody in.
+**`0xC8` records and `0xC9` is Back**, since 2027-01-02; before, this branch had them the other way round. [I] The [60v2](https://github.com/voltzium/60v2) project pressed
+each on its Goggles V2 and found this (`src/channels.h`). [C, simulator] DJI's menus take `0xC9` as Back and ignore `0xC8`. The names in the device tree, `cancel_key` for `0xC8` and
+`func_key` for `0xC9`, mislead. [C, log] Both arrive on our goggles; [?] which is which was not tried there. To settle it: press each once and read `key 0x..` in
+`/blackbox/analog_view.log`. With the DVR on, holding `0xC8` for 1.5 s still leaves, so that a mix-up cannot lock anybody in.
 
 ## Where the compressor is
 
@@ -178,4 +179,4 @@ Not while flying.
 | Restart or hang | closed to Linux. Never again from Linux; way B next |
 
 **The button codes, and the text:** no risk for the goggles beyond a new viewer. Install this branch's viewer, `touch /blackbox/analog_view.dvr`, open Analog and press the record button briefly. `NO ENCODER` above the picture
-means that it is `0xC9`. If the view closes instead, it sends another code: `grep "key 0x" /blackbox/analog_view.log`. Then hold it for 2 s: the view must close.
+means that it is `0xC8`. If the view closes instead, it sends another code: `grep "key 0x" /blackbox/analog_view.log`. Then hold it for 2 s: the view must close.

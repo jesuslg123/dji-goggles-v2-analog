@@ -1832,17 +1832,18 @@ static void snap_loop(disp_ctx_t *dc)
 
 /*
  * DJI Goggles V2 gpio_keys codes (verified from /proc/device-tree/gpio_keys):
- *   0xC8 = cancel_key \ one is Back and the other Record. DJI's menus take 0xC9 as Back [C, simulator]
- *   0xC9 = func_key   /
+ *   0xC8 = cancel_key (Record) [I: pressed and seen by the 60v2 project on its goggles, not yet on ours]
+ *   0xC9 = func_key   (Back)   [I: the same; DJI's menus take it as Back too, C, simulator]
  *   0xCD = key_a      (5D Down)  -> short: ch+1, long (>=600ms): band+1
  *   0xCE = key_b      (5D Up)    -> short: ch-1, long (>=600ms): band-1
  *   0xCF = key_c      (5D Left)  -> picture 10 % smaller, if /blackbox/analog_view.scale is there
  *   0xD0 = key_d      (5D Right) -> 10 % bigger
  *   0xD1 = key_cen    (5D Center)-> long (>=800ms) while in standby: enter analog mode
- * With the strip of the bigger picture on the panel, Center opens its menu and Back asks before it leaves: strip_menu.h
+ * Back leaves when it is held for BACK_HOLD_MS. With the strip of the bigger picture on the panel, Center opens its menu,
+ * which Back closes: strip_menu.h
  */
-#define V2_KEY_BACK   0xC8
-#define V2_KEY_RECORD 0xC9
+#define V2_KEY_RECORD 0xC8
+#define V2_KEY_BACK   0xC9
 #define V2_KEY_DOWN   0xCD
 #define V2_KEY_UP     0xCE
 #define V2_KEY_LEFT   0xCF
@@ -1890,20 +1891,27 @@ static int menu_key(unsigned code)
     case V2_KEY_LEFT: return MENU_LEFT;
     case V2_KEY_RIGHT: return MENU_RIGHT;
     case V2_KEY_CENTER: return MENU_OK;
-    /* 0xC8 is cancel_key in the device tree, but DJI's menus take 0xC9 as Back. Both arrive on the goggles. Until each
-     * was pressed and seen in the log, both are Back: nobody must be locked in. */
-    case V2_KEY_BACK: case 0xC9: case 0xCB: case 0xCC: return MENU_BACK;
+    /* Until each was pressed and seen in the log of our goggles, the record button is Back too: nobody must be locked in. */
+    case V2_KEY_BACK: case V2_KEY_RECORD: case 0xCB: case 0xCC: return MENU_BACK;
     default: return -1;
     }
+}
+
+static int64_t mono_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
 static void *joystick_thread(void *arg)
 {
     int fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
-    menu_t menu = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0, 0}; /* R1 */
+    menu_t menu = {MENU_CLOSED, MENU_CHANNEL, 4, 0, 0, 0, 0}; /* R1 */
+    back_t back = {0, 0, 0};
     int64_t down_ms = 0, up_ms = 0;
     dvr_button_t record = {0};
-    int grabbed = 0;
+    int grabbed = 0, leave = 0, left = 0; /* leave: Back was held. left: and its "up" is not ours yet */
     (void)arg;
 
     if (fd < 0)
@@ -1913,6 +1921,15 @@ static void *joystick_thread(void *arg)
     while (!g_joy_stop && access(STOP_PATH, F_OK) != 0) {
         struct input_event ev;
         ssize_t r;
+        int64_t now = mono_ms();
+
+        if (leave) {
+            g_analog_active = leave = 0;
+            left = 1;
+            logf_("analog_view: Back held -> analog OFF");
+        } else if (g_analog_active && left) {
+            left = back.code = 0;
+        }
 
         /* Grab /dev/input/event0 exclusively ONLY while Analog is active */
         if (g_analog_active && !grabbed) {
@@ -1921,21 +1938,24 @@ static void *joystick_thread(void *arg)
             /* Drain any buffered release events from the menu click */
             while (read(fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {}
             record.down = 0;
+            back.code = 0;
         } else if (!g_analog_active && grabbed) {
-            ioctl(fd, EVIOCGRAB, (void *)0);
-            grabbed = 0;
+            /* DJI's menu must not get the button that is still held. 5 s, should its "up" never come. */
+            while (back.code && read(fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev))
+                if (ev.type == EV_KEY && ev.value == 0 && ev.code == back.code)
+                    back.code = 0;
+            if (!back.code || now - back.seen > 5000) {
+                ioctl(fd, EVIOCGRAB, (void *)0);
+                grabbed = back.code = 0;
+            }
         }
 
-        /* Without the strip nobody would see the menu or the question. */
+        /* Without the strip nobody would see the menu. */
         int strip = g_analog_active && g_draw.on && g_draw.big;
-        if (strip) {
-            struct timespec now;
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            menu_time(&menu, now.tv_sec * 1000LL + now.tv_nsec / 1000000);
-        } else {
+        if (strip)
+            menu_time(&menu, now);
+        else
             menu.state = MENU_CLOSED;
-            menu.ok_down = 0;
-        }
         menu.recorder = g_dvr_button;
         menu.auto_on = g_dvr_auto;
         g_menu = menu_pack(&menu);
@@ -1957,23 +1977,21 @@ static void *joystick_thread(void *arg)
             int key = menu_key(ev.code), what = MENU_NOTHING;
             if (ev.value == 1)
                 logf_("analog_view: key 0x%02X", (unsigned)ev.code);
-            /* With the DVR on, 0xC9 records, and is Back only if held: nobody is locked in if it is Back after all. While
-             * the menu or the question is up it is Back at once. */
-            int value = ev.value;
-            if (ev.code == V2_KEY_RECORD && g_dvr_button && (menu.state == MENU_CLOSED || record.down)) {
+            /* With the DVR on, 0xC8 records, and is Back only if held: nobody is locked in if it is Back after all. While
+             * the menu is open it is Back at once. */
+            if (ev.code == V2_KEY_RECORD && g_dvr_button && back.code != V2_KEY_RECORD && (menu.state != MENU_OPEN || record.down)) {
                 dvr_key_t k = dvr_button(&record, ev.value, t);
                 if (k == DVR_KEY_PRESS)
                     g_dvr_presses++;
-                if (k != DVR_KEY_LEAVE)
-                    continue;
-                value = 1;
+                leave = k == DVR_KEY_LEAVE;
+                continue;
             }
-            if (strip && key >= 0 && (value == 0 || value == 1)) {
-                struct timespec now;
-                clock_gettime(CLOCK_MONOTONIC, &now);
-                if (menu.state == MENU_CLOSED)
+            if (key == MENU_BACK)
+                leave = back_button(&back, ev.code, ev.value, t, now);
+            if (strip && key >= 0 && (ev.value == 0 || ev.value == 1)) {
+                if (menu.state != MENU_OPEN)
                     read_channel_file(&menu); /* somebody else may have changed it */
-                what = menu_button(&menu, key, value, now.tv_sec * 1000LL + now.tv_nsec / 1000000);
+                what = menu_button(&menu, key, ev.value, now);
                 if (what == MENU_TUNE)
                     write_channel_file(menu.band, menu.channel);
                 else if (what == MENU_SMALLER || what == MENU_BIGGER)
@@ -1981,20 +1999,10 @@ static void *joystick_thread(void *arg)
                 else if (what == MENU_RECORD)
                     dvr_set_auto(menu.auto_on);
                 g_menu = menu_pack(&menu);
-                if (what != MENU_NOTHING)
+                if (what != MENU_NOTHING) {
                     down_ms = up_ms = 0;
-                if (what != MENU_NOTHING && what != MENU_LEAVE)
                     continue;
-            }
-            /* Without the strip, Back leaves at once. */
-            if (what == MENU_LEAVE || (!strip && value == 1 && key == MENU_BACK)) {
-                g_analog_active = 0;
-                if (grabbed) {
-                    ioctl(fd, EVIOCGRAB, (void *)0);
-                    grabbed = 0;
                 }
-                logf_("analog_view: %s (0x%02X) -> analog OFF", what == MENU_LEAVE ? "Back and OK" : "Back", (unsigned)ev.code);
-                continue;
             }
             if (ev.value == 1 && (ev.code == V2_KEY_LEFT || ev.code == V2_KEY_RIGHT))
                 big_step(SCALE_PATH, ev.code == V2_KEY_LEFT ? -10 : 10);
@@ -2012,7 +2020,7 @@ static void *joystick_thread(void *arg)
                     *since = 0;
                 }
             }
-        } else {
+        } else if (!(leave = back_time(&back, now))) {
             usleep(20000);
         }
     }

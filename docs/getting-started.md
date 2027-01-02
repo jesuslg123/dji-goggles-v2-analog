@@ -124,7 +124,7 @@ adb shell touch /blackbox/analog_view.start
 ```
 
 While it runs, the 5D joystick switches channel (short Up/Down) and band
-(long Up/Down), and Back leaves. You can also change channel by writing a new
+(long Up/Down), and holding Back for a second leaves. You can also change channel by writing a new
 one to `/blackbox/analog_view.ch`.
 
 ## 5. Check what is happening

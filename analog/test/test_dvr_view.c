@@ -212,7 +212,7 @@ static void auto_scenes(void)
     usleep(2200000);
     if (!strip_says("REC 0:0", 0) || logged("video: start") != 1 || red_dots() < 40)
         FAIL("does not start: '%s'", g_draw.strip.rec);
-    press(0xC9, 50);
+    press(0xC8, 50);
     usleep(300000);
     if (!strip_says("SAVED", 0) || file_pictures(8, &ms) < 5)
         FAIL("the button does not end it: '%s'", g_draw.strip.rec);
@@ -264,7 +264,7 @@ static void big_scenes_dvr(void)
     set_scale("100");
     dvr_encoder_big = NULL;
     open_view("bigger, no encoder for it", "", &made_up);
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(300000);
     if (strcmp(g_draw.strip.rec, "NO ENCODER") || g_draw.strip.rec_on || red_dots() || enc_opened != opened)
         FAIL("the strip says '%s'", g_draw.strip.rec);
@@ -274,7 +274,7 @@ static void big_scenes_dvr(void)
     open_view("bigger", "", &made_up);
     if (g_draw.strip.rec[0] || red_dots())
         FAIL("a state before anything was pressed");
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(500000);
     if (strncmp(g_draw.strip.rec, "REC 0:0", 7) || !g_draw.strip.rec_on || red_dots() < 40)
         FAIL("the strip shows '%s', %d red dots", g_draw.strip.rec, red_dots());
@@ -282,15 +282,18 @@ static void big_scenes_dvr(void)
     usleep(400000);
     if (dc.scale != 90 || !g_dvr.ctl.recording || red_dots() < 40)
         FAIL("another size ends it: %d %%", dc.scale);
-    press(0xC8, 50);
-    usleep(200000);
-    if (menu_unpack(g_menu).state != MENU_ASK || !g_analog_active || !g_dvr.ctl.recording || red_dots() < 40)
-        FAIL("Back does not ask, or ends the recording");
-    press(0xC9, 50); /* whichever is Back closes the question */
-    usleep(200000);
-    if (menu_unpack(g_menu).state != MENU_CLOSED || !g_dvr.ctl.recording)
-        FAIL("0xC9 does not close the question, or stops the recording");
     press(0xC9, 50);
+    usleep(200000);
+    if (menu_unpack(g_menu).state != MENU_HINT || !g_analog_active || !g_dvr.ctl.recording || red_dots() < 40)
+        FAIL("a short Back does not say how to leave, or ends the recording");
+    for (int code = 0xC8; code <= 0xC9; code++) { /* with the menu open both are Back */
+        press(0xD1, 50);
+        press(code, 50);
+        usleep(1300000);
+        if (menu_unpack(g_menu).state != MENU_CLOSED || !g_analog_active || !g_dvr.ctl.recording)
+            FAIL("0x%X does not only close the menu", code);
+    }
+    press(0xC8, 50);
     usleep(300000);
     if (strcmp(g_draw.strip.rec, "SAVED") || g_draw.strip.rec_on || red_dots())
         FAIL("the strip says '%s' at the end", g_draw.strip.rec);
@@ -299,15 +302,12 @@ static void big_scenes_dvr(void)
     printf("%s: %d pictures, %u ms, %d rows\n", scene, n, ms, file_height);
     if (n < 25 || file_height != 720 || file_pictures(7, &ms) != -1)
         FAIL("not one file of 1080x720");
-    press(0xC9, 50);
+    press(0xC8, 50);
     usleep(400000);
-    press(0xC9, 1600);
+    press(0xC8, 1600);
     usleep(200000);
-    if (menu_unpack(g_menu).state != MENU_ASK || !g_analog_active || !g_dvr.ctl.recording)
-        FAIL("holding 0xC9 does not ask");
-    press(0xD1, 50);
-    if (!wait_for(&g_analog_active, 0, 500))
-        FAIL("OK does not leave");
+    if (g_analog_active)
+        FAIL("holding 0xC8 does not leave");
     close_view();
     usleep(200000);
     if (file_pictures(7, &ms) < 8 || enc_open)
@@ -331,17 +331,21 @@ int main(void)
     dsp2.start_ms = 60;
 
     open_view("without the setting", NULL, &made_up);
-    press(0xC9, 100);
+    press(0xC8, 100);
+    usleep(200000);
+    if (!g_analog_active)
+        FAIL("a short press leaves");
+    press(0xC8, 1100);
     if (!wait_for(&g_analog_active, 0, 500) || enc_opened)
-        FAIL("the record button does not leave, as it did");
+        FAIL("the record button held does not leave");
     close_view();
 
     open_view("no encoder", "", NULL);
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(200000);
     if (!g_analog_active || logged("button: start: NO ENCODER") != 1 || text_dots() < 100)
         FAIL("does not say so: %d dots", text_dots());
-    press(0xC9, 1600);
+    press(0xC8, 1600);
     if (!wait_for(&g_analog_active, 0, 500))
         FAIL("holding it does not leave");
     close_view();
@@ -349,11 +353,11 @@ int main(void)
     open_view("button, button", "", &made_up);
     if (text_dots())
         FAIL("text before anything was pressed");
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(1000000);
     if (strncmp(dc.rec_text, "REC 0:0", 7) || text_dots() < 100)
         FAIL("shows '%s'", dc.rec_text);
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(300000);
     if (strcmp(dc.rec_text, "SAVED"))
         FAIL("shows '%s' at the end", dc.rec_text);
@@ -361,13 +365,21 @@ int main(void)
     printf("%s: %d pictures, %u ms\n", scene, n, ms);
     if (n < 20 || n > 34 || ms < 800 || ms > 1200 || enc_open)
         FAIL("%d pictures, %u ms", n, ms);
-    press(0xC8, 50);
-    if (!wait_for(&g_analog_active, 0, 500))
-        FAIL("Back does not leave");
+    press(0xC9, 50);
+    usleep(1300000);
+    if (!g_analog_active)
+        FAIL("a short Back leaves");
+    key(0xC9, 1, 900000);
+    usleep(700000);
+    if (!g_analog_active)
+        FAIL("Back leaves too soon");
+    if (!wait_for(&g_analog_active, 0, 600))
+        FAIL("Back held does not leave");
+    key(0xC9, 0, 901300);
     close_view();
 
     open_view("the video is lost", "1", &made_up); /* it ends 2 s after the start */
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(3200000);
     n = file_pictures(2, &ms);
     printf("%s: %d pictures, %u ms\n", scene, n, ms);
@@ -376,7 +388,7 @@ int main(void)
     close_view();
 
     open_view("leaves while it records", "", &made_up);
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(500000);
     close_view();
     usleep(200000);
@@ -387,7 +399,7 @@ int main(void)
 
     card_there = 0;
     open_view("no card", "", &made_up);
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(300000);
     if (strcmp(dc.rec_text, "NO SD CARD") || g_dvr.ctl.recording)
         FAIL("shows '%s'", dc.rec_text);
@@ -415,7 +427,7 @@ int main(void)
 
     enc_fails = 1;
     open_view("the encoder fails", "", &made_up);
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(1100000);
     if (strcmp(dc.rec_text, "ENCODER ERROR") || g_dvr.ctl.recording || enc_open || file_pictures(4, &ms) != -1)
         FAIL("shows '%s'", dc.rec_text);
@@ -424,7 +436,7 @@ int main(void)
 
     dsp2.arm = 0;
     open_view("this program draws", "", &made_up);
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(300000);
     if (strcmp(dc.rec_text, "NOT WITH THIS PICTURE") || g_dvr.ctl.recording)
         FAIL("shows '%s'", dc.rec_text);
@@ -445,14 +457,14 @@ int main(void)
     printf("%s: the first rows are picture after %d ms\n", scene, 700 + 10 * n);
     if (rows_hit[20] < 5 || g_draw.text)
         FAIL("the first rows are not picture");
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(300000);
     if (!g_draw.text || strncmp(dc.rec_text, "REC 0:0", 7) || text_dots() < 100)
         FAIL("does not show that it records: '%s'", dc.rec_text);
     usleep(1700000);
     if (g_draw.text || strncmp(dc.rec_text, "REC 0:0", 7))
         FAIL("the time brings the text back");
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(300000);
     if (!g_draw.text || strcmp(dc.rec_text, "SAVED"))
         FAIL("does not show '%s'", dc.rec_text);
@@ -466,9 +478,9 @@ int main(void)
     for (n = 0; n < PARTS; n++)
         memcpy(camera + (size_t)n * PART, video[n >= 20] + (size_t)(n % 20) * PART, PART);
     open_view("another camera", "", &made_up);
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(3700000);
-    press(0xC9, 100);
+    press(0xC8, 100);
     usleep(300000);
     for (int k = 4; k < 6; k++) {
         n = file_pictures(k, &ms);

@@ -20,17 +20,19 @@ It is in the strip, so it never covers the picture. Chosen by the person on 2026
 
 Everything has one place: opening the menu only puts boxes around band, channel and size, and nothing moves.
 
-| Button | In flight | Menu open | "EXIT ANALOG?" |
-|---|---|---|---|
-| OK (centre) | opens the menu | closes it | leaves |
-| Back | asks before leaving | closes it | goes on |
-| Left, right | size | which of band, channel and size | - |
-| Up, down | channel; held: band | the value. Down is the next channel or band, up is a bigger size | - |
+| Button | In flight | Menu open |
+|---|---|---|
+| OK (centre) | opens the menu | closes it |
+| Back | says `HOLD BACK TO EXIT` for 2 s | closes it |
+| Back held for 1 s | leaves | leaves |
+| Left, right | size | which of band, channel and size |
+| Up, down | channel; held: band | the value. Down is the next channel or band, up is a bigger size |
 
-- Without a button for 10 s the menu closes, and the question counts as "go on".
+- Leaving by holding Back was chosen by the person on 2027-01-02, instead of a press and the question "EXIT ANALOG?". It works without the strip too, where a short Back does nothing.
+- Without a button for 10 s the menu closes.
 - The video never stops for it, and a new channel is tuned at once.
 - No entry for starting a recording or leaving: the goggles' record button and Back do that.
-- **Recording:** a red dot and the time, in flight, with the menu open and in the question. The recorder's other words take that place without a dot:
+- **Recording:** a red dot and the time, in flight, with the menu open and beside the hint. The recorder's other words take that place without a dot:
   `SAVED` in green, warnings such as `NO SD CARD` in amber. The recorder sets them (`rec_on` and `rec_text` of `disp_ctx_t`, see
   [dvr.md](dvr.md)). Without the strip the same words are above the small picture.
 - **AUTO REC**, whether a recording starts by itself when video comes, is a fourth box where the recorder's state stands. Chosen by the person on
@@ -38,11 +40,11 @@ Everything has one place: opening the menu only puts boxes around band, channel 
   While it is ON, a small `AUTO REC` stands above the state in flight too, and the state is `READY` (it will start when video comes) or `STOPPED` (it will
   not, until the video has been away or the button is pressed) when the recorder has nothing else to say. With the menu open the time stands beside ON or
   OFF, and a message takes the place of the name.
-- **Which code is Back?** [C, device tree] `0xC8` is `cancel_key` and `0xC9` is `func_key`, but [C, simulator] DJI's menus take `0xC9` as Back and
-  ignore `0xC8`. Both have arrived on the goggles [C, log]. So both are Back here for now, and the record button asks to leave too, unless the DVR is on: then `0xC9` records. Press each
+- **`0xC9` is Back and `0xC8` the record button** [I, [how we know](dvr.md#which-code-is-the-record-button)]. [C, simulator] DJI's menus take `0xC9` as Back and
+  ignore `0xC8`. Both have arrived on the goggles [C, log]. So both are Back here for now, and the record button held leaves too, unless the DVR is on: then `0xC8` records. Press each
   once and read `key 0x..` in the log to settle it.
-- Without the strip (the picture as always, or the DSP stopped) there is no menu and no question: Back leaves at once, as before.
-- Leaving waits until OK is let go, so that DJI's menu does not get that button.
+- Without the strip (the picture as always, or the DSP stopped) there is no menu and no hint.
+- DJI's menu gets the buttons only when Back is let go, or it would take the held button as its own.
 
 Code: `view/strip_menu.h`, with the buttons' rules and the drawing apart from the viewer.
 
@@ -115,7 +117,7 @@ with the bigger picture: the button answers `NO ENCODER`. What it would need is 
 - `test_big.c`: each row is written once per field, at most an eighth of two lines' distance from its place.
 - `test_strip_menu.c`: every button in every state, and that nothing is drawn outside the strip.
 - [C, simulator] With DJI's real interface, and the bigger picture added to a copy of the simulator: menu, three quick presses of a channel, size,
-  band, the question, leaving, and DJI's menu afterwards.
+  band, the hint, leaving, and DJI's menu afterwards.
 - `draw-view-test`, `dsp-auto-test`: viewer and loader with made-up DSPs: sizes, buttons, a DSP that hangs, a display that refuses.
 
 ## To try on the goggles, in this order
@@ -124,8 +126,8 @@ with the bigger picture: the button answers `NO ENCODER`. What it would need is 
    viewer goes back to the picture as always.
 2. `line_us` and `longest_us` in `/blackbox/analog_view.stats`: below 63, and `waiting` near 0.
 3. Is the picture where it should be, is the strip readable, and are its edges visible through the lenses?
-4. The button codes: left (`0xCF`), right (`0xD0`), Back and record (`0xC8` and `0xC9`, which is which?). Each press is in the log as `key 0x..`.
-   Then the menu: open it, change each value, close it, Back and go on, Back and OK.
+4. The button codes: left (`0xCF`), right (`0xD0`), Back (`0xC9`) and record (`0xC8`). Each press is in the log as `key 0x..`.
+   Then the menu: open it, change each value, close it with Back, a short Back in flight, Back held.
 5. All six sizes, back to 100 %, another channel, and out and in again.
 6. By eye against the picture as always: edges in a still picture, and movement.
 
