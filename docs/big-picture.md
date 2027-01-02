@@ -14,6 +14,12 @@ The picture as always is 720x480 dots (NTSC) or 720x576 (PAL) in the middle of a
   The bars are the share of lines that had a sync pulse
   of their own in the last second. The steps (80, 65, 50 and 30 %) are chosen, not measured [S].
 
+## DJI's icons and menus
+
+With the analog view open only the battery of the goggles stays of DJI's screen. Its card, bit rate, delay, recording and aircraft icons, its warnings ("Image Transmission Stopped" and the others that use the same three boxes) and its menus are made transparent, and come back when the view is left. This is also so with the small picture. `analog/view/dji_osd.h` does it, inside DJI's own interface, in memory only. DJI's loop looks once a second, so it can take that long.
+
+[C, simulator] with DJI's real interface: only the battery beside the picture, also when the card is taken out; after leaving, the same icons and menus as before. Not tried on the goggles. [?] Which of DJI's warnings can come while the view is open: none of them is seen then.
+
 ## The menu
 
 It is in the strip, so it never covers the picture. Chosen by the person on 2026-12-31 among four drawings.
@@ -130,6 +136,7 @@ need another place for one of them, and a decision: record the small picture or 
    Then the menu: open it, change each value, close it with Back, a short Back in flight, Back held.
 5. All six sizes, back to 100 %, another channel, and out and in again.
 6. By eye against the picture as always: edges in a still picture, and movement.
+- DJI's icons and menus: gone with the view open, all back after leaving, also after ten times, and digital video as always.
 
 ## How DJI does it
 
